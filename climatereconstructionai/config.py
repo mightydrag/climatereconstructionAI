@@ -605,6 +605,18 @@ def set_common_args():
     return arg_parser
 
 
+def latest_snapshot_iter(ckpt_dir):
+    # highest numeric checkpoint iteration saved in ckpt_dir (None if there is none)
+    if not os.path.isdir(ckpt_dir):
+        return None
+    iters = [
+        int(name[: -len(".pth")])
+        for name in os.listdir(ckpt_dir)
+        if name.endswith(".pth") and name[: -len(".pth")].isdigit()
+    ]
+    return max(iters) if iters else None
+
+
 def set_train_args(arg_file=None):
     arg_parser = set_common_args()
     arg_parser.add_argument(
@@ -623,6 +635,12 @@ def set_train_args(arg_file=None):
         "--resume-iter",
         type=int,
         help="Iteration step from which the training will be resumed",
+    )
+    arg_parser.add_argument(
+        "--continue-training",
+        action="store_true",
+        help="Resume training from the highest numbered snapshot in "
+        "--snapshot-dir (cannot be combined with --resume-iter)",
     )
     arg_parser.add_argument("--batch-size", type=int, default=18, help="Batch size")
     arg_parser.add_argument(
@@ -826,6 +844,21 @@ def set_train_args(arg_file=None):
     )
 
     args = global_args(arg_parser, arg_file)
+
+    global resume_iter
+    if continue_training:
+        assert resume_iter is None, (
+            "--continue-training cannot be combined with --resume-iter"
+        )
+        resume_iter = latest_snapshot_iter(os.path.join(snapshot_dir, "ckpt"))
+        if resume_iter is not None:
+            print("Continuing training from snapshot iter", resume_iter)
+        else:
+            print(
+                "No snapshots found in",
+                os.path.join(snapshot_dir, "ckpt"),
+                "- starting from scratch",
+            )
 
     global passed_args
     passed_args = get_passed_arguments(args, arg_parser)
