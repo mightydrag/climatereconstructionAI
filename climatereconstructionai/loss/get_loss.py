@@ -198,10 +198,7 @@ class loss_criterion(torch.nn.Module):
 class LossComputation(torch.nn.Module):
     def __init__(self, lambda_dict, train_stats=None):
         super().__init__()
-        if cfg.multi_gpus:
-            self.criterion = torch.nn.DataParallel(loss_criterion(lambda_dict, train_stats))
-        else:
-            self.criterion = loss_criterion(lambda_dict, train_stats)
+        self.criterion = loss_criterion(lambda_dict, train_stats)
 
     def forward(self, img_mask, loss_mask, output, gt):
         loss_dict = self.criterion(img_mask, loss_mask, output ,gt)
