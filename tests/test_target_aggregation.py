@@ -291,6 +291,52 @@ def test_crainet_time_pooling_per_channel_modes():
     assert model.time_pools[0].score.weight.grad is not None
 
 
+def test_crainet_time_pooling_with_attention_fusion():
+    # with --attention the fusion input and the attention maps are
+    # concatenated to the skip states in forward(); the pooling modules must
+    # be built for those post-concatenation channel counts
+    from climatereconstructionai.model.net import CRAINet
+
+    setup_cfg(target_aggregation="sum")
+    cfg.lstm_steps = [1, 1]
+    cfg.recurrent_steps = 1
+    cfg.n_recurrent_steps = 3
+    cfg.gnn_layers = 0
+    cfg.attention = True
+    cfg.channel_reduction_rate = 4
+    cfg.skip_layers = 1
+    cfg.n_channel_steps = 1
+    cfg.n_filters = None
+    cfg.conv_factor = 8
+    cfg.weights = None
+    cfg.global_padding = False
+    cfg.masked_bn = False
+    cfg.disable_first_bn = False
+    cfg.decoder_upsample = "bilinear"
+    cfg.time_pooling = "attention"
+    bounds = np.array([[-np.inf, np.inf]])
+    g = torch.Generator().manual_seed(0)
+    # 1 main channel + 2 fusion channels, T=3 steps
+    image = torch.randn(2, 3, 3, 16, 16, generator=g)
+    mask = torch.ones(2, 3, 3, 16, 16)
+
+    model = CRAINet(
+        img_size=(16, 16), enc_dec_layers=2, pool_layers=0,
+        in_channels=1, out_channels=1,
+        fusion_img_size=(16, 16), fusion_enc_layers=2, fusion_pool_layers=0,
+        fusion_in_channels=2, bounds=bounds,
+    )
+    # level 0: 1 input + 2 fusion channels; deeper levels additionally carry
+    # the attention map channels of the level below
+    assert model.time_pools[0].score.weight.shape[0] == 3
+    out = model(image, mask)
+    assert out.shape == (2, 1, 1, 16, 16)
+    assert torch.isfinite(out).all()
+    out.sum().backward()
+    assert model.time_pools[0].score.weight.grad is not None
+    cfg.attention = False
+
+
 def test_loss_computation_with_aggregation():
     from climatereconstructionai.loss.get_loss import LossComputation
 
