@@ -90,7 +90,7 @@ class loss_criterion(torch.nn.Module):
     def __init__(self, lambda_dict, train_stats=None):
         super().__init__()
 
-        self.criterions = []
+        self.criterions = torch.nn.ModuleList()
         self.tensors = ['output', 'gt', 'mask']
         style_added = False
 
