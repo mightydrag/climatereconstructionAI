@@ -69,7 +69,7 @@ def set_lambdas():
         lambda_dict["hole"] = 0.0
         lambda_dict["tv"] = 0.1
         lambda_dict["prc"] = 0.05
-        lambda_dict["style"] = 120.0
+        lambda_dict["style"] = 10.0
     elif loss_criterion == 3:
         lambda_dict["valid"] = 1.0
 
@@ -117,12 +117,13 @@ def set_lambdas():
         lambda_dict["style"] = 120.0
 
     elif loss_criterion == 10:
+        # for precipitation
         # two-stage Bernoulli-Gamma loss on the valid region
-        lambda_dict["valid"] = 1.0
+        # lambda_dict["valid"] = 1.0
         lambda_dict["bern_gamma_valid"] = 6.0
-        lambda_dict["tv_valid"] = 0.1
-        lambda_dict["prc"] = 0.05
-        lambda_dict["style"] = 120.0
+        # lambda_dict["tv_valid"] = 0.1
+        # lambda_dict["prc"] = 0.05
+        # lambda_dict["style"] = 10.0
 
     elif loss_criterion == 11:
         # gamma loss on the hole region (e.g. wind speed, humidity)
@@ -130,7 +131,7 @@ def set_lambdas():
         lambda_dict["gamma"] = 6.0
         lambda_dict["tv"] = 0.1
         lambda_dict["prc"] = 0.05
-        lambda_dict["style"] = 120.0
+        lambda_dict["style"] = 10.0
     
     elif loss_criterion == 12:
         # gamma loss on the valid region (e.g. wind speed, humidity)
@@ -138,7 +139,7 @@ def set_lambdas():
         lambda_dict["gamma_valid"] = 6.0
         lambda_dict["tv"] = 0.1
         lambda_dict["prc"] = 0.05
-        lambda_dict["style"] = 120.0
+        lambda_dict["style"] = 10.0
 
     elif loss_criterion == 13:
         # hurdle-gamma distributional head on the hole region
