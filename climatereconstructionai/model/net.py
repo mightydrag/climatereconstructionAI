@@ -162,6 +162,23 @@ class CRAINet(nn.Module):
             level_channels = [enc_conv_configs[0]["in_channels"]] + [
                 enc_conv_configs[i]["out_channels"] for i in range(self.net_depth)
             ]
+            # mirror the channel concatenations applied to the skip states in
+            # forward(): with attention the fusion input is concatenated at
+            # level net_depth - attention_depth and each attention map at the
+            # level above it; without attention the fusion input is concatenated
+            # at level net_depth - channel_fusion_depth (at level 0 this is
+            # already included in enc_conv_configs[0]["in_channels"])
+            if cfg.attention:
+                fusion_level = self.net_depth - self.attention_depth
+                level_channels[fusion_level] += fusion_in_channels
+                for i in range(self.attention_depth):
+                    level_channels[fusion_level + 1 + i] += attention_enc_conv_configs[i][
+                        "out_channels"
+                    ]
+            elif fusion_img_size is not None:
+                fusion_level = self.net_depth - self.channel_fusion_depth
+                if fusion_level > 0:
+                    level_channels[fusion_level] += fusion_in_channels
             if channel_modes is not None:
                 assert len(channel_modes) == level_channels[0], (
                     "--time-pooling-channel-modes must have one entry per input "
