@@ -72,7 +72,13 @@ DESEASONALIZE_FLAG=""
 #
 # VAR_FILE_NN (variable name inside the NN output files, e.g.
 # 'prediction' when the reference uses '2t') is valid in BOTH modes;
-# empty -> auto-detected by analysis.py.
+# empty -> auto-detected by analysis.py. VAR_FILE_INPUT (variable name
+# inside the coarse-resolution input files) likewise.
+# In config-file mode the coarse input files (gap baseline of the
+# fraction of gap closed) are taken from the non-target --test-names
+# JSON of the args file; in manual mode PATH_INPUT / FILE_PATTERN_INPUT
+# can override their location (default: PATH_ORIGINAL with the
+# '*_lowres_values_in_highres_grid.nc' pattern).
 # ------------------------------------------------------------------
 INPUT_ARGS=()
 if [[ -n "${ARGS_FILE:-}" ]]; then
@@ -86,6 +92,8 @@ else
     [[ -n "${VAR_FILE:-}"  ]] && INPUT_ARGS+=(--var-file "${VAR_FILE}")
     [[ -n "${MASK_FILE:-}" ]] && INPUT_ARGS+=(--mask-file "${MASK_FILE}")
     [[ -n "${MASK_VAR:-}"  ]] && INPUT_ARGS+=(--mask-var "${MASK_VAR}")
+    [[ -n "${PATH_INPUT:-}" ]] && INPUT_ARGS+=(--path-input "${PATH_INPUT}")
+    [[ -n "${FILE_PATTERN_INPUT:-}" ]] && INPUT_ARGS+=(--file-pattern-input "${FILE_PATTERN_INPUT}")
 fi
 
 if [[ ! -f "${PYTHON_SCRIPT}" ]]; then
@@ -110,6 +118,7 @@ python3 "${PYTHON_SCRIPT}" \
     "${INPUT_ARGS[@]}" \
     --output-dir      "${OUTPUT_DIR}" \
     --var-file-nn     "${VAR_FILE_NN:-}" \
+    --var-file-input  "${VAR_FILE_INPUT:-}" \
     --file-pattern-nn  "cerra_dm_{var}_ger_{year}_crai_output.nc" \
     --file-pattern-ref "cerra_dm_{var}_ger_{year}.nc" \
     --rename-nn       "${RENAME_NN:-}" \
