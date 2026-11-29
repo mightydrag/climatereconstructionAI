@@ -203,6 +203,8 @@ options:
                         Parent directory of the training checkpoints and the snapshot images
   --resume-iter RESUME_ITER
                         Iteration step from which the training will be resumed
+  --continue-training   Resume training from the highest numbered snapshot in
+                        --snapshot-dir (cannot be combined with --resume-iter)
   --batch-size BATCH_SIZE
                         Batch size
   --n-threads N_THREADS
