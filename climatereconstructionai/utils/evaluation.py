@@ -33,6 +33,25 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
     with torch.no_grad():
         data_dict["output"] = model(data_dict["image"], data_dict["mask"])
 
+    # Collapse the recurrent dimension to the target step, mirroring infill():
+    # with target aggregation the (possibly time-pooled) output is reduced over
+    # the recurrent window, otherwise the step recurrent_steps is selected.
+    # Inputs are always taken at recurrent_steps, so every entry ends up with a
+    # single time step.
+    aggregation = getattr(cfg, "target_aggregation", "none")
+    if aggregation == "sum":
+        data_dict["output"] = data_dict["output"].sum(dim=1, keepdim=True)
+    elif aggregation == "mean":
+        data_dict["output"] = data_dict["output"].mean(dim=1, keepdim=True)
+    else:
+        data_dict["output"] = data_dict["output"][
+            :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
+        ]
+    for key in ("image", "mask", "gt"):
+        data_dict[key] = data_dict[key][
+            :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
+        ]
+
     data_dict["infilled"] = (
         data_dict["mask"] * data_dict["image"]
         + (1 - data_dict["mask"]) * data_dict["output"]
@@ -47,7 +66,7 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
             n_out_channels = cfg.n_target_data
 
         # Denormalize output
-        for c in range(min(n_out_channels, data_dict["output"].shape[1])):
+        for c in range(min(n_out_channels, data_dict["output"].shape[2])):
             mean_val = data_stats["mean"][start_idx + c]
             std_val = data_stats["std"][start_idx + c]
             data_dict["output"][:, :, c, :, :] = renormalize(
@@ -57,7 +76,7 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
             )
 
         # Denormalize infilled
-        for c in range(min(n_out_channels, data_dict["infilled"].shape[1])):
+        for c in range(min(n_out_channels, data_dict["infilled"].shape[2])):
             mean_val = data_stats["mean"][start_idx + c]
             std_val = data_stats["std"][start_idx + c]
             data_dict["infilled"][:, :, c, :, :] = renormalize(
@@ -119,7 +138,7 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
             for j in range(n_cols):
                 axes[k, j].axis("off")
                 axes[k, j].imshow(
-                    np.squeeze(data_dict[key][j][cfg.recurrent_steps, c, :, :]),
+                    np.squeeze(data_dict[key][j][0, c, :, :]),
                     vmin=vmin,
                     vmax=vmax,
                 )
