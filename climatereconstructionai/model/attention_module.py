@@ -49,8 +49,8 @@ class AttentionEncoderBlock(nn.Module):
         return h_fusion, h_fusion_mask, recurrent_fusion_state, attention
 
     def forward_channel_attention(self, input):
-        attention_max = F.max_pool2d(input, input.shape[2])
-        attention_avg = F.avg_pool2d(input, input.shape[2])
+        attention_max = F.adaptive_max_pool2d(input, 1)
+        attention_avg = F.adaptive_avg_pool2d(input, 1)
         total_attention = torch.sigmoid(
             self.channel_attention_block(attention_max) + self.channel_attention_block(attention_avg)
         )
