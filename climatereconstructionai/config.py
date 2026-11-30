@@ -153,6 +153,13 @@ def set_lambdas():
         # (requires --hurdle-data-types)
         lambda_dict["hurdle_gamma_valid"] = 6.0
 
+    elif loss_criterion == 15:
+        # joint temperature/dewpoint targets: L1 on the valid region plus the
+        # FAO-56 vapour pressure deficit derived from them
+        # (requires --vpd-data-types)
+        lambda_dict["valid"] = 1.0
+        lambda_dict["vpd_valid"] = 1.0
+
     if lambda_loss is not None:
         lambda_dict.update(lambda_loss)
 
@@ -257,11 +264,24 @@ def global_args(parser, arg_file=None, prog_func=None):
             "--time-pooling requires --lstm-steps or --gru-steps"
         )
 
+    if dewpoint_depression is not None:
+        assert len(dewpoint_depression) >= 2, (
+            "--dewpoint-depression needs 'dewpoint,temperature[,temperature]', "
+            "got {}".format(dewpoint_depression)
+        )
+    if temperature_range is not None:
+        assert len(temperature_range) == 2, (
+            "--temperature-range needs 'tmax,tmin', got {}".format(temperature_range)
+        )
+
     global n_channel_steps
     global gt_channels
 
     n_channel_steps = 1
-    gt_channels = [0 for i in range(out_channels)]
+    # one ground-truth channel per output channel (the targets are
+    # concatenated along the channel axis); [0] * out_channels compared every
+    # output channel with the first target
+    gt_channels = list(range(out_channels))
     if channel_steps:
         time_steps = channel_steps
         print("channel steps: ", time_steps)
@@ -594,6 +614,48 @@ def set_common_args():
         "'python -m climatereconstructionai.quantile_mapping fit'",
     )
     arg_parser.add_argument(
+        "--dewpoint-depression",
+        type=str_list,
+        default=None,
+        help="Comma separated target data types 'dewpoint,temperature[,temperature]'. "
+        "The dewpoint output is parameterized as the reference temperature minus "
+        "a non-negative depression (softplus), so Td <= T holds by construction. "
+        "The reference is the mean of the listed temperature targets, e.g. "
+        "'dewpoint,tmax,tmin'. The target normalization statistics are stored "
+        "in the checkpoint. Default None: disabled",
+    )
+    arg_parser.add_argument(
+        "--depression-scale",
+        type=float,
+        default=5.0,
+        help="Scale (temperature units) of the softplus dewpoint depression used "
+        "with --dewpoint-depression (initial depression ~0.69 * scale)",
+    )
+    arg_parser.add_argument(
+        "--temperature-range",
+        type=str_list,
+        default=None,
+        help="Comma separated target data types 'tmax,tmin'. The two outputs are "
+        "parameterized as midpoint c and diurnal range r >= 0 (softplus): "
+        "Tmax = c + r/2, Tmin = c - r/2, so Tmin <= Tmax holds by construction. "
+        "Applied before --dewpoint-depression. Keep both targets unbounded "
+        "(no --min-bounds/--max-bounds). Default None: disabled",
+    )
+    arg_parser.add_argument(
+        "--dtr-scale",
+        type=float,
+        default=5.0,
+        help="Scale (temperature units) of the softplus diurnal temperature range "
+        "used with --temperature-range",
+    )
+    arg_parser.add_argument(
+        "--temperature-unit",
+        choices=("K", "C"),
+        default="K",
+        help="Unit of the temperature/dewpoint targets, used to compute the "
+        "vapour pressure deficit (FAO-56 formulas use degrees Celsius)",
+    )
+    arg_parser.add_argument(
         "--snapshot-dir",
         type=str,
         default="snapshots/",
@@ -703,7 +765,9 @@ def set_train_args(arg_file=None):
         "(0=original from Liu et al., 1=MAE of the hole region, "
         "4=precipitation-weighted hole loss, 5/8=precipitation-weighted + Bernoulli, "
         "9/10=two-stage Bernoulli-Gamma, 11/12=gamma, 13/14=hurdle-gamma "
-        "distributional head; individual loss terms can also be "
+        "distributional head, 15=L1 + FAO-56 vapour pressure deficit for joint "
+        "temperature/dewpoint targets; individual loss terms (e.g. vpd_valid, "
+        "dtr_valid for the diurnal temperature range) can also be "
         "set via --lambda-loss)",
     )
     arg_parser.add_argument(
@@ -809,6 +873,16 @@ def set_train_args(arg_file=None):
         help="Number of ensemble members drawn with the copula sampler; at "
         "evaluation of a hurdle-head model (>1) the output is the mean of "
         "that many sampled members, 1 (default) uses the point forecast p*mu",
+    )
+    arg_parser.add_argument(
+        "--vpd-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data types for the vapour pressure deficit "
+        "loss ('vpd'/'vpd_valid', loss-criterion 15), dewpoint last: "
+        "'T,Td' -> VPD = e0(T) - e0(Td), or 'Tmax,Tmin,Td' -> "
+        "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
+        "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
     )
     arg_parser.add_argument(
         "--val-metrics",

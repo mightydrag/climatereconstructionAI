@@ -10,6 +10,7 @@ from .precip_loss import PrecipLoss, PrecipLossValid
 from .gamma_loss import GammaLoss, GammaLossValid
 from .bern_gamma_loss import BernoulliGammaLoss, BernoulliGammaLossValid
 from .hurdle_loss import HurdleGammaLoss, HurdleGammaLossValid
+from .derived_losses import DTRLoss, VPDLoss
 from .. import config as cfg
 from ..utils.featurizer import VGG16FeatureExtractor
 from ..utils.normalizer import is_precip_data_type
@@ -61,15 +62,29 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
         output = output[:, cfg.recurrent_steps, :, :, :]
     mask = mask[:, cfg.recurrent_steps, :, :, :]
     gt = gt[:, cfg.recurrent_steps, cfg.gt_channels, :, :]
+    # the per-channel losses use mask[:, c] for target channel c; drop the
+    # remaining input-mask channels so mask broadcasts against gt
+    if mask.shape[1] > gt.shape[1]:
+        mask = mask[:, :gt.shape[1]]
 
 
     if loss_mask is not None:
-        # Add batch and channels dimensions to loss_mask
-        # Shape: (1, time, 1, latitude, longitude)
-        loss_mask = loss_mask.unsqueeze(0).unsqueeze(2)
-        loss_mask = loss_mask[:, cfg.recurrent_steps, :, :, :]
+        if cfg.out_channels > 1 and loss_mask.shape[0] == cfg.out_channels:
+            # one steady mask per target channel: (C[, time], H, W) -> (1, C, H, W)
+            if loss_mask.dim() == 4:
+                loss_mask = loss_mask[:, min(cfg.recurrent_steps, loss_mask.shape[1] - 1)]
+            loss_mask = loss_mask.unsqueeze(0)
+        else:
+            # Add batch and channels dimensions to loss_mask
+            # Shape: (1, time, 1, latitude, longitude)
+            loss_mask = loss_mask.unsqueeze(0).unsqueeze(2)
+            loss_mask = loss_mask[:, cfg.recurrent_steps, :, :, :]
         data_dict['loss_mask'] = loss_mask
-        output = output * loss_mask
+        if loss_mask.shape[1] in (1, output.shape[1]):
+            output = output * loss_mask
+        else:
+            # e.g. hurdle outputs with several channels per target
+            output = output * loss_mask.amin(dim=1, keepdim=True)
         gt = gt * loss_mask
     else:
         data_dict['loss_mask'] = None
@@ -175,6 +190,20 @@ class loss_criterion(torch.nn.Module):
                                                                 select_channels(cfg.hurdle_data_types),
                                                                 train_stats).to(cfg.device))
                     self.tensors.append('hurdle_gamma_valid')
+
+                elif loss in ('vpd', 'vpd_valid'):
+                    assert getattr(cfg, 'vpd_data_types', None), (
+                        "the '{}' loss requires --vpd-data-types".format(loss)
+                    )
+                    self.criterions.append(VPDLoss(train_stats,
+                                                   valid=(loss == 'vpd_valid')).to(cfg.device))
+
+                elif loss in ('dtr', 'dtr_valid'):
+                    assert getattr(cfg, 'temperature_range', None), (
+                        "the '{}' loss requires --temperature-range".format(loss)
+                    )
+                    self.criterions.append(DTRLoss(train_stats,
+                                                   valid=(loss == 'dtr_valid')).to(cfg.device))
 
 
     def forward(self, img_mask, loss_mask, output, gt):
