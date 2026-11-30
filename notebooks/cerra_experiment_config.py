@@ -76,8 +76,140 @@ splits = {
 #    - "reg" / "other" (optional) override the section-1 region / processing
 #      suffix for this experiment; "other_vars": {var: other, ...} overrides
 #      the "other" suffix per variable (e.g. "rzwc": "remapcon_s1bil_land_thr.05")
+#    - "steady_region" (optional) selects a region-specific steady mask, e.g.
+#      "germany" -> cerra_dm_{var}_ceu_germany_steady_mask_01deg.nc (written by
+#      2a_grid_change_cerra_europe.ipynb); omitted -> the plain steady mask
 # =========================================================
+# ---- Central Europe box (42-58N, 0-24E, region tag "ceu"), daily inputs,
+#      loss on Germany only (steady_region "germany"); files from
+#      2a_grid_change_cerra_europe.ipynb. Shared pieces:
+CEU = {"reg": "ceu", "steady_region": "germany"}
+CEU_MODEL = {
+    "dataset_name": "cerra_ceu01_mult_file",   # 160 x 240 at 0.1 deg
+    "batch_size": 32,                          # 3.2x the pixels of the Germany domain
+    "lambda_loss": None,                       # no style/prc/tv terms on top of the criterion
+}
+SEASON = ["doysin", "doycos"]                  # seasonal inputs (365-day year)
+THERMO_INPUTS = ["t2max", "t2min", "dewpoint", "t2m", "surface_pressure",
+                 "mslp", "u", "v", "tp", "rzwc"]
+RZWC_SFX = {"rzwc": "remapcon_s1bil_land_thr0.5"}   # rzwc files carry a different remap suffix
+
 CONFIGS = {
+
+    # ======== Central Europe box, Germany steady mask ========
+    # Model A (separate): Tmax, Tmin, Td; VPD afterwards with
+    #   python -m climatereconstructionai.utils.humidity (FAO-56)
+    "t2max-ceu-daily": {
+        **CEU,
+        "input_vars": THERMO_INPUTS + SEASON,
+        "static_vars": ["orography"],
+        "target": "t2max",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL,
+                  "loss_criterion": 3,        # L1 on the valid region only
+                  "lstm_steps": [1, 1],       # day before, day, day after
+                  },
+    },
+    "t2min-ceu-daily": {
+        **CEU,
+        "input_vars": THERMO_INPUTS + SEASON,
+        "static_vars": ["orography"],
+        "target": "t2min",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL, "loss_criterion": 3, "lstm_steps": [1, 1]},
+    },
+    "dewpoint-ceu-daily": {
+        **CEU,
+        "input_vars": THERMO_INPUTS + SEASON,
+        "static_vars": ["orography"],
+        "target": "dewpoint",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL, "loss_criterion": 3, "lstm_steps": [1, 1]},
+    },
+    # ablations of Model A (same as t2max-ceu-daily except for one thing)
+    "t2max-ceu-daily-noseason": {             # without doysin / doycos
+        **CEU,
+        "input_vars": THERMO_INPUTS,
+        "static_vars": ["orography"],
+        "target": "t2max",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL, "loss_criterion": 3, "lstm_steps": [1, 1]},
+    },
+    "t2max-ceu-daily-boxland": {              # loss on all land of the box, evaluate on Germany
+        **CEU, "steady_region": "boxland",
+        "input_vars": THERMO_INPUTS + SEASON,
+        "static_vars": ["orography"],
+        "target": "t2max",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL, "loss_criterion": 3, "lstm_steps": [1, 1]},
+    },
+    "t2max-ceu-daily-w0": {                   # no temporal window
+        **CEU,
+        "input_vars": THERMO_INPUTS + SEASON,
+        "static_vars": ["orography"],
+        "target": "t2max",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL, "loss_criterion": 3, "lstm_steps": [0, 0]},
+    },
+    # Model A (joint, physically constrained) -- needs multi-target support in
+    # this generator and the eval scripts (several targets / steady masks),
+    # and distinct variable names in the t2max / t2min files (both are "2t"):
+    # "vpd-ceu-daily-joint": {
+    #     **CEU,
+    #     "input_vars": THERMO_INPUTS + SEASON,
+    #     "static_vars": ["orography"],
+    #     "targets": ["t2max", "t2min", "dewpoint"],
+    #     "model": {**CEU_MODEL, "n_target_data": 3, "out_channels": 3,
+    #               "loss_criterion": 15, "lambda_loss": "dtr_valid,1.0",
+    #               "temperature_range": "tmax,tmin",
+    #               "dewpoint_depression": "dewpoint,tmax,tmin",
+    #               "vpd_data_types": "tmax,tmin,dewpoint",
+    #               "temperature_unit": "K", "lstm_steps": [1, 1]},
+    # },
+
+    # Model B: precipitation, hurdle-gamma head with ensemble sampling
+    "tp-ceu-daily-hurdle": {
+        **CEU,
+        "input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"] + SEASON,
+        "static_vars": ["orography"],
+        "target": "tp",
+        "model": {**CEU_MODEL,
+                  "lr": 5e-5,
+                  "conv_factor": 512,
+                  "precip_log_transform": True,
+                  "loss_criterion": 14,           # hurdle-gamma on the valid region
+                  "hurdle_data_types": "tp",
+                  "hurdle_threshold": 0.1,        # mm
+                  "hurdle_sigma_px": 6,           # 60 km at 0.1 deg
+                  "n_ensemble_members": 10,
+                  "lstm_steps": [1, 1],           # check the window center against the tp accumulation period
+                  "min_bounds": [0],
+                  },
+    },
+    "tp-ceu-daily-hurdle-notp": {             # ablation: without coarse precipitation as input
+        **CEU,
+        "input_vars": ["t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"] + SEASON,
+        "static_vars": ["orography"],
+        "target": "tp",
+        "model": {**CEU_MODEL, "lr": 5e-5, "conv_factor": 512, "precip_log_transform": True,
+                  "loss_criterion": 14, "hurdle_data_types": "tp", "hurdle_threshold": 0.1,
+                  "hurdle_sigma_px": 6, "n_ensemble_members": 10, "lstm_steps": [1, 1],
+                  "min_bounds": [0]},
+    },
+
+    # Model C: root-zone soil moisture, causal window
+    "rzwc-ceu-daily": {
+        **CEU,
+        "input_vars": ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
+        "static_vars": ["orography"],
+        "target": "rzwc",
+        "other_vars": RZWC_SFX,
+        "model": {**CEU_MODEL,
+                  "loss_criterion": 3,
+                  "lstm_steps": [6, 0],           # past week; long memory via antecedent indices later
+                  "min_bounds": [0],
+                  },
+    },
 
     # CURRENT CONFIGS
     "tp-all_var-3h-daily-hurdle": {
@@ -744,6 +876,17 @@ _EVAL_KEYS = {  # eval flag -> NC_TPL key
 }
 
 
+def cfg_steady_sfx(cfg):
+    """Steady-mask region suffix of one experiment ("steady_region"), e.g. "_germany"."""
+    return _sfx((cfg or {}).get("steady_region", ""))
+
+
+def steady_tpl(cfg):
+    """NC_TPL steady-mask template with the experiment's region suffix. Done here
+    instead of in NC_TPL, so the fingerprints of existing experiments stay unchanged."""
+    return NC_TPL["steady_mask"].replace("_steady_mask", cfg_steady_sfx(cfg) + "_steady_mask", 1)
+
+
 def eval_templates(cfg, target_var=None):
     """Eval-run templates for one experiment; the target template carries the
     target variable's own other_sfx ("other_vars" override, e.g. rzwc)."""
@@ -751,6 +894,8 @@ def eval_templates(cfg, target_var=None):
     et = {flag: eval_tpl(key, ctx) for flag, key in _EVAL_KEYS.items()}
     if target_var is not None:
         et["target"] = eval_tpl("target", ctx, other_sfx=_sfx(cfg_other(cfg, target_var)))
+    et["steady_mask"] = et["steady_mask"].replace(
+        "_steady_mask", cfg_steady_sfx(cfg) + "_steady_mask", 1)
     return et
 
 
@@ -780,6 +925,10 @@ var_names = {
     "rzwc":              "vsw",
     "mslp":              "msl",
     "t2max":             "2t",
+    "t2min":             "2t",
+    # seasonal inputs from 2a_grid_change_cerra_europe.ipynb
+    "doysin":            "doysin",
+    "doycos":            "doycos",
 }
 
 
@@ -817,14 +966,14 @@ def check_files(target_var, input_vars, static_vars, input_tpl="input",
             missing.append(f_st)
 
     # steady mask: only one file, for the target variable
-    f_steady = steady_mask_file(target_var, ctx)
+    f_steady = steady_mask_file(target_var, ctx, cfg)
     if not os.path.isfile(f_steady):
         missing.append(f_steady)
     return missing
 
 
-def steady_mask_file(target_var, ctx=None):
-    return fmt_tpl(NC_TPL["steady_mask"], ctx or BASE, None, var=target_var)
+def steady_mask_file(target_var, ctx=None, cfg=None):
+    return fmt_tpl(steady_tpl(cfg), ctx or BASE, None, var=target_var)
 
 
 def write_config(target_var, input_vars, static_vars, input_tpl="input",
@@ -942,7 +1091,7 @@ def write_config(target_var, input_vars, static_vars, input_tpl="input",
     os.makedirs(path, exist_ok=True)
     name_steady = fmt_tpl(JSON_TPL["steady_mask"], ctx, cfg, key=key, var=target_var)
     with open(os.path.join(path, name_steady), "w") as f:
-        json.dump([steady_mask_file(target_var, ctx)], f, indent=2)
+        json.dump([steady_mask_file(target_var, ctx, cfg)], f, indent=2)
     print(f"steady mask: 1 file -> {path}")
 
     # steady mask copy for the evaluate run: in evaluate mode --steady-masks
@@ -950,7 +1099,7 @@ def write_config(target_var, input_vars, static_vars, input_tpl="input",
     path = os.path.join(ml_path, "data", "test", "masks", target_var)
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, name_steady), "w") as f:
-        json.dump([steady_mask_file(target_var, ctx)], f, indent=2)
+        json.dump([steady_mask_file(target_var, ctx, cfg)], f, indent=2)
     print(f"steady mask (test): 1 file -> {path}")
 
     return flags, name_steady
@@ -1074,6 +1223,8 @@ def experiment_fingerprint(key, cfg):
         "nc_tpl": NC_TPL,
         "json_tpl": JSON_TPL,
     }
+    if cfg.get("steady_region"):
+        spec["steady_region"] = cfg["steady_region"]
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
 
