@@ -9,7 +9,12 @@ from .conv_configs import (
     init_dec_conv_configs_orig,
 )
 from .encoder_decoder import EncoderBlock, DecoderBlock, sequence_to_batch, batch_to_sequence
-from .bounds_scaler import constrain_bounds
+from .bounds_scaler import bnd_pass, constrain_bounds
+from .temperature_constraints import (
+    apply_dewpoint_depression,
+    apply_temperature_range,
+    target_norm_stats,
+)
 from .heads import HurdleGammaHead, hurdle_output_layout
 from ..utils.normalizer import target_data_types
 from .graph_conv_module import GraphConvBlock
@@ -30,6 +35,7 @@ class CRAINet(nn.Module):
         fusion_pool_layers=None,
         fusion_in_channels=0,
         bounds=None,
+        target_stats=None,
     ):
 
         super().__init__()
@@ -227,6 +233,61 @@ class CRAINet(nn.Module):
             self.hurdle_layout = None
             self.hurdle_head = None
 
+        # optional physical-ordering parameterizations of the targets:
+        # --temperature-range: Tmin <= Tmax via midpoint and diurnal range,
+        # --dewpoint-depression: Td <= T via a non-negative depression.
+        # The target normalization statistics are buffers: persistent (stored
+        # in the checkpoint) when a parameterization is active, non-persistent
+        # for the hard Td <= T clamp so checkpoints trained without them still
+        # load. Persistent marker buffers make a checkpoint trained with a
+        # different parameterization fail to load instead of being silently
+        # misinterpreted (the channel shapes are identical).
+        self.temperature_range = None
+        self.depression = None
+        range_types = getattr(cfg, "temperature_range", None)
+        dep_types = getattr(cfg, "dewpoint_depression", None)
+        constrained = bool(range_types) or bool(dep_types)
+        if constrained:
+            assert self.hurdle_head is None, (
+                "--temperature-range/--dewpoint-depression cannot be combined "
+                "with --hurdle-data-types"
+            )
+            missing = [
+                t for t in (range_types or []) + (dep_types or []) if t not in target_types
+            ]
+            assert not missing, (
+                "types {} are not target data types {}".format(missing, target_types)
+            )
+        if self.hurdle_head is None and (constrained or self.binder.td_t_pairs):
+            mean, std = target_norm_stats(target_stats, len(target_types))
+            self.register_buffer(
+                "target_mean", torch.tensor(mean, dtype=torch.float32), persistent=constrained
+            )
+            self.register_buffer(
+                "target_std", torch.tensor(std, dtype=torch.float32), persistent=constrained
+            )
+        if range_types:
+            self.temperature_range = (
+                target_types.index(range_types[0]),
+                target_types.index(range_types[1]),
+            )
+            for i in self.temperature_range:
+                assert self.binder.binders[i] is bnd_pass, (
+                    "--temperature-range targets must be unbounded "
+                    "(no --min-bounds/--max-bounds for {})".format(target_types[i])
+                )
+            self.dtr_scale = float(getattr(cfg, "dtr_scale", 5.0))
+            self.register_buffer("temperature_range_on", torch.ones(1))
+        if dep_types:
+            self.depression = (
+                target_types.index(dep_types[0]),
+                [target_types.index(t) for t in dep_types[1:]],
+            )
+            self.depression_scale = float(getattr(cfg, "depression_scale", 5.0))
+            self.register_buffer("dewpoint_depression_on", torch.ones(1))
+            # the soft depression replaces the hard Td <= T clamp
+            self.binder.td_t_pairs = []
+
     def _apply_hurdle_head(self, h, coarse_up=None):
         # h: (B, T, C, H, W) decoder output with C == out_channels; returns
         # (B, T, C_out, H, W) where each hurdle variable occupies 3 channels
@@ -416,7 +477,24 @@ class CRAINet(nn.Module):
         if self.hurdle_head is not None:
             h = self._apply_hurdle_head(h, coarse_up=coarse_up)
         else:
-            h = self.binder.scale(h)
+            if hasattr(self, "target_mean"):
+                h = self.binder.scale(h, self.target_mean, self.target_std)
+            else:
+                h = self.binder.scale(h)
+            # range first, so the depression references the constrained
+            # temperatures (midpoint of Tmax/Tmin)
+            if self.temperature_range is not None:
+                tmax_idx, tmin_idx = self.temperature_range
+                h = apply_temperature_range(
+                    h, tmax_idx, tmin_idx, self.target_mean, self.target_std,
+                    self.dtr_scale,
+                )
+            if self.depression is not None:
+                td_idx, ref_idx = self.depression
+                h = apply_dewpoint_depression(
+                    h, td_idx, ref_idx, self.target_mean, self.target_std,
+                    self.depression_scale,
+                )
 
         # return last element of output from last decoding layer
         return h

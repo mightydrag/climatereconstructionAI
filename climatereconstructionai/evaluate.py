@@ -125,6 +125,7 @@ def evaluate(arg_file=None, prog_func=None):
                 fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
                 * cfg.n_channel_steps,
                 bounds=dataset_val.bounds,
+                target_stats=data_stats,
             ).to(cfg.device)
         else:
             model = CRAINet(
@@ -134,6 +135,7 @@ def evaluate(arg_file=None, prog_func=None):
                 in_channels=cfg.n_channel_steps,
                 out_channels=cfg.out_channels,
                 bounds=dataset_val.bounds,
+                target_stats=data_stats,
             ).to(cfg.device)
 
         for k in range(len(ckpt_dict["labels"])):

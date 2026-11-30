@@ -57,13 +57,23 @@ class constrain_bounds():
             )
             self.td_t_pairs = dewpoint_temperature_pairs(target_types)
 
-    def scale(self, output):
+    def scale(self, output, mean=None, std=None):
+        # mean/std: z-normalization statistics of the target channels. With
+        # them the Td <= T constraint is applied in physical units; a minimum
+        # of z-scores with different statistics does not enforce Td <= T
         channels = [
             self.binders[i](output[:, :, i, :, :], *self.params[i])
             for i in range(self.n_bounds)
         ]
 
         for td_idx, t_idx in self.td_t_pairs:
-            channels[td_idx] = torch.minimum(channels[td_idx], channels[t_idx])
+            if mean is None or std is None:
+                channels[td_idx] = torch.minimum(channels[td_idx], channels[t_idx])
+            else:
+                t_phys = channels[t_idx] * std[t_idx] + mean[t_idx]
+                td_phys = channels[td_idx] * std[td_idx] + mean[td_idx]
+                channels[td_idx] = (
+                    torch.minimum(td_phys, t_phys) - mean[td_idx]
+                ) / std[td_idx]
 
         return torch.stack(channels, dim=2)

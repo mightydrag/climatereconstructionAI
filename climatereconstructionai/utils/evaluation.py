@@ -221,6 +221,17 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
     steady_mask = load_steadymask(
         cfg.mask_dir, cfg.steady_masks, cfg.data_types, cfg.device
     )
+    # one steady mask per target channel (several targets) is applied per
+    # channel below; the single-mask path keeps its previous behavior
+    channel_masks = None
+    if (
+        steady_mask is not None
+        and cfg.out_channels > 1
+        and steady_mask.shape[0] == cfg.out_channels
+    ):
+        channel_masks = steady_mask if steady_mask.dim() == 3 else steady_mask[:, 0]
+        channel_masks = (channel_masks == 0).cpu()
+        steady_mask = None
 
     data_dict = {"image": [], "mask": [], "gt": [], "output": [], "infilled": []}
 
@@ -301,6 +312,11 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
         # Question: If different data types/depth levels are used --> same channel everywhere?
         for key in ("image", "mask", "gt"):
             data_dict[key] = data_dict[key][:, cfg.gt_channels, :, :]
+
+        if channel_masks is not None:
+            for key in ("image", "gt", "output"):
+                for c in range(cfg.out_channels):
+                    data_dict[key][:, c, channel_masks[c]] = np.nan
 
         if steady_mask is not None:
             
