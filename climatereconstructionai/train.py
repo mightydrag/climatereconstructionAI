@@ -131,6 +131,7 @@ def train(arg_file=None):
             fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
             * cfg.n_channel_steps,
             bounds=dataset_train.bounds,
+            target_stats=train_stats,
         ).to(cfg.device)
     else:
         model = CRAINet(
@@ -140,6 +141,7 @@ def train(arg_file=None):
             in_channels=cfg.n_channel_steps,
             out_channels=cfg.out_channels,
             bounds=dataset_train.bounds,
+            target_stats=train_stats,
         ).to(cfg.device)
 
     # define learning rate
