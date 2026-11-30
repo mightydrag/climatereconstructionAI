@@ -46,8 +46,8 @@ high_res_sfx = f"_{high_res}" if high_res else ""
 
 # sub-daily (e.g. 3-hourly) input resolution for --target-aggregation runs;
 # the sub-daily template keys (input_3h, mask_3h, ...) are derived from it
-subdaily_res = "3h"
-subdaily_sfx = f"_{subdaily_res}"
+subdaily_res = "sub"
+subdaily_sfx = f"{subdaily_res}"
 descriptor = f"_lowres_values{res_sfx}_filled_highres_grid"    # "" = no suffix in file/JSON names
 
 # year of the single static files, e.g. orography/lsm stored as ..._2005.nc
@@ -78,17 +78,159 @@ splits = {
 #      the "other" suffix per variable (e.g. "rzwc": "remapcon_s1bil_land_thr.05")
 # =========================================================
 CONFIGS = {
-    # original multi-variable experiment
-    "relative_humidity-all_var": {
-        "input_vars": ["relative_humidity", "t2m", "surface_pressure", "wind_speed", "wind_direction"],
+
+    # CURRENT CONFIGS
+    "tp-all_var-3h-daily-hurdle": {
+        "input_vars": ["tp", "t2m", "dewpoint","surface_pressure", "mslp","u", "v"],
         "static_vars": ["orography"],
-        "target": "relative_humidity",
+        "target": "tp",
+        "input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["tp"],   # tp exists only daily -> daily input file
+        "model": {"lr": 5e-5,
+                  "conv_factor": 512,
+                  "precip_log_transform": True,   # loader log1p+z-norm; hurdle loss denormalizes
+                  "loss_criterion": 14,           # hurdle_gamma on the valid region
+                  "lambda_loss": None,            # drop the default style term: scalar per-channel
+                                                  # losses misalign with the 3-channel hurdle output
+                  "hurdle_data_types": "tp",      # short name of the target
+                  "hurdle_threshold": 0.1,        # raw units (mm)
+                  "hurdle_sigma_px": 6,           # copula decorrelation length (fit from variogram later)
+                  "n_ensemble_members": 10,       # eval-time ensemble size
+                  "lstm_steps": [7, 0],           # trailing window: previous 8 steps
+                  "target_aggregation": "sum",
+                  "target_time_offset": 2,
+                  "time_pooling": "attention",    # daily total from the window (T -> 1)
+                  "min_bounds": [0], 
+                  "dataset_name": "cerra_ger01_mult_file",
+                  },
     },
-    "relative_humidity-all_var-atten": {
-        "input_vars": ["relative_humidity", "t2m", "surface_pressure", "wind_speed", "wind_direction"],
+    "tp-all_var-3h-daily-bg": {
+        "input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"],
         "static_vars": ["orography"],
-        "target": "relative_humidity",
-        "model": {"attention":True},
+        "target": "tp",
+        "input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["tp"],
+        "model": {"lr": 5e-4,
+                  "conv_factor": 512,
+                  "precip_log_transform": True,
+                  "loss_criterion": 10,           # Bernoulli-Gamma on the valid region
+                  "gamma_data_types": "tp",
+                  "lstm_steps": [7, 0],
+                  "target_aggregation": "sum",
+                  "target_time_offset": 2,
+                  "time_pooling": "attention",
+                  "min_bounds": [0], 
+                  "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+    "tp-all_var-daily-bg": {
+        "input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"],
+        "static_vars": ["orography"],
+        "target": "tp",
+        #"input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"],
+        "model": {"lr": 5e-5,
+                  "conv_factor": 512,
+                  "precip_log_transform": True,
+                  "loss_criterion": 10,           # Bernoulli-Gamma on the valid region
+                  "gamma_data_types": "tp",
+                  "lstm_steps": [2, 0],
+                  "min_bounds": [0], 
+                  "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+    "tp-all_var-daily-bg": {
+        "input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"],
+        "static_vars": ["orography"],
+        "target": "tp",
+        #"input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["tp", "t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"],
+        "model": {"lr": 5e-5,
+                  "conv_factor": 512,
+                  "precip_log_transform": True,
+                  "loss_criterion": 10,           # Bernoulli-Gamma on the valid region
+                  "gamma_data_types": "tp",
+                  "lstm_steps": [2, 0],
+                  "min_bounds": [0], 
+                  "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+    "rzwc-all_var-daily": {
+        "input_vars": ["rzwc", "tp", "t2m", "dewpoint", "surface_pressure", "mslp","u", "v"],
+        "static_vars": ["orography"],
+        "target": "rzwc",
+        "other_vars": {"rzwc": "remapcon_s1bil_land_thr0.5"},   # rzwc files carry a different remap suffix
+        "input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["rzwc", "tp", "t2m", "dewpoint", "surface_pressure", "mslp","u", "v","orography"],
+        "model": {"lr": 5e-4,
+                  "conv_factor": 128,
+                  "loss_criterion": 2,
+                  "lstm_steps": [7, 0],
+                  "min_bounds": [0], 
+                  "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+
+    "t2m-all_var-3h-daily": {
+        "input_vars": ["t2m","dewpoint",  "surface_pressure", "mslp", "u", "v"],
+        "static_vars": ["orography"],
+        "target": "t2m",
+        "input_template": f"input_{subdaily_res}",
+        "daily_input_vars": [],
+        "model": {"loss_criterion": 2,         # gamma on the valid region: pure downscaling
+                  #"gamma_data_types": "2r",
+                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+                  "lstm_steps": [7, 0],
+                  "target_aggregation": "mean",
+                  "target_time_offset": 2,
+                  "time_pooling": "mean",         # daily mean directly from the window
+                  # "gnn_layers": 2,
+                    "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+    "t2m-all_var-daily": {
+        "input_vars": ["t2m","dewpoint",  "surface_pressure", "mslp", "u", "v"],
+        "static_vars": ["orography"],
+        "target": "t2m",
+        "daily_input_vars": ["t2m","dewpoint",  "surface_pressure", "mslp", "u", "v","orography"],
+        "model": {"loss_criterion": 2,         # gamma on the valid region: pure downscaling
+                  #"gamma_data_types": "2r",
+                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+                  "lstm_steps": [2, 1],       # daily mean directly from the window
+                  # "gnn_layers": 2,
+                    "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+    "dewpoint-all_var-daily": {
+        "input_vars": ["dewpoint","t2m",  "surface_pressure", "mslp", "u", "v"],
+        "static_vars": ["orography"],
+        "target": "dewpoint",
+        "daily_input_vars": ["dewpoint","t2m",  "surface_pressure", "mslp", "u", "v","orography"],
+        "model": {"loss_criterion": 2,         # gamma on the valid region: pure downscaling
+                  #"gamma_data_types": "2r",
+                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+                  "lstm_steps": [2, 1],       # daily mean directly from the window
+                  # "gnn_layers": 2,
+                    "dataset_name": "cerra_ger01_mult_file",
+                  },
+    },
+
+    "dewpoint-all_var-3h-daily": {
+        "input_vars": ["dewpoint", "t2m", "surface_pressure", "mslp", "u", "v","tp"],
+        "static_vars": ["orography"],
+        "target": "dewpoint",
+        "input_template": f"input_{subdaily_res}",
+        "daily_input_vars": ["tp"],
+        "model": {"loss_criterion": 2,         # gamma on the valid region: pure downscaling
+                  #"gamma_data_types": "2r",
+                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+                  "lstm_steps": [7, 0],
+                  "target_aggregation": "mean",
+                  "time_pooling": "mean",         # daily mean directly from the window
+                  # "gnn_layers": 2
+                    "dataset_name": "cerra_ger01_mult_file",
+
+                  },
     },
     # ---- sub-daily (3-hourly) inputs with a DAILY target ----
     # "input_template": "input_3h" selects the 3-hourly input/mask file layout.
@@ -133,51 +275,51 @@ CONFIGS = {
                   # "gnn_layers": 2
                   },
     },
-    "t2m-all_var-3h-daily": {
-        "input_vars": ["t2m", "dewpoint", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "t2m",
-        "input_template": f"input_{subdaily_res}",
-        "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
-                  #"gamma_data_types": "2r",
-                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
-                  "lstm_steps": [7, 0],
-                  "target_aggregation": "mean",
-                  "target_time_offset": 2,
-                  "time_pooling": "mean",         # daily mean directly from the window
-                  # "gnn_layers": 2
-                  },
-    },
-    "dewpoint-all_var-3h-daily": {
-        "input_vars": ["dewpoint", "t2m", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "t2m",
-        "input_template": f"input_{subdaily_res}",
-        "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
-                  #"gamma_data_types": "2r",
-                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
-                  "lstm_steps": [7, 0],
-                  "target_aggregation": "mean",
-                  "target_time_offset": 2,
-                  "time_pooling": "mean",         # daily mean directly from the window
-                  # "gnn_layers": 2
-                  },
-    },
-    "t2m-all_var-3h-daily": {
-        "input_vars": ["t2m", "relative_humidity", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "t2m",
-        "input_template": f"input_{subdaily_res}",
-        "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
-                  # "gamma_data_types": "2r",
-                  #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
-                  "lstm_steps": [7, 0],
-                  "target_aggregation": "mean",
-                  "target_time_offset": 2,
-                  "time_pooling": "mean",         # daily mean directly from the window
-                  # "gnn_layers": 2
-                  },
-    },
+    # "t2m-all_var-3h-daily": {
+    #     "input_vars": ["t2m", "dewpoint", "surface_pressure", "u", "v"],
+    #     "static_vars": ["orography"],
+    #     "target": "t2m",
+    #     "input_template": f"input_{subdaily_res}",
+    #     "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
+    #               #"gamma_data_types": "2r",
+    #               #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+    #               "lstm_steps": [7, 0],
+    #               "target_aggregation": "mean",
+    #               "target_time_offset": 2,
+    #               "time_pooling": "mean",         # daily mean directly from the window
+    #               # "gnn_layers": 2
+    #               },
+    # },
+    # "dewpoint-all_var-3h-daily": {
+    #     "input_vars": ["dewpoint", "t2m", "surface_pressure", "u", "v"],
+    #     "static_vars": ["orography"],
+    #     "target": "t2m",
+    #     "input_template": f"input_{subdaily_res}",
+    #     "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
+    #               #"gamma_data_types": "2r",
+    #               #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+    #               "lstm_steps": [7, 0],
+    #               "target_aggregation": "mean",
+    #               "target_time_offset": 2,
+    #               "time_pooling": "mean",         # daily mean directly from the window
+    #               # "gnn_layers": 2
+    #               },
+    # },
+    # "t2m-all_var-3h-daily": {
+    #     "input_vars": ["t2m", "relative_humidity", "surface_pressure", "u", "v"],
+    #     "static_vars": ["orography"],
+    #     "target": "t2m",
+    #     "input_template": f"input_{subdaily_res}",
+    #     "model": {"loss_criterion": 12,         # gamma on the valid region: pure downscaling
+    #               # "gamma_data_types": "2r",
+    #               #"min_bounds": [0], "max_bounds": [100],   # physical range of 2r
+    #               "lstm_steps": [7, 0],
+    #               "target_aggregation": "mean",
+    #               "target_time_offset": 2,
+    #               "time_pooling": "mean",         # daily mean directly from the window
+    #               # "gnn_layers": 2
+    #               },
+    # },
     # precipitation experiment: tp + drivers
     "tp_tciwv-all_var": {
         "input_vars": ["tciwv", "t2m", "relative_humidity", "surface_pressure", "wind_speed", "wind_direction"],
@@ -217,6 +359,18 @@ CONFIGS = {
             "loss_criterion": 8, 
             "attention":True},
     },
+        # original multi-variable experiment
+    "relative_humidity-all_var": {
+        "input_vars": ["relative_humidity", "t2m", "surface_pressure", "wind_speed", "wind_direction"],
+        "static_vars": ["orography"],
+        "target": "relative_humidity",
+    },
+    "relative_humidity-all_var-atten": {
+        "input_vars": ["relative_humidity", "t2m", "surface_pressure", "wind_speed", "wind_direction"],
+        "static_vars": ["orography"],
+        "target": "relative_humidity",
+        "model": {"attention":True},
+    },
     # ---- sub-daily (3h input, DAILY target) with distributional losses ----
     # two variants per variable:
     #   -hurdle : hurdle-gamma head on the target (loss-criterion 14 = hurdle on
@@ -231,45 +385,7 @@ CONFIGS = {
     # (T=1); do not combine with --target-aggregation sum over multiple steps
     # or with the scalar losses (valid/tv/prc/style/hole), which iterate over
     # output channels and would misalign with the 3-channel hurdle output.
-    "tp-all_var-3h-daily-hurdle": {
-        "input_vars": ["tp", "t2m", "relative_humidity", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "tp",
-        "input_template": f"input_{subdaily_res}",
-        "daily_input_vars": ["tp"],   # tp exists only daily -> daily input file
-        "model": {"lr": 5e-5,
-                  "conv_factor": 512,
-                  "precip_log_transform": True,   # loader log1p+z-norm; hurdle loss denormalizes
-                  "loss_criterion": 14,           # hurdle_gamma on the valid region
-                  "lambda_loss": None,            # drop the default style term: scalar per-channel
-                                                  # losses misalign with the 3-channel hurdle output
-                  "hurdle_data_types": "tp",      # short name of the target
-                  "hurdle_threshold": 0.1,        # raw units (mm)
-                  "hurdle_sigma_px": 6,           # copula decorrelation length (fit from variogram later)
-                  "n_ensemble_members": 10,       # eval-time ensemble size
-                  "lstm_steps": [7, 0],           # trailing window: previous 8 steps
-                  "target_aggregation": "sum",
-                  "target_time_offset": 2,
-                  "time_pooling": "attention",    # daily total from the window (T -> 1)
-                  },
-    },
-    "tp-all_var-3h-daily-bg": {
-        "input_vars": ["tp", "t2m", "relative_humidity", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "tp",
-        "input_template": f"input_{subdaily_res}",
-        "daily_input_vars": ["tp"],
-        "model": {"lr": 5e-5,
-                  "conv_factor": 512,
-                  "precip_log_transform": True,
-                  "loss_criterion": 10,           # Bernoulli-Gamma on the valid region
-                  "gamma_data_types": "tp",
-                  "lstm_steps": [7, 0],
-                  "target_aggregation": "sum",
-                  "target_time_offset": 2,
-                  "time_pooling": "attention",
-                  },
-    },
+
     "t2m-all_var-3h-daily-hurdle": {
         "input_vars": ["t2m", "dewpoint", "surface_pressure", "u", "v"],
         "static_vars": ["orography"],
@@ -361,23 +477,7 @@ CONFIGS = {
                   "time_pooling": "mean",
                   },
     },
-    "rzwc-all_var-3h-daily-bg": {
-        "input_vars": ["rzwc", "tp", "t2m", "relative_humidity", "surface_pressure", "u", "v"],
-        "static_vars": ["orography"],
-        "target": "rzwc",
-        "other_vars": {"rzwc": "remapcon_s1bil_land_thr.05"},   # rzwc files carry a different remap suffix
-        "input_template": f"input_{subdaily_res}",
-        "daily_input_vars": ["rzwc", "tp"],
-        "model": {"lr": 5e-5,
-                  "conv_factor": 512,
-                  "loss_criterion": 10,
-                  "gamma_data_types": "rzwc",
-                  "lstm_steps": [7, 0],
-                  "target_aggregation": "mean",
-                  "target_time_offset": 0,
-                  "time_pooling": "mean",
-                  },
-    },
+
     # t2m + drivers
     "t2m-all_var": {
         "target": "t2m",
@@ -437,11 +537,11 @@ MODEL_DEFAULTS = {
     "batch_size": 64,
     "loss_criterion": 7,
     "lambda_loss": "style,10.0",
-    "save_model_interval": 2500,
+    "save_model_interval": 500,
     "log_interval": 500,
     "eval_timesteps": "0,100",
     "max_iter": 100000,
-    "attention": False,
+    "attention": True,
     "precip_log_transform": False,
     "input_months": None,        # e.g. [5,6,7,8,9] -> --input-months 5,6,7,8,9 (May-Sep); None keeps all months
     "model_names": "best",      # eval only: which checkpoint(s) to evaluate
@@ -497,22 +597,22 @@ NC_TPL = {
     "input":       "{data_root}/{var}/cerra_dm_{var}_{year}{reg_sfx}{descriptor}{high_res_sfx}.nc",
     "target":      "{data_root}/{var}/cerra_dm_{var}_{year}{other_sfx}{reg_sfx}{high_res_sfx}.nc",
     "static":      "{data_root}/{var}/cerra_dm_{var}_{static_year}{other_sfx}{reg_sfx}{high_res_sfx}.nc",
-    "mask":        "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask.nc",
-    "mask_static": "{mask_folder}/cerra_dm_{var}_{static_year}{reg_sfx}_filled_mask.nc",
+    "mask":        "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask{high_res_sfx}.nc",
+    "mask_static": "{mask_folder}/cerra_dm_{var}_{static_year}{reg_sfx}_filled_mask{high_res_sfx}.nc",
     # same layout as "mask", but listed separately so the test-split masks
     # can point at a different folder if ever needed:
     # swap {mask_folder} -> {mask_folder_test} here to use the test masks
-    "mask_test":   "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask.nc",
+    "mask_test":   "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask{high_res_sfx}.nc",
     "steady_mask": "{data_root}/mask/cerra_dm_{var}{reg_sfx}_steady_mask{high_res_sfx}.nc",
 }
 
 JSON_TPL = {
-    "input":       "cerra_{var}{reg_sfx}{descriptor}_{split}.json",
-    "static":      "cerra_{var}{reg_sfx}_{split}.json",
-    "target":      "cerra_{var}{reg_sfx}{other_sfx}_target_{split}.json",
-    "mask":        "cerra_{var}{reg_sfx}{other_sfx}_mask.json",
-    "mask_test":   "cerra_{var}{reg_sfx}{other_sfx}_mask_test.json",
-    "steady_mask": "cerra_{key}_{reg_sfx}{other_sfx}_steady_mask.json",
+    "input":       "cerra_{var}{reg_sfx}{descriptor}_{split}{high_res_sfx}.json",
+    "static":      "cerra_{var}{reg_sfx}_{split}{high_res_sfx}.json",
+    "target":      "cerra_{var}{reg_sfx}{other_sfx}_target_{split}{high_res_sfx}.json",
+    "mask":        "cerra_{var}{reg_sfx}{other_sfx}_mask{high_res_sfx}.json",
+    "mask_test":   "cerra_{var}{reg_sfx}{other_sfx}_mask_test{high_res_sfx}.json",
+    "steady_mask": "cerra_{key}_{reg_sfx}{other_sfx}_steady_mask{high_res_sfx}.json",
 }
 
 
@@ -522,18 +622,19 @@ NC_TPL[f"input_{subdaily_res}"] = (
     "{data_root}/{var}/cerra_{subdaily_sfx}_{var}_{year}{reg_sfx}{descriptor}{high_res_sfx}.nc"
 )
 NC_TPL[f"mask_{subdaily_res}"] = (
-    "{mask_folder}/cerra_{subdaily_sfx}_{var}_{year}{reg_sfx}_filled_mask.nc"
+    "{mask_folder}/cerra_{subdaily_sfx}_{var}_{year}{reg_sfx}_filled_mask{high_res_sfx}.nc"
 )
 NC_TPL[f"mask_test_{subdaily_res}"] = NC_TPL[f"mask_{subdaily_res}"]
 JSON_TPL[f"input_{subdaily_res}"] = (
-    "cerra_{subdaily_sfx}_{var}{reg_sfx}{descriptor}_{split}.json"
+    "cerra_{subdaily_sfx}_{var}{reg_sfx}{descriptor}_{split}{high_res_sfx}.json"
 )
 JSON_TPL[f"mask_{subdaily_res}"] = (
-    "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask.json"
+    "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask{high_res_sfx}.json"
 )
 JSON_TPL[f"mask_test_{subdaily_res}"] = (
-    "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask_test.json"
+    "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask_test{high_res_sfx}.json"
 )
+
 
 
 def _tpl_pair(input_tpl):
@@ -676,7 +777,9 @@ var_names = {
     "dewpoint":          "dewpoint",
     # root-zone water content: adjust the short name if the files use another
     # cdo name than "rzwc"
-    "rzwc":              "rzwc",
+    "rzwc":              "vsw",
+    "mslp":              "msl",
+    "t2max":             "2t",
 }
 
 
@@ -1167,9 +1270,9 @@ for key, entry in written.items():
     print("----- eval config -----")
     print(eval_text)
     print("----- submit -----")
-    print(f"./input/slurm-scripts/submit-train-cerra.sh {train_file}")
-    print(f"./input/slurm-scripts/submit-eval-cerra.sh {eval_file}")
-    print(f"./input/slurm-scripts/4a_submit_evaluation.sh --config {eval_file}")
+    print(f"../input/slurm-scripts/submit-train-cerra.sh {train_file}")
+    print(f"../input/slurm-scripts/submit-eval-cerra.sh {eval_file}")
+    print(f"../input/slurm-scripts/4a_submit_evaluation.sh --config {eval_file}")
     daily_inputs = entry["cfg"].get("daily_input_vars", [])
     if daily_inputs:
         in_tpl = entry['cfg'].get("input_template", "input")

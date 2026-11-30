@@ -67,7 +67,7 @@ def set_lambdas():
     elif loss_criterion == 2:
         lambda_dict["valid"] = 7.0
         lambda_dict["hole"] = 0.0
-        lambda_dict["tv"] = 0.1
+        lambda_dict["tv_valid"] = 0.1
         lambda_dict["prc"] = 0.05
         lambda_dict["style"] = 10.0
     elif loss_criterion == 3:
@@ -119,10 +119,10 @@ def set_lambdas():
     elif loss_criterion == 10:
         # for precipitation
         # two-stage Bernoulli-Gamma loss on the valid region
-        # lambda_dict["valid"] = 1.0
+        #lambda_dict["valid"] = 1.0
         lambda_dict["bern_gamma_valid"] = 6.0
-        # lambda_dict["tv_valid"] = 0.1
-        # lambda_dict["prc"] = 0.05
+        lambda_dict["tv_valid"] = 0.1
+        lambda_dict["prc"] = 0.05
         # lambda_dict["style"] = 10.0
 
     elif loss_criterion == 11:
