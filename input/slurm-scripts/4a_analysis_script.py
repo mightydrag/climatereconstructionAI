@@ -10,10 +10,16 @@ Two input modes:
       - variable             <- --config-name (fallback: --var)
       - NN output directory  <- --evaluation-dirs / --config-name /
                                --run-name / data
-      - reference files      <- the LAST comma-separated JSON of --test-names
-                               (the target data; years are read from the
-                               file names)
-      - cell mask            <- --steady-masks (first listed file)
+      - reference files      <- --target-file-template (preferred; glob chars
+                               allowed, tokens {var}/{var_nc}/{year}/{reg}/
+                               {tag}/{res}); falls back to the LAST
+                               comma-separated JSON of --test-names
+      - years                <- --start-year/--end-year (CLI --year-min/--year-max
+                               override)
+      - cell mask            <- --steady-mask-file (template), else
+                               --steady-masks (first listed file), else
+                               --static-mask-template, else --mask-file-template
+                               (first evaluation year)
     Relative paths in the args file / JSON lists are resolved against the
     location of the args file / JSON list.
   * MANUAL MODE: --path-original, --path-nn, --var, --year-min, --year-max
@@ -52,11 +58,14 @@ File-name patterns and --mask-file support these placeholders:
     {tag}    -> the per-variable remap/land tag of the newest CERRA product
                 file names, e.g. 'remapcon_land_thr0.5' (VAR_TAG_DEFAULTS;
                 rzwc: 'remapcon_s1bil_land_thr0.5')
-    {res}    -> the target-grid resolution suffix, e.g. '2deg'
-                (DEFAULT_RES; use e.g. '01deg', or drop '_res' for 0.05deg)
+    {res}    -> the target-grid resolution suffix (DEFAULT_RES, e.g. '01deg';
+                drop '_res' for the 0.05deg products). NOTE: a '2deg' in the
+                run name is the INPUT resolution; the target products use
+                the high-res suffix, e.g. ..._ger_01deg.nc
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -103,7 +112,9 @@ VAR_TAG_DEFAULTS = {
     "rzwc": "remapcon_s1bil_land_thr0.5",
 }
 DEFAULT_TAG = "remapcon_land_thr0.5"
-DEFAULT_RES = "2deg"
+# target-grid suffix of the newest product files (cerra_experiment_config.py:
+# high_res = "01deg"); NOT the input resolution ("2deg" in the run names)
+DEFAULT_RES = "01deg"
 
 
 def parse_args() -> argparse.Namespace:
@@ -264,7 +275,7 @@ def extract_year(path):
     return int(m[0]) if m else None
 
 
-def subst_tokens(s, var, year=None):
+def subst_tokens(s, var, year=None, reg="ger"):
     """Substitute the file-name tokens in a pattern/path string by plain
     string replacement (unlike str.format(), stray braces cannot crash the
     run; an unknown token stays literal and check_files reports it):
@@ -272,6 +283,7 @@ def subst_tokens(s, var, year=None):
       {var_nc} -> the NetCDF variable name, e.g. '2r'
                   (VAR_FILE_DEFAULTS; falls back to the config name)
       {year}   -> the year (only when given; --mask-file has none)
+      {reg}    -> the region (config mode: --region, default 'ger')
       {tag}    -> the per-variable remap/land tag (VAR_TAG_DEFAULTS;
                   DEFAULT_TAG otherwise)
       {res}    -> the resolution suffix (DEFAULT_RES)
@@ -280,15 +292,16 @@ def subst_tokens(s, var, year=None):
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
+    s = s.replace("{reg}", str(reg))
     s = s.replace("{var}", str(var))
     if year is not None:
         s = s.replace("{year}", str(year))
     return s
 
 
-def pattern_path(base_dir, pattern, var, year):
+def pattern_path(base_dir, pattern, var, year, reg="ger"):
     """Join base_dir with the file-name pattern after token substitution."""
-    return Path(base_dir) / subst_tokens(pattern, var, year)
+    return Path(base_dir) / subst_tokens(pattern, var, year, reg)
 
 
 def resolve_inputs(args):
@@ -322,50 +335,111 @@ def resolve_inputs(args):
         print(f"run name  : {run_name}")
         print(f"NN dir    : {path_nn}")
 
-        # ---- reference files: LAST comma-separated --test-names JSON
-        test_names = cfg_get("test-names")
-        if not test_names:
-            raise ValueError("--test-names is missing in the args file")
-        target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
-        target_p = Path(target_json)
-        if not target_p.is_absolute():
-            target_p = base / target_p
-        ref_files = read_data_list(target_p)
-        print(f"reference : {len(ref_files)} test files from {target_json}")
+        region = cfg_get("region") or "ger"
 
+        def template_file(tpl, year=None):
+            """Resolve a config file template to a path: relative paths resolve
+            against the args file, tokens are substituted, glob chars are
+            expanded (first sorted match; the literal pattern is kept when
+            nothing matches so check_files can report it)."""
+            t = str(tpl)
+            if not Path(t).is_absolute():
+                t = str(base / t)
+            t = subst_tokens(t, var, year=year, reg=region)
+            if any(c in t for c in "*?["):
+                m = sorted(glob.glob(t))
+                if m:
+                    if len(m) > 1:
+                        print(f"WARNING: {len(m)} files match '{tpl}'"
+                              + (f" for {year}" if year is not None else "")
+                              + f"; using the first: {m[0]}")
+                    return m[0]
+            return t
+
+        # ---- year range: CLI --year-min/--year-max win, else --start-year/--end-year
+        y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
+        y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
+
+        # ---- reference files: --target-file-template when present (glob
+        # chars allowed; tokens {var}/{var_nc}/{year}/{reg}/{tag}/{res}),
+        # else the LAST comma-separated --test-names JSON
         files = {}
-        for rf in ref_files:
-            y = extract_year(rf)
-            if y is None:
-                print(f"WARNING: no year in the file name -> skipped: {rf}")
-                continue
-            files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
-                        Path(rf))
+        ref_files = []
+        ref_template = cfg_get("target-file-template")
+        if ref_template:
+            if y0 is None or y1 is None:
+                raise ValueError("--target-file-template is set, but the year range "
+                                 "is unknown: pass --year-min/--year-max or set "
+                                 "--start-year/--end-year in the args file")
+            for y in range(int(y0), int(y1) + 1):
+                rf = template_file(ref_template, year=y)
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(rf))
+                ref_files.append(rf)
+            print(f"reference : {len(files)} years from --target-file-template "
+                  f"{ref_template}")
+        else:
+            test_names = cfg_get("test-names")
+            if not test_names:
+                raise ValueError("--test-names is missing in the args file (and no "
+                                 "--target-file-template either)")
+            target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
+            target_p = Path(target_json)
+            if not target_p.is_absolute():
+                target_p = base / target_p
+            ref_files = read_data_list(target_p)
+            print(f"reference : {len(ref_files)} test files from {target_json}")
+            for rf in ref_files:
+                y = extract_year(rf)
+                if y is None:
+                    print(f"WARNING: no year in the file name -> skipped: {rf}")
+                    continue
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(rf))
 
-        # optional year range filter
-        if args.year_min is not None:
-            files = {y: v for y, v in files.items() if y >= args.year_min}
-        if args.year_max is not None:
-            files = {y: v for y, v in files.items() if y <= args.year_max}
+        # year range filter (CLI or --start-year/--end-year from the args file)
+        if y0 is not None:
+            files = {y: v for y, v in files.items() if y >= int(y0)}
+        if y1 is not None:
+            files = {y: v for y, v in files.items() if y <= int(y1)}
         if not files:
             raise ValueError("No reference files with a year in their name")
 
         path_original = str(Path(ref_files[0]).parent)
 
-        # ---- mask: --steady-masks (first JSON -> first listed file)
+        # ---- mask: CLI --mask-file > --steady-mask-file (template) >
+        # --steady-masks (first listed file) > --static-mask-template >
+        # --mask-file-template (first evaluation year)
         mask_file = args.mask_file
-        steady = cfg_get("steady-masks")
-        if not mask_file and steady:
-            steady_json = [s for s in str(steady).split(",") if s.strip()][0].strip()
-            sp = Path(steady_json)
-            if not sp.is_absolute():
-                sp = base / sp
-            mask_list = read_data_list(sp)
-            mask_file = mask_list[0] if mask_list else None
-            if mask_list:
-                print(f"steady mask: {mask_file}"
-                      + (" (first of %d listed files)" % len(mask_list)
-                         if len(mask_list) > 1 else ""))
+        mask_src = "--mask-file" if mask_file else None
+        if not mask_file:
+            tpl = cfg_get("steady-mask-file")
+            if tpl:
+                mask_file = template_file(tpl)
+                mask_src = "--steady-mask-file"
+        if not mask_file:
+            steady = cfg_get("steady-masks")
+            if steady:
+                steady_json = [s for s in str(steady).split(",") if s.strip()][0].strip()
+                sp = Path(steady_json)
+                if not sp.is_absolute():
+                    sp = base / sp
+                mask_list = read_data_list(sp)
+                if mask_list:
+                    mask_file = mask_list[0]
+                    mask_src = f"--steady-masks ({steady_json})"
+        if not mask_file:
+            tpl = cfg_get("static-mask-template")
+            if tpl:
+                mask_file = template_file(tpl)
+                mask_src = "--static-mask-template"
+        if not mask_file:
+            tpl = cfg_get("mask-file-template")
+            if tpl:
+                mask_file = template_file(tpl, year=sorted(files)[0])
+                mask_src = f"--mask-file-template (year {sorted(files)[0]})"
+        if mask_file:
+            print(f"mask file : {mask_file} (from {mask_src})")
         return var, path_original, str(path_nn), files, mask_file, config_name
 
     # ---------------- manual mode ----------------
@@ -595,6 +669,32 @@ def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
                 "an LSTM input window (--lstm-steps, e.g. [2,1]) removed the first "
                 "days of the year from the NN output; fix the time units in the "
                 "NN file so the axes can be aligned."
+            )
+
+    # Spatial axes must match per-cell. Snap tiny float differences; on a
+    # real grid mismatch fail with a clear message instead of the xarray
+    # AlignmentError that xr.where/align would raise further down.
+    nn_lat, nn_lon = detect_spatial_names(nn)
+    ref_lat, ref_lon = detect_spatial_names(ref)
+    for nn_name, ref_name in ((nn_lat, ref_lat), (nn_lon, ref_lon)):
+        a, b = nn[nn_name], ref[ref_name]
+        if a.size == b.size and np.allclose(a.values, b.values):
+            if not np.array_equal(a.values, b.values):
+                nn = nn.assign_coords({nn_name: b.values})
+        else:
+            raise ValueError(
+                f"Grid mismatch between NN output and reference along "
+                f"'{nn_name}': NN has {a.size} cells "
+                f"({float(a.values.min()):.4f}..{float(a.values.max()):.4f}), "
+                f"the reference has {b.size} cells "
+                f"({float(b.values.min()):.4f}..{float(b.values.max()):.4f}).\n"
+                f"  NN file   : {file_nn}\n"
+                f"  reference : {file_ref}\n"
+                "Per-cell metrics need both fields on the same grid. Check that "
+                "--file-pattern-ref uses the run's TARGET resolution ({res}, "
+                "e.g. ..._ger_01deg.nc); a '2deg' in the run name is the INPUT "
+                "resolution, and its products (..._ger_2deg.nc) are on a coarser "
+                "grid than the NN output."
             )
 
     # Mask ocean / invalid cells using the reference NaN pattern

@@ -288,8 +288,9 @@ ROC_QUANTILES="0.5,0.9,0.95,0.99"            # reference quantiles for the ROC/A
 
 # File-name patterns passed to the analysis script (overridable via the
 # environment). Defaults = newest CERRA product naming:
-#   reference : cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
-#               e.g. cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_2deg.nc
+#   reference : cerra_dm_{var}_{year}_{tag}_ger_{res}.nc  ({res} = target
+#               resolution, default 01deg)
+#               e.g. cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_01deg.nc
 #   NN output : cerra_dm_{var}_ger_{year}_crai_output.nc
 # In args-file mode the reference files come from the last --test-names
 # JSON of the args file, so FILE_PATTERN_REF is then unused.
