@@ -585,6 +585,22 @@ def common_time_masks(t_nn, t_ref, doy_nn=None, doy_ref=None):
     return None
 
 
+def plot_time(t):
+    """Convert a time coordinate to values matplotlib can plot: datetime64
+    and cftime (e.g. DatetimeNoLeap) axes become a pandas DatetimeIndex,
+    numeric axes are returned unchanged."""
+    vals = np.asarray(t.values if hasattr(t, "values") else t)
+    if np.issubdtype(vals.dtype, np.datetime64):
+        return pd.DatetimeIndex(vals)
+    if vals.dtype == object:  # cftime objects (noleap/360_day calendars)
+        return pd.DatetimeIndex(
+            [pd.Timestamp(v.year, v.month, v.day, getattr(v, "hour", 0),
+                          getattr(v, "minute", 0), getattr(v, "second", 0))
+             for v in vals]
+        )
+    return vals
+
+
 def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
               keep_mask=None, rename_nn=""):
     """Open NN + reference, fix NN time axis, mask ocean, apply cell mask,
@@ -1665,7 +1681,8 @@ def main() -> None:
     if point_stats_on:
         nn_pt_all = xr.concat(pt_nn_mean, dim="time")
         ref_pt_all = xr.concat(pt_ref_mean, dim="time")
-        time_pt = nn_pt_all["time"]
+        # cftime time axes (e.g. noleap) crash matplotlib -> convert first
+        time_pt = plot_time(nn_pt_all["time"])
         pname = args.point_name.lower().replace(" ", "_")
         if args.point_radius_km > 0:
             kind = "area"
