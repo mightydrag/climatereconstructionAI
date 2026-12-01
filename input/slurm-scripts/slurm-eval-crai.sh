@@ -40,7 +40,13 @@ type2var() {
     case "$1" in
         2t) echo t2m ;; orog) echo orography ;; lsm) echo land_sea_mask ;;
         tp) echo tp ;; 2r) echo relative_humidity ;; sp) echo surface_pressure ;;
-        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;*) return 1 ;;
+        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;
+        dewpoint) echo dewpoint ;; u) echo u ;; v) echo v ;; msl) echo mslp ;;
+        vsw) echo rzwc ;; doysin) echo doysin ;; doycos) echo doycos ;;
+        t2m) echo t2m ;; orography) echo orography ;; land_sea_mask) echo land_sea_mask ;;
+        relative_humidity) echo relative_humidity ;; surface_pressure) echo surface_pressure ;;
+        wind_speed) echo wind_speed ;; wind_direction) echo wind_direction ;;
+        rzwc) echo rzwc ;; mslp) echo mslp ;;*) return 1 ;;
     esac
 }
 
