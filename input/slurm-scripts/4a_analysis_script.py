@@ -13,9 +13,13 @@ Two input modes:
       - reference files      <- --target-file-template (preferred; glob chars
                                allowed, tokens {var}/{var_nc}/{year}/{reg}/
                                {tag}/{res}); falls back to the LAST
-                               comma-separated JSON of --test-names (years are
-                               read from the file names)
-      - cell mask            <- --steady-masks (first listed file)
+                               comma-separated JSON of --test-names
+      - years                <- --start-year/--end-year (CLI --year-min/--year-max
+                               override)
+      - cell mask            <- --steady-mask-file (template), else
+                               --steady-masks (first listed file), else
+                               --static-mask-template, else --mask-file-template
+                               (first evaluation year)
     Relative paths in the args file / JSON lists are resolved against the
     location of the args file / JSON list.
   * MANUAL MODE: --path-original, --path-nn, --var, --year-min, --year-max
@@ -331,37 +335,47 @@ def resolve_inputs(args):
         print(f"run name  : {run_name}")
         print(f"NN dir    : {path_nn}")
 
+        region = cfg_get("region") or "ger"
+
+        def template_file(tpl, year=None):
+            """Resolve a config file template to a path: relative paths resolve
+            against the args file, tokens are substituted, glob chars are
+            expanded (first sorted match; the literal pattern is kept when
+            nothing matches so check_files can report it)."""
+            t = str(tpl)
+            if not Path(t).is_absolute():
+                t = str(base / t)
+            t = subst_tokens(t, var, year=year, reg=region)
+            if any(c in t for c in "*?["):
+                m = sorted(glob.glob(t))
+                if m:
+                    if len(m) > 1:
+                        print(f"WARNING: {len(m)} files match '{tpl}'"
+                              + (f" for {year}" if year is not None else "")
+                              + f"; using the first: {m[0]}")
+                    return m[0]
+            return t
+
+        # ---- year range: CLI --year-min/--year-max win, else --start-year/--end-year
+        y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
+        y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
+
         # ---- reference files: --target-file-template when present (glob
         # chars allowed; tokens {var}/{var_nc}/{year}/{reg}/{tag}/{res}),
         # else the LAST comma-separated --test-names JSON
-        ref_template = cfg_get("target-file-template")
         files = {}
         ref_files = []
+        ref_template = cfg_get("target-file-template")
         if ref_template:
-            region = cfg_get("region") or "ger"
-            tpl = str(ref_template)
-            if not Path(tpl).is_absolute():
-                tpl = str(base / tpl)
-            y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
-            y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
             if y0 is None or y1 is None:
                 raise ValueError("--target-file-template is set, but the year range "
                                  "is unknown: pass --year-min/--year-max or set "
                                  "--start-year/--end-year in the args file")
             for y in range(int(y0), int(y1) + 1):
-                pat = subst_tokens(tpl, var, year=y, reg=region)
-                if any(c in pat for c in "*?["):
-                    matches = sorted(glob.glob(pat))
-                    if not matches:
-                        matches = [pat]  # let check_files report it with the dir listing
-                else:
-                    matches = [pat]
-                if len(matches) > 1:
-                    print(f"WARNING: {len(matches)} files match the target template "
-                          f"for {y}; using the first: {matches[0]}")
+                rf = template_file(ref_template, year=y)
                 files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
-                            Path(matches[0]))
-                ref_files.append(matches[0])
+                            Path(rf))
+                ref_files.append(rf)
             print(f"reference : {len(files)} years from --target-file-template "
                   f"{ref_template}")
         else:
@@ -383,30 +397,49 @@ def resolve_inputs(args):
                 files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
                             Path(rf))
 
-        # optional year range filter
-        if args.year_min is not None:
-            files = {y: v for y, v in files.items() if y >= args.year_min}
-        if args.year_max is not None:
-            files = {y: v for y, v in files.items() if y <= args.year_max}
+        # year range filter (CLI or --start-year/--end-year from the args file)
+        if y0 is not None:
+            files = {y: v for y, v in files.items() if y >= int(y0)}
+        if y1 is not None:
+            files = {y: v for y, v in files.items() if y <= int(y1)}
         if not files:
             raise ValueError("No reference files with a year in their name")
 
         path_original = str(Path(ref_files[0]).parent)
 
-        # ---- mask: --steady-masks (first JSON -> first listed file)
+        # ---- mask: CLI --mask-file > --steady-mask-file (template) >
+        # --steady-masks (first listed file) > --static-mask-template >
+        # --mask-file-template (first evaluation year)
         mask_file = args.mask_file
-        steady = cfg_get("steady-masks")
-        if not mask_file and steady:
-            steady_json = [s for s in str(steady).split(",") if s.strip()][0].strip()
-            sp = Path(steady_json)
-            if not sp.is_absolute():
-                sp = base / sp
-            mask_list = read_data_list(sp)
-            mask_file = mask_list[0] if mask_list else None
-            if mask_list:
-                print(f"steady mask: {mask_file}"
-                      + (" (first of %d listed files)" % len(mask_list)
-                         if len(mask_list) > 1 else ""))
+        mask_src = "--mask-file" if mask_file else None
+        if not mask_file:
+            tpl = cfg_get("steady-mask-file")
+            if tpl:
+                mask_file = template_file(tpl)
+                mask_src = "--steady-mask-file"
+        if not mask_file:
+            steady = cfg_get("steady-masks")
+            if steady:
+                steady_json = [s for s in str(steady).split(",") if s.strip()][0].strip()
+                sp = Path(steady_json)
+                if not sp.is_absolute():
+                    sp = base / sp
+                mask_list = read_data_list(sp)
+                if mask_list:
+                    mask_file = mask_list[0]
+                    mask_src = f"--steady-masks ({steady_json})"
+        if not mask_file:
+            tpl = cfg_get("static-mask-template")
+            if tpl:
+                mask_file = template_file(tpl)
+                mask_src = "--static-mask-template"
+        if not mask_file:
+            tpl = cfg_get("mask-file-template")
+            if tpl:
+                mask_file = template_file(tpl, year=sorted(files)[0])
+                mask_src = f"--mask-file-template (year {sorted(files)[0]})"
+        if mask_file:
+            print(f"mask file : {mask_file} (from {mask_src})")
         return var, path_original, str(path_nn), files, mask_file, config_name
 
     # ---------------- manual mode ----------------
