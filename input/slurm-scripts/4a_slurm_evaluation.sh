@@ -100,18 +100,34 @@ mkdir -p "${OUTPUT_DIR}"
 # MASK_VALUE / MASK_MODE apply in BOTH modes; the mask FILE is the
 # --steady-masks entry of the args file (config mode) or MASK_FILE
 # (manual mode only, see INPUT_ARGS above).
-# File-name patterns default to the current naming:
-#   reference : cerra_dm_t2m_ger_1986.nc             -> cerra_dm_{var}_ger_{year}.nc
-#   NN output : cerra_dm_t2m_ger_2018_crai_output.nc  -> cerra_dm_{var}_ger_{year}_crai_output.nc
+# File-name patterns (overridable via the environment, e.g. from
+# submit.sh). Newest reference naming (see
+# notebooks/pre_process_cerra_indv_years_with_sub.py and
+# notebooks/cerra_experiment_config.py):
+#   reference : cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_2deg.nc
+#             -> cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
+#   NN output : cerra_dm_rzwc_ger_2016_crai_output.nc
+#             -> cerra_dm_{var}_ger_{year}_crai_output.nc
+# {tag} = per-variable remap/land tag (rzwc: remapcon_s1bil_land_thr0.5,
+#   others: remapcon_land_thr0.5), {res} = target resolution (2deg).
 # (--file-pattern-ref is only used in manual mode; the reference files
 #  in config mode come from the --test-names JSON of the args file.)
 # ------------------------------------------------------------------
+# NOTE: plain if-assignment, not ${VAR:-...}: a '}' inside the default would
+# close the parameter expansion early and mangle the pattern
+if [[ -z "${FILE_PATTERN_NN:-}" ]]; then
+    FILE_PATTERN_NN='cerra_dm_{var}_ger_{year}_crai_output.nc'
+fi
+if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
+    FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
+fi
+
 python3 "${PYTHON_SCRIPT}" \
     "${INPUT_ARGS[@]}" \
     --output-dir      "${OUTPUT_DIR}" \
     --var-file-nn     "${VAR_FILE_NN:-}" \
-    --file-pattern-nn  "cerra_dm_{var}_ger_{year}_crai_output.nc" \
-    --file-pattern-ref "cerra_dm_{var}_ger_{year}.nc" \
+    --file-pattern-nn  "${FILE_PATTERN_NN}" \
+    --file-pattern-ref "${FILE_PATTERN_REF}" \
     --rename-nn       "${RENAME_NN:-}" \
     --quantiles       "${QUANTILES:-0.05,0.25,0.5,0.75,0.95}" \
     --quantile-stride "${QUANTILE_STRIDE:-1}" \

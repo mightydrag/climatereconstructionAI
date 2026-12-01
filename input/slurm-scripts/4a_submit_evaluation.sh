@@ -11,6 +11,10 @@
 #   ./submit.sh --config NAME                          # NAME is looked up in the configs dir
 #   ./submit.sh --config <path/to/file>                # any path is used as-is
 #   ./submit.sh --config NAME --years 2016 2020        # config + overrides
+#   ./submit.sh --args-file <eval args file>           # config-file mode: the analysis
+#                                                      # script reads variable, paths,
+#                                                      # reference files (last --test-names
+#                                                      # JSON) and mask from the args file
 #   ./submit.sh --no-config                            # ignore the standard config file
 #   ./submit.sh --var t2m --data-tag <tag> --years 2016 2020   # classic mode
 #
@@ -19,12 +23,18 @@
 # ${CONFIG_DIR}/${DEFAULT_CONFIG_NAME} if that file exists.
 #
 # What the config file provides (all other entries are ignored):
-#   VAR        <- last entry of --data-types   (the evaluation variable)
+#   VAR        <- --config-name (args-file mode) or the last entry of
+#                 --data-types   (the evaluation variable)
 #   DATA_TAG   <- --run-name
 #   YEAR_MIN   <- --start-year
 #   YEAR_MAX   <- --end-year
 #   MASK_FILE  <- --steady-mask-file, with {var} (short name, e.g. "tp"),
 #                 {reg} and {year} substituted
+#
+# With --args-file the job runs in CONFIG-FILE mode (ARGS_FILE is exported):
+# 4a_slurm_evaluation.sh then passes --args-file to the analysis script
+# instead of the manual paths/years, so the reference file names come from
+# the --test-names JSON lists of the args file, not from FILE_PATTERN_REF.
 #
 # Command-line flags override the config file; the DEFAULT_* values
 # below are used only when neither provides a value.
@@ -76,6 +86,7 @@ DEFAULT_CONFIG_FILE="${CONFIG_DIR}/${DEFAULT_CONFIG_NAME}"
 # --------------------------------------------------------------------
 CONFIG_FILE=""
 NO_CONFIG=""
+ARGS_FILE=""
 VAR=""
 DATA_TAG=""
 YEAR_MIN=""
@@ -96,6 +107,10 @@ usage() {
     echo "                     (VAR = last entry of --data-types, DATA_TAG = --run-name)"
     echo "                     FILE may be a bare name (looked up in the configs"
     echo "                     directory) or any path"
+    echo "  --args-file FILE  config-file mode: pass the reconstruction run's args"
+    echo "                     file; the analysis script then reads variable, NN dir,"
+    echo "                     reference files (last --test-names JSON) and mask"
+    echo "                     from it (VAR = --config-name, DATA_TAG = --run-name)"
     echo "  --no-config       ignore the standard config file"
     echo "  --var NAME        variable to evaluate, one of: ${!VAR_FILE_MAP[*]}"
     echo "  --data-tag TAG    dataset tag of the NN reconstruction"
@@ -124,6 +139,7 @@ need_value() {  # need_value <flag> <caller-arg-count> <min-args> <hint>
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config|-c)   need_value "$1" "$#" 2 "a value (FILE)";     CONFIG_FILE="$2"; shift 2 ;;
+        --args-file|-a) need_value "$1" "$#" 2 "a value (FILE)";    ARGS_FILE="$2"; shift 2 ;;
         --no-config)   NO_CONFIG="1"; shift 1 ;;
         --var|-v)      need_value "$1" "$#" 2 "a value (NAME)";     VAR="$2"; shift 2 ;;
         --data-tag|-d) need_value "$1" "$#" 2 "a value (TAG)";      DATA_TAG="$2"; shift 2 ;;
@@ -163,6 +179,23 @@ if [[ -z "${CONFIG_FILE}" && -z "${NO_CONFIG}" && -f "${DEFAULT_CONFIG_FILE}" ]]
     CONFIG_FILE="${DEFAULT_CONFIG_FILE}"
 fi
 
+# --args-file FILE: same lookup rules as --config (bare name -> CONFIG_DIR).
+# When given, the args file of the reconstruction run is used as the config
+# source below (it carries --config-name / --run-name / --start-year /
+# --end-year) and ARGS_FILE is exported -> the Slurm script runs the analysis
+# in config-file mode (no manual paths/years/patterns needed).
+if [[ -n "${ARGS_FILE}" && ! -f "${ARGS_FILE}" && -f "${CONFIG_DIR}/${ARGS_FILE}" ]]; then
+    ARGS_FILE="${CONFIG_DIR}/${ARGS_FILE}"
+fi
+if [[ -n "${ARGS_FILE}" && ! -f "${ARGS_FILE}" ]]; then
+    echo "ERROR: args file not found: ${ARGS_FILE}" >&2
+    [[ "${ARGS_FILE}" != */* ]] && echo "       (also looked in: ${CONFIG_DIR}/)" >&2
+    exit 1
+fi
+if [[ -n "${ARGS_FILE}" ]]; then
+    CONFIG_FILE="${ARGS_FILE}"
+fi
+
 if [[ -n "${CONFIG_FILE}" ]]; then
     if [[ ! -f "${CONFIG_FILE}" ]]; then
         echo "ERROR: config file not found: ${CONFIG_FILE}" >&2
@@ -180,7 +213,12 @@ if [[ -n "${CONFIG_FILE}" ]]; then
         fi
     }
 
-    # Evaluation variable = LAST entry of --data-types (reverse lookup in VAR_FILE_MAP)
+    # Evaluation variable: in args-file mode --config-name (the target
+    # variable, e.g. rzwc); else LAST entry of --data-types (reverse lookup)
+    if [[ -z "${VAR}" && -n "${ARGS_FILE}" ]]; then
+        v="$(cfg_get --config-name)"
+        [[ -n "${v}" ]] && VAR="${v}"
+    fi
     if [[ -z "${VAR}" ]]; then
         data_types="$(cfg_get --data-types)"
         if [[ -n "${data_types}" ]]; then
@@ -248,6 +286,22 @@ POINT_RADIUS_KM="0"                         # Hamburg point stats: >0 pools them
 ROC_QUANTILES="0.5,0.9,0.95,0.99"            # reference quantiles for the ROC/AUC/PSS
                                             #     exceedance analysis
 
+# File-name patterns passed to the analysis script (overridable via the
+# environment). Defaults = newest CERRA product naming:
+#   reference : cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
+#               e.g. cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_2deg.nc
+#   NN output : cerra_dm_{var}_ger_{year}_crai_output.nc
+# In args-file mode the reference files come from the last --test-names
+# JSON of the args file, so FILE_PATTERN_REF is then unused.
+# NOTE: plain if-assignment, not ${VAR:-...}: a '}' inside the default would
+# close the parameter expansion early and mangle the pattern
+if [[ -z "${FILE_PATTERN_NN:-}" ]]; then
+    FILE_PATTERN_NN='cerra_dm_{var}_ger_{year}_crai_output.nc'
+fi
+if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
+    FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
+fi
+
 # --------------------------------------------------------------------
 # 2b. OPTIONAL CELL MASK (NetCDF on the same or a similar lat/lon grid)
 # --------------------------------------------------------------------
@@ -271,6 +325,12 @@ if [[ -n "${CONFIG_FILE}" ]]; then
         MASK_FILE="${mask_tmpl//\{var\}/${VAR}}"
         MASK_FILE="${MASK_FILE//\{reg\}/${region_cfg}}"
         MASK_FILE="${MASK_FILE//\{year\}/${YEAR_MIN}}"
+    elif [[ -n "${ARGS_FILE}" ]]; then
+        # args-file mode: show the mask the analysis script will take from
+        # the args file (--steady-masks, first listed file); it is NOT passed
+        # as --mask-file in this mode
+        steady="$(cfg_get --steady-masks)"
+        [[ -n "${steady}" ]] && MASK_FILE="${steady%%,*}"
     fi
 fi
 
@@ -298,6 +358,7 @@ export PYTHON_SCRIPT PATH_ORIGINAL PATH_NN VAR VAR_FILE YEAR_MIN YEAR_MAX
 export OUTPUT_DIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
+export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
 # --------------------------------------------------------------------
 # 6. BUILD THE SBATCH COMMAND
@@ -324,6 +385,9 @@ echo "Submitting job '${JOB_NAME}' ..."
 if [[ -n "${CONFIG_FILE}" ]]; then
     echo "  Config file  : ${CONFIG_FILE}"
 fi
+[[ -n "${ARGS_FILE}" ]] && echo "  Args file    : ${ARGS_FILE} (config-file mode: reference files from its --test-names)"
+echo "  Ref pattern  : ${FILE_PATTERN_REF}"
+echo "  NN pattern   : ${FILE_PATTERN_NN}"
 echo "  Reference dir : ${PATH_ORIGINAL}"
 echo "  NN dir        : ${PATH_NN}"
 echo "  Variable      : ${VAR} (internal name: ${VAR_FILE})"
