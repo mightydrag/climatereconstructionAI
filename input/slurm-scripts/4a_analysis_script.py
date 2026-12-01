@@ -488,6 +488,29 @@ def ensure_datetime_time(da, file_ref):
     return da.assign_coords(time=new_time)
 
 
+def common_time_masks(t_nn, t_ref, doy_nn=None, doy_ref=None):
+    """Boolean masks selecting the timesteps present in BOTH time axes.
+
+    Matches by absolute time value first; if that yields nothing (e.g. the
+    NN output file carries a constant wrong year), retries by day-of-year.
+    Returns (mask_nn, mask_ref, mode), or None when no value-based match is
+    possible (numeric / undecoded time axis)."""
+    t_nn = np.asarray(t_nn)
+    t_ref = np.asarray(t_ref)
+    if not (np.issubdtype(t_nn.dtype, np.datetime64) or t_nn.dtype == object):
+        return None
+    m_nn = np.isin(t_nn, t_ref)
+    m_ref = np.isin(t_ref, t_nn)
+    if m_nn.any() and m_ref.any() and int(m_nn.sum()) == int(m_ref.sum()):
+        return m_nn, m_ref, "time values"
+    if doy_nn is not None and doy_ref is not None:
+        m_nn = np.isin(doy_nn, doy_ref)
+        m_ref = np.isin(doy_ref, doy_nn)
+        if m_nn.any() and m_ref.any() and int(m_nn.sum()) == int(m_ref.sum()):
+            return m_nn, m_ref, "day-of-year"
+    return None
+
+
 def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
               keep_mask=None, rename_nn=""):
     """Open NN + reference, fix NN time axis, mask ocean, apply cell mask,
@@ -523,18 +546,56 @@ def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
             f"renames (dims: {list(nn.dims)}). Check --rename-nn."
         )
 
-    # The NN output time axis is wrong (constant year); overwrite with the
-    # reference time axis. Clear error if the NN file is too short.
+    # The NN output time axis cannot be trusted (constant/wrong year): when
+    # both files have the same number of steps it is simply overwritten with
+    # the reference time axis. When the lengths differ -- typically because
+    # an LSTM input window (--lstm-steps, e.g. [2,1]) leaves the first days
+    # of each year without a full window, so they are absent from the NN
+    # output -- the pair is aligned on the time VALUES: only the common steps
+    # are evaluated and the remaining reference days are dropped from both.
     n_ref = ref.sizes["time"]
     n_nn = nn.sizes["time"]
-    if n_nn > n_ref:
-        nn = nn.isel(time=slice(n_ref))
-    elif n_nn < n_ref:
-        raise ValueError(
-            f"NN file\n  {file_nn}\nhas {n_nn} timesteps, but the reference\n"
-            f"  {file_ref}\nhas {n_ref}. Cannot align the time axes."
-        )
-    nn["time"] = ref["time"]
+    if n_nn == n_ref:
+        nn["time"] = ref["time"]
+    else:
+        t_nn = nn["time"]
+        doy_nn = doy_ref = None
+        if np.issubdtype(t_nn.dtype, np.datetime64) or t_nn.dtype == object:
+            doy_nn = t_nn.dt.dayofyear.values
+            doy_ref = ref["time"].dt.dayofyear.values
+        matched = common_time_masks(t_nn.values, ref["time"].values,
+                                    doy_nn, doy_ref)
+        if matched is not None:
+            m_nn, m_ref, how = matched
+            missing = [str(t)[:10] for t in ref["time"].values[~m_ref]]
+            extra = [str(t)[:10] for t in t_nn.values[~m_nn]]
+            nn = nn.isel(time=m_nn)
+            ref = ref.isel(time=m_ref)
+            nn["time"] = ref["time"]
+            msg = (f"WARNING: NN file\n  {file_nn}\nhas {n_nn} timesteps, but the "
+                   f"reference\n  {file_ref}\nhas {n_ref}. Aligned on {how}: "
+                   f"evaluating the {int(m_ref.sum())} common step(s).")
+            if extra:
+                msg += f"\n  NN-only steps dropped: {extra[:10]}"
+            if missing:
+                msg += (f"\n  reference days without NN output (skipped): "
+                        f"{missing[:10]}")
+            print(msg)
+        elif n_nn > n_ref:
+            print(f"WARNING: NN file\n  {file_nn}\nhas {n_nn} timesteps, but the "
+                  f"reference\n  {file_ref}\nhas only {n_ref}; truncating the NN "
+                  "output to the first n_ref steps (positional).")
+            nn = nn.isel(time=slice(n_ref))
+            nn["time"] = ref["time"]
+        else:
+            raise ValueError(
+                f"NN file\n  {file_nn}\nhas {n_nn} timesteps, but the reference\n"
+                f"  {file_ref}\nhas {n_ref}. The NN time axis is not decodable, so "
+                "the steps cannot be matched by value. This usually happens when "
+                "an LSTM input window (--lstm-steps, e.g. [2,1]) removed the first "
+                "days of the year from the NN output; fix the time units in the "
+                "NN file so the axes can be aligned."
+            )
 
     # Mask ocean / invalid cells using the reference NaN pattern
     nn = xr.where(np.isnan(ref), np.nan, nn)
