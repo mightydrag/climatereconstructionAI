@@ -10,9 +10,11 @@ Two input modes:
       - variable             <- --config-name (fallback: --var)
       - NN output directory  <- --evaluation-dirs / --config-name /
                                --run-name / data
-      - reference files      <- the LAST comma-separated JSON of --test-names
-                               (the target data; years are read from the
-                               file names)
+      - reference files      <- --target-file-template (preferred; glob chars
+                               allowed, tokens {var}/{var_nc}/{year}/{reg}/
+                               {tag}/{res}); falls back to the LAST
+                               comma-separated JSON of --test-names (years are
+                               read from the file names)
       - cell mask            <- --steady-masks (first listed file)
     Relative paths in the args file / JSON lists are resolved against the
     location of the args file / JSON list.
@@ -59,6 +61,7 @@ File-name patterns and --mask-file support these placeholders:
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -268,7 +271,7 @@ def extract_year(path):
     return int(m[0]) if m else None
 
 
-def subst_tokens(s, var, year=None):
+def subst_tokens(s, var, year=None, reg="ger"):
     """Substitute the file-name tokens in a pattern/path string by plain
     string replacement (unlike str.format(), stray braces cannot crash the
     run; an unknown token stays literal and check_files reports it):
@@ -276,6 +279,7 @@ def subst_tokens(s, var, year=None):
       {var_nc} -> the NetCDF variable name, e.g. '2r'
                   (VAR_FILE_DEFAULTS; falls back to the config name)
       {year}   -> the year (only when given; --mask-file has none)
+      {reg}    -> the region (config mode: --region, default 'ger')
       {tag}    -> the per-variable remap/land tag (VAR_TAG_DEFAULTS;
                   DEFAULT_TAG otherwise)
       {res}    -> the resolution suffix (DEFAULT_RES)
@@ -284,15 +288,16 @@ def subst_tokens(s, var, year=None):
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
+    s = s.replace("{reg}", str(reg))
     s = s.replace("{var}", str(var))
     if year is not None:
         s = s.replace("{year}", str(year))
     return s
 
 
-def pattern_path(base_dir, pattern, var, year):
+def pattern_path(base_dir, pattern, var, year, reg="ger"):
     """Join base_dir with the file-name pattern after token substitution."""
-    return Path(base_dir) / subst_tokens(pattern, var, year)
+    return Path(base_dir) / subst_tokens(pattern, var, year, reg)
 
 
 def resolve_inputs(args):
@@ -326,25 +331,57 @@ def resolve_inputs(args):
         print(f"run name  : {run_name}")
         print(f"NN dir    : {path_nn}")
 
-        # ---- reference files: LAST comma-separated --test-names JSON
-        test_names = cfg_get("test-names")
-        if not test_names:
-            raise ValueError("--test-names is missing in the args file")
-        target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
-        target_p = Path(target_json)
-        if not target_p.is_absolute():
-            target_p = base / target_p
-        ref_files = read_data_list(target_p)
-        print(f"reference : {len(ref_files)} test files from {target_json}")
-
+        # ---- reference files: --target-file-template when present (glob
+        # chars allowed; tokens {var}/{var_nc}/{year}/{reg}/{tag}/{res}),
+        # else the LAST comma-separated --test-names JSON
+        ref_template = cfg_get("target-file-template")
         files = {}
-        for rf in ref_files:
-            y = extract_year(rf)
-            if y is None:
-                print(f"WARNING: no year in the file name -> skipped: {rf}")
-                continue
-            files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
-                        Path(rf))
+        ref_files = []
+        if ref_template:
+            region = cfg_get("region") or "ger"
+            tpl = str(ref_template)
+            if not Path(tpl).is_absolute():
+                tpl = str(base / tpl)
+            y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
+            y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
+            if y0 is None or y1 is None:
+                raise ValueError("--target-file-template is set, but the year range "
+                                 "is unknown: pass --year-min/--year-max or set "
+                                 "--start-year/--end-year in the args file")
+            for y in range(int(y0), int(y1) + 1):
+                pat = subst_tokens(tpl, var, year=y, reg=region)
+                if any(c in pat for c in "*?["):
+                    matches = sorted(glob.glob(pat))
+                    if not matches:
+                        matches = [pat]  # let check_files report it with the dir listing
+                else:
+                    matches = [pat]
+                if len(matches) > 1:
+                    print(f"WARNING: {len(matches)} files match the target template "
+                          f"for {y}; using the first: {matches[0]}")
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(matches[0]))
+                ref_files.append(matches[0])
+            print(f"reference : {len(files)} years from --target-file-template "
+                  f"{ref_template}")
+        else:
+            test_names = cfg_get("test-names")
+            if not test_names:
+                raise ValueError("--test-names is missing in the args file (and no "
+                                 "--target-file-template either)")
+            target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
+            target_p = Path(target_json)
+            if not target_p.is_absolute():
+                target_p = base / target_p
+            ref_files = read_data_list(target_p)
+            print(f"reference : {len(ref_files)} test files from {target_json}")
+            for rf in ref_files:
+                y = extract_year(rf)
+                if y is None:
+                    print(f"WARNING: no year in the file name -> skipped: {rf}")
+                    continue
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(rf))
 
         # optional year range filter
         if args.year_min is not None:
