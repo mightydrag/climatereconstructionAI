@@ -46,6 +46,11 @@ declare -A VAR_FILE_MAP=(
     ["wind_speed"]="10si"
     ["wind_direction"]="10wdir"
     ["tciwv"]="tciwv"
+    ["rzwc"]="vsw"
+    ["u"]="u"
+    ["v"]="v"
+    ["mslp"]="msl"
+    ["dewpoint"]="dewpoint"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # folder of this script
