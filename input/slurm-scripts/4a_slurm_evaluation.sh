@@ -104,12 +104,14 @@ mkdir -p "${OUTPUT_DIR}"
 # submit.sh). Newest reference naming (see
 # notebooks/pre_process_cerra_indv_years_with_sub.py and
 # notebooks/cerra_experiment_config.py):
-#   reference : cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_2deg.nc
+#   reference : cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_01deg.nc
 #             -> cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
 #   NN output : cerra_dm_rzwc_ger_2016_crai_output.nc
 #             -> cerra_dm_{var}_ger_{year}_crai_output.nc
 # {tag} = per-variable remap/land tag (rzwc: remapcon_s1bil_land_thr0.5,
-#   others: remapcon_land_thr0.5), {res} = target resolution (2deg).
+#   others: remapcon_land_thr0.5), {res} = TARGET resolution (default 01deg;
+#   a '2deg' in the run name is the INPUT resolution -> ..._ger_2deg.nc is
+#   on a coarser grid than the NN output and will not align).
 # (--file-pattern-ref is only used in manual mode; the reference files
 #  in config mode come from the --test-names JSON of the args file.)
 # ------------------------------------------------------------------

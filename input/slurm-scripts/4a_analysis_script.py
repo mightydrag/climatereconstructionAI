@@ -52,8 +52,10 @@ File-name patterns and --mask-file support these placeholders:
     {tag}    -> the per-variable remap/land tag of the newest CERRA product
                 file names, e.g. 'remapcon_land_thr0.5' (VAR_TAG_DEFAULTS;
                 rzwc: 'remapcon_s1bil_land_thr0.5')
-    {res}    -> the target-grid resolution suffix, e.g. '2deg'
-                (DEFAULT_RES; use e.g. '01deg', or drop '_res' for 0.05deg)
+    {res}    -> the target-grid resolution suffix (DEFAULT_RES, e.g. '01deg';
+                drop '_res' for the 0.05deg products). NOTE: a '2deg' in the
+                run name is the INPUT resolution; the target products use
+                the high-res suffix, e.g. ..._ger_01deg.nc
 """
 
 import argparse
@@ -103,7 +105,9 @@ VAR_TAG_DEFAULTS = {
     "rzwc": "remapcon_s1bil_land_thr0.5",
 }
 DEFAULT_TAG = "remapcon_land_thr0.5"
-DEFAULT_RES = "2deg"
+# target-grid suffix of the newest product files (cerra_experiment_config.py:
+# high_res = "01deg"); NOT the input resolution ("2deg" in the run names)
+DEFAULT_RES = "01deg"
 
 
 def parse_args() -> argparse.Namespace:
@@ -595,6 +599,32 @@ def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
                 "an LSTM input window (--lstm-steps, e.g. [2,1]) removed the first "
                 "days of the year from the NN output; fix the time units in the "
                 "NN file so the axes can be aligned."
+            )
+
+    # Spatial axes must match per-cell. Snap tiny float differences; on a
+    # real grid mismatch fail with a clear message instead of the xarray
+    # AlignmentError that xr.where/align would raise further down.
+    nn_lat, nn_lon = detect_spatial_names(nn)
+    ref_lat, ref_lon = detect_spatial_names(ref)
+    for nn_name, ref_name in ((nn_lat, ref_lat), (nn_lon, ref_lon)):
+        a, b = nn[nn_name], ref[ref_name]
+        if a.size == b.size and np.allclose(a.values, b.values):
+            if not np.array_equal(a.values, b.values):
+                nn = nn.assign_coords({nn_name: b.values})
+        else:
+            raise ValueError(
+                f"Grid mismatch between NN output and reference along "
+                f"'{nn_name}': NN has {a.size} cells "
+                f"({float(a.values.min()):.4f}..{float(a.values.max()):.4f}), "
+                f"the reference has {b.size} cells "
+                f"({float(b.values.min()):.4f}..{float(b.values.max()):.4f}).\n"
+                f"  NN file   : {file_nn}\n"
+                f"  reference : {file_ref}\n"
+                "Per-cell metrics need both fields on the same grid. Check that "
+                "--file-pattern-ref uses the run's TARGET resolution ({res}, "
+                "e.g. ..._ger_01deg.nc); a '2deg' in the run name is the INPUT "
+                "resolution, and its products (..._ger_2deg.nc) are on a coarser "
+                "grid than the NN output."
             )
 
     # Mask ocean / invalid cells using the reference NaN pattern
