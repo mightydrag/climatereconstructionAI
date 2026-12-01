@@ -44,10 +44,16 @@ DISTRIBUTION MATCHING:
   with AUC and Peirce skill score (PSS) for exceedance events at the
   reference quantiles given by --roc-quantiles (<var>_roc_<y0>-<y1>.png).
 
-File-name patterns and --mask-file support two variable placeholders:
+File-name patterns and --mask-file support these placeholders:
     {var}    -> the variable/config name, e.g. 'relative_humidity'
     {var_nc} -> the NetCDF variable name, e.g. '2r' (VAR_FILE_DEFAULTS;
                 falls back to the config name)
+    {year}   -> the year (file patterns only, not --mask-file)
+    {tag}    -> the per-variable remap/land tag of the newest CERRA product
+                file names, e.g. 'remapcon_land_thr0.5' (VAR_TAG_DEFAULTS;
+                rzwc: 'remapcon_s1bil_land_thr0.5')
+    {res}    -> the target-grid resolution suffix, e.g. '2deg'
+                (DEFAULT_RES; use e.g. '01deg', or drop '_res' for 0.05deg)
 """
 
 import argparse
@@ -83,10 +89,21 @@ VAR_FILE_DEFAULTS = {
     "surface_pressure":  "sp",
     "wind_speed":        "10si",
     "wind_direction":    "10wdir",
-    "tciwv":             "tciwv"
+    "tciwv":             "tciwv",
+    "rzwc":              "rzwc"
 }
 # generic fallback candidates if the mapping misses
 VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
+
+# per-variable remap/land tag ({tag} token) of the newest CERRA product file
+# names, cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
+# (notebooks/cerra_experiment_config.py: other = "remapcon_land_thr0.5",
+#  other_vars = {"rzwc": "remapcon_s1bil_land_thr0.5"})
+VAR_TAG_DEFAULTS = {
+    "rzwc": "remapcon_s1bil_land_thr0.5",
+}
+DEFAULT_TAG = "remapcon_land_thr0.5"
+DEFAULT_RES = "2deg"
 
 
 def parse_args() -> argparse.Namespace:
@@ -115,10 +132,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--file-pattern-nn", default="cerra_dm_{var}_ger_{year}_crai_output.nc",
                    help="NN file name pattern relative to the NN output dir. "
                         "Tokens: {var} config name (e.g. 'relative_humidity'), "
-                        "{var_nc} NetCDF var name (e.g. '2r'), {year}")
-    p.add_argument("--file-pattern-ref", default="cerra_dm_{var}_ger_{year}.nc",
-                   help="[manual mode] reference file name pattern; same tokens "
-                        "as --file-pattern-nn")
+                        "{var_nc} NetCDF var name (e.g. '2r'), {year}, "
+                        "{tag}, {res}")
+    p.add_argument("--file-pattern-ref", default="cerra_dm_{var}_{year}_{tag}_ger_{res}.nc",
+                   help="[manual mode] reference file name pattern, newest CERRA "
+                        "product naming cerra_dm_{var}_{year}_{tag}_ger_{res}.nc; "
+                        "same tokens as --file-pattern-nn")
     p.add_argument("--rename-nn", default="",
                    help="Optional coord renames for the NN file, "
                         "e.g. 'longitude:lon,latitude:lat,valid_time:time'")
@@ -253,9 +272,14 @@ def subst_tokens(s, var, year=None):
       {var_nc} -> the NetCDF variable name, e.g. '2r'
                   (VAR_FILE_DEFAULTS; falls back to the config name)
       {year}   -> the year (only when given; --mask-file has none)
+      {tag}    -> the per-variable remap/land tag (VAR_TAG_DEFAULTS;
+                  DEFAULT_TAG otherwise)
+      {res}    -> the resolution suffix (DEFAULT_RES)
     """
     s = str(s)
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
+    s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
+    s = s.replace("{res}", DEFAULT_RES)
     s = s.replace("{var}", str(var))
     if year is not None:
         s = s.replace("{year}", str(year))
@@ -378,7 +402,8 @@ def check_files(files):
             if present:
                 msg += (f"\n\nFiles present in {parent} (first 5):\n  "
                         + "\n  ".join(present[:5])
-                        + f"\n  ... adjust --file-pattern-nn if these do not match.")
+                        + f"\n  ... adjust --file-pattern-ref / --file-pattern-nn "
+                          "if these do not match.")
         raise FileNotFoundError(msg)
 
 
