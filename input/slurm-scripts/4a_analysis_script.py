@@ -26,8 +26,9 @@ Two input modes:
     (the behaviour of the previous version).
 
 PASS 1 (per year, lazy, one .compute() per year):
-  bias, MSE, error quantiles, explained variance, correlation,
-  day-of-year climatological sums (if --deseasonalize), scalar stats.
+  bias, MSE, ubRMSE (unbiased RMSE = sqrt(RMSE^2 - bias^2), i.e. the
+  standard deviation of the error), error quantiles, explained variance,
+  correlation, day-of-year climatological sums (if --deseasonalize), scalar stats.
 PASS 2 (only with --deseasonalize, per year):
   per-cell day-of-year climatology (from ALL years) is removed from BOTH
   fields; EV / correlation are recomputed on the anomalies.
@@ -39,7 +40,7 @@ POINT / AREA STATISTICS (default: Hamburg at 53.5511N/9.9937E,
 see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
   the grid cell nearest to the point -- or, with --point-radius-km R > 0,
   ALL grid cells within R km (great-circle) of it -- is selected in the
-  same per-year passes; pooled bias/RMSE/MAE/EV/correlation/R2 over those
+  same per-year passes; pooled bias/RMSE/ubRMSE/MAE/EV/correlation/R2 over those
   cells (and their deseasonalized counterparts) are added to the stats
   file, plus a time-series figure of the area-mean series
   (<var>_point_<name>_<y0>-<y1>_timeseries.png, or _area_... with radius).
@@ -861,11 +862,21 @@ def build_point_mask(ds, lat_name, lon_name, lat, lon, radius_km):
                         coords={lat_name: lat_vals, lon_name: lon_vals})
 
 
+def ubrmse_from_moments(mse, bias):
+    """Unbiased RMSE sqrt(MSE - bias^2) (= std of the error, ddof=0).
+    Works on floats and xarray objects; tiny negative round-off -> 0."""
+    d = mse - bias ** 2
+    if isinstance(d, (xr.DataArray, xr.Dataset)):
+        return np.sqrt(d.clip(min=0))
+    return float(np.sqrt(max(float(d), 0.0))) if np.isfinite(d) else np.nan
+
+
 def pooled_stats(se, sse, sae, sr, ssr, sn, ssn, cnr, n):
     """Verification statistics pooled over n space-time points, computed
     from accumulated sums (bias=se/n, RMSE=sqrt(sse/n), MAE=sae/n, EV and
     correlation from the pooled moments). NaN when n < 2."""
-    out = {"n": int(n), "bias": np.nan, "rmse": np.nan, "mae": np.nan,
+    out = {"n": int(n), "bias": np.nan, "rmse": np.nan, "ubrmse": np.nan,
+           "mae": np.nan,
            "ev": np.nan, "corr": np.nan, "r2": np.nan, "var_ratio": np.nan}
     if n < 2:
         return out
@@ -878,6 +889,7 @@ def pooled_stats(se, sse, sae, sr, ssr, sn, ssn, cnr, n):
         corr = float(cov_nr / np.sqrt(var_n * var_r))
     out["bias"] = float(se / n)
     out["rmse"] = float(np.sqrt(sse / n))
+    out["ubrmse"] = ubrmse_from_moments(sse / n, se / n)
     out["mae"] = float(sae / n)
     out["ev"] = float(1 - var_e / var_r) if var_r > 0 else np.nan
     out["corr"] = corr
@@ -1167,6 +1179,9 @@ def main() -> None:
     bias_map = mean_over_years(bias_maps) * scale
     mse_map = mean_over_years(mse_maps)
     rmse_map = np.sqrt(mse_map) * scale
+    # ubRMSE from the SAME multi-year mean MSE and bias as rmse_map/bias_map
+    # (unscaled bias, then scaled like the RMSE map)
+    ubrmse_map = ubrmse_from_moments(mse_map, mean_over_years(bias_maps)) * scale
     q_maps_mean = {q: mean_over_years(q_maps[q]) * scale for q in error_quantiles}
     ev_map = mean_over_years(ev_maps)
     corr_map = mean_over_years(corr_maps)
@@ -1177,6 +1192,7 @@ def main() -> None:
     # ---------------- scalar stats (raw fields) --------------------------
     bias_scalar = sum_err / n_total
     rmse_scalar = np.sqrt(sum_sq / n_total)
+    ubrmse_scalar = ubrmse_from_moments(sum_sq / n_total, bias_scalar)
 
     nn_all_raw = np.concatenate(nn_qq_samples)
     ref_all_raw = np.concatenate(ref_qq_samples)
@@ -1194,6 +1210,7 @@ def main() -> None:
 
     print(f"Mean bias (NN - reference):    {bias_scalar:.4f}")
     print(f"Root Mean Squared Error (RMSE):{rmse_scalar:.4f}")
+    print(f"Unbiased RMSE (ubRMSE):       {ubrmse_scalar:.4f}")
     print(f"Explained variance:           {ev_scalar:.4f}")
     print(f"R² (squared correlation):     {r2_scalar:.4f}")
     print(f"Variance ratio (NN/ref):      {var_ratio_scalar:.4f}")
@@ -1213,7 +1230,8 @@ def main() -> None:
               f"AUC={r['auc']:.4f}  PSS={r['pss']:.4f}")
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
-    ev_anom_map = corr_anom_map = r2_anom_map = None
+    ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
+    ubrmse_anom_scalar = np.nan
     ev_anom_scalar = corr_anom_scalar = np.nan
     if deseasonalize:
         print("Building day-of-year climatology from all years ...")
@@ -1225,6 +1243,7 @@ def main() -> None:
 
         ev_anom_maps, corr_anom_maps = [], []
         var_ratio_a_maps, fgc_a_maps = [], []
+        bias_a_maps, mse_a_maps = [], []
         # pooled scalar moments on anomalies
         # FIX: also accumulate the NN-anomaly moments (s_n, ss_n, c_nr) so
         # that the scalar correlation is corr(NN anomaly, ref anomaly).
@@ -1293,12 +1312,16 @@ def main() -> None:
                 m["pt_ref_mean"] = ref_a_r.mean(dim=[p_lat, p_lon])
             stats2 = xr.Dataset({"ev": ev_a, "corr": corr_a,
                                  "var_ratio_a": var_ratio_a, "fgc_a": fgc_a,
+                                 "bias_a": err_a.mean("time"),
+                                 "mse_a": (err_a ** 2).mean("time"),
                                  **m}).compute()
 
             ev_anom_maps.append(stats2["ev"])
             corr_anom_maps.append(stats2["corr"])
             var_ratio_a_maps.append(stats2["var_ratio_a"])
             fgc_a_maps.append(stats2["fgc_a"])
+            bias_a_maps.append(stats2["bias_a"])
+            mse_a_maps.append(stats2["mse_a"])
             s_e += float(stats2["se"])
             ss_e += float(stats2["sse"])
             s_r += float(stats2["sr"])
@@ -1324,6 +1347,8 @@ def main() -> None:
         r2_anom_map = corr_anom_map ** 2
         var_ratio_anom_map = mean_over_years(var_ratio_a_maps)
         fgc_anom_map = mean_over_years(fgc_a_maps)
+        ubrmse_anom_map = ubrmse_from_moments(mean_over_years(mse_a_maps),
+                                              mean_over_years(bias_a_maps)) * scale
 
         # scalar EV / correlation from pooled anomaly moments
         var_e = (ss_e - s_e ** 2 / n_a) / (n_a - 1)
@@ -1332,9 +1357,11 @@ def main() -> None:
         cov_nr = (c_nr - s_n * s_r / n_a) / (n_a - 1)
         ev_anom_scalar = 1 - var_e / var_r
         corr_anom_scalar = cov_nr / np.sqrt(var_n * var_r)
+        ubrmse_anom_scalar = ubrmse_from_moments(ss_e / n_a, s_e / n_a)
 
         print(f"Anomaly explained variance:  {ev_anom_scalar:.4f}")
         print(f"Anomaly correlation:         {corr_anom_scalar:.4f}")
+        print(f"Anomaly ubRMSE:              {ubrmse_anom_scalar:.4f}")
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
         fgc_anom_scalar = float(1 - s_sae / s_sad) if s_sad > 0 else np.nan
         print(f"Anomaly variance ratio:      {var_ratio_anom_scalar:.4f}")
@@ -1354,6 +1381,7 @@ def main() -> None:
                   f"{point_cell[0]:.4f}, {point_cell[1]:.4f}), raw fields:")
         print(f"  bias={point_results['bias']:.4f}  "
               f"RMSE={point_results['rmse']:.4f}  "
+              f"ubRMSE={point_results['ubrmse']:.4f}  "
               f"MAE={point_results['mae']:.4f}")
         print(f"  EV={point_results['ev']:.4f}  "
               f"corr={point_results['corr']:.4f}  "
@@ -1375,6 +1403,7 @@ def main() -> None:
                   f"R2={point_results_anom['r2']:.4f}  "
                   f"bias={point_results_anom['bias']:.4f}  "
                   f"RMSE={point_results_anom['rmse']:.4f}  "
+                  f"ubRMSE={point_results_anom['ubrmse']:.4f}  "
                   f"MAE={point_results_anom['mae']:.4f}  "
                   f"var_ratio={point_results_anom['var_ratio']:.4f}  "
                   f"(n={point_results_anom['n']})")
@@ -1384,6 +1413,7 @@ def main() -> None:
         "bias": bias_map,
         "mse": mse_map,
         "rmse": rmse_map,
+        "ubrmse": ubrmse_map,
         "explained_variance": ev_map,
         "correlation": corr_map,
         "r2": r2_map,
@@ -1396,6 +1426,7 @@ def main() -> None:
             "ev_anomaly": ev_anom_map,
             "corr_anomaly": corr_anom_map,
             "r2_anomaly": r2_anom_map,
+            "ubrmse_anomaly": ubrmse_anom_map,
             "variance_ratio_anomaly": var_ratio_anom_map,
             "fraction_gap_closed_anomaly": fgc_anom_map,
         })
@@ -1418,6 +1449,7 @@ def main() -> None:
         f.write(f"deseasonalized: {deseasonalize}\n\n")
         f.write(f"Mean bias (NN - reference):     {bias_scalar:.6f}\n")
         f.write(f"Root Mean Squared Error (RMSE): {rmse_scalar:.6f}\n")
+        f.write(f"Unbiased RMSE (ubRMSE):         {ubrmse_scalar:.6f}\n")
         f.write(f"Explained variance:            {ev_scalar:.6f}\n")
         f.write(f"R2 (squared correlation):      {r2_scalar:.6f}\n")
         f.write(f"Variance ratio (NN/ref):       {var_ratio_scalar:.6f}\n")
@@ -1425,6 +1457,7 @@ def main() -> None:
         if deseasonalize:
             f.write(f"Anomaly explained variance:    {ev_anom_scalar:.6f}\n")
             f.write(f"Anomaly correlation:           {corr_anom_scalar:.6f}\n")
+            f.write(f"Anomaly ubRMSE:                {ubrmse_anom_scalar:.6f}\n")
             f.write(f"Anomaly variance ratio:        {var_ratio_anom_scalar:.6f}\n")
             f.write(f"Anomaly fraction gap closed:   {fgc_anom_scalar:.6f}\n")
         if roc_results:
@@ -1446,6 +1479,7 @@ def main() -> None:
                         f"raw fields:\n")
             f.write(f"  Area bias (NN - reference):  {point_results['bias']:.6f}\n")
             f.write(f"  Area RMSE:                   {point_results['rmse']:.6f}\n")
+            f.write(f"  Area ubRMSE:                 {point_results['ubrmse']:.6f}\n")
             f.write(f"  Area MAE:                    {point_results['mae']:.6f}\n")
             f.write(f"  Area explained variance:     {point_results['ev']:.6f}\n")
             f.write(f"  Area correlation:            {point_results['corr']:.6f}\n")
@@ -1456,6 +1490,7 @@ def main() -> None:
                 f.write(f"Area statistics ({args.point_name}), deseasonalized:\n")
                 f.write(f"  Area anomaly bias:           {point_results_anom['bias']:.6f}\n")
                 f.write(f"  Area anomaly RMSE:           {point_results_anom['rmse']:.6f}\n")
+                f.write(f"  Area anomaly ubRMSE:         {point_results_anom['ubrmse']:.6f}\n")
                 f.write(f"  Area anomaly MAE:            {point_results_anom['mae']:.6f}\n")
                 f.write(f"  Area anomaly EV:             {point_results_anom['ev']:.6f}\n")
                 f.write(f"  Area anomaly correlation:    {point_results_anom['corr']:.6f}\n")
@@ -1522,6 +1557,16 @@ def main() -> None:
                                              "label": f"global RMSE = {global_rmse:.4f}"})],
                  hist_title="Distribution of per-cell RMSE")
 
+    ub_vals = ubrmse_map.values.ravel()
+    ub_vals = ub_vals[np.isfinite(ub_vals)]
+    global_ubrmse = float(np.sqrt(np.mean(ub_vals ** 2))) if ub_vals.size else np.nan
+    map_and_hist(ubrmse_map, "viridis", None, None, "ubRMSE", "ubRMSE",
+                 "ubrmse", f"Unbiased RMSE per grid cell, {ylab}",
+                 mean_line=False,
+                 extra_vlines=[(global_ubrmse, {"color": "C3", "ls": "--", "lw": 1,
+                                               "label": f"RMS of cell ubRMSE = {global_ubrmse:.4f}"})],
+                 hist_title="Distribution of per-cell ubRMSE")
+
     # --- error quantiles --------------------------------------------------
     vmax_q = max(float(np.nanmax(np.abs(m.values))) for m in q_maps_mean.values())
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -1582,6 +1627,12 @@ def main() -> None:
                      "Correlation (deseasonalized)",
                      "corr_anomaly",
                      f"Correlation of deseasonalized data, {ylab}")
+        map_and_hist(ubrmse_anom_map, "viridis", None, None,
+                     "ubRMSE (anomalies)", "ubRMSE (deseasonalized)",
+                     "ubrmse_anomaly",
+                     f"Unbiased RMSE of deseasonalized data, {ylab}",
+                     mean_line=False,
+                     hist_title="Distribution of per-cell ubRMSE (anomalies)")
 
     # --- distribution matching: variance ratio & fraction of gap closed ---
     vr_vals = var_ratio_map.values.ravel()
