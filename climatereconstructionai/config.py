@@ -300,8 +300,11 @@ def global_args(parser, arg_file=None, prog_func=None):
             gt_channels[i] = (i + 1) * channel_steps[0] + i * (channel_steps[1] + 1)
             print("gt channels", gt_channels)
 
-    if time_encoding:
-        n_channel_steps += 2 * time_encoding_harmonics
+    # time-of-year channels are appended once after all input variables
+    # (not per variable), so the variable channels keep their indices and
+    # n_channel_steps stays the per-variable channel count
+    global n_time_channels
+    n_time_channels = 2 * time_encoding_harmonics if time_encoding else 0
 
     assert len(time_steps) == 2
 
@@ -547,8 +550,10 @@ def set_common_args():
         "--time-encoding",
         action="store_true",
         help="Append cyclic time-of-year channels (sin/cos harmonics of the "
-        "day-of-year) to every input variable, so the model knows the season "
-        "of each time step. Requires a decodable calendar 'time' coordinate "
+        "day-of-year) once after all input variables, so the model knows the "
+        "season of each time step. They go into the fusion stream (or the "
+        "primary input with a single input variable) and are never part of "
+        "the ground truth. Requires a decodable calendar 'time' coordinate "
         "in all input files. Cannot be combined with --channel-steps",
     )
     arg_parser.add_argument(

@@ -42,6 +42,9 @@ class CRAINet(nn.Module):
 
         self.freeze_enc_bn = False
         self.net_depth = enc_dec_layers + pool_layers
+        # without a fusion stream the time-of-year channels (appended after
+        # all input variables) belong to the primary input
+        self.has_fusion_input = fusion_in_channels > 0
 
         # initialize channel inputs and outputs and image size for encoder and decoder
         if cfg.n_filters is None:
@@ -325,6 +328,8 @@ class CRAINet(nn.Module):
         # create lists for skip connections
         # We split the inputs in case we use the attention module with different image dimension
         h_index = cfg.n_channel_steps
+        if not self.has_fusion_input:
+            h_index += getattr(cfg, "n_time_channels", 0)
         hs = [input[:, :, :h_index, :, :]]
         hs_mask = [input_mask[:, :, :h_index, :, :]]
         recurrent_states = []
