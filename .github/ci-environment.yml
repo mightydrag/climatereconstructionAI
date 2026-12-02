@@ -28,3 +28,7 @@ dependencies:
   - wandb
   - pytest
   - flake8
+  - pip
+  - pip:
+      - spei      # imported by spei_calculation/spei_calc.py (via evaluate.py)
+      - pyet      # spei_calculation/pet.py
