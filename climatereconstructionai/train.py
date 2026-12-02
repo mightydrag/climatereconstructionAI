@@ -176,6 +176,16 @@ def train(arg_file=None):
             param_group["lr"] = lr
         print("Starting from iter ", start_iter)
 
+    # residual targets: estimate the typical residual size from training data
+    # once (a resumed run takes it from the checkpoint)
+    if getattr(cfg, "residual_data_types", None) and start_iter == 0:
+        batches = []
+        for _ in range(getattr(cfg, "residual_scale_batches", 20)):
+            batches.append([x.to(cfg.device) for x in next(iterator_train)[:3]])
+        scale = model.estimate_residual_scale(batches, steady_mask)
+        print("residual scale (normalized target units):", scale.tolist())
+        del batches
+
     prof = load_profiler(start_iter)
 
     if cfg.multi_gpus:

@@ -9,14 +9,14 @@ from .conv_configs import (
     init_dec_conv_configs_orig,
 )
 from .encoder_decoder import EncoderBlock, DecoderBlock, sequence_to_batch, batch_to_sequence
-from .bounds_scaler import bnd_pass, constrain_bounds
+from .bounds_scaler import bnd_exp, bnd_pass, bnd_sigmoid, constrain_bounds
 from .temperature_constraints import (
     apply_dewpoint_depression,
     apply_temperature_range,
     target_norm_stats,
 )
-from .heads import HurdleGammaHead, hurdle_output_layout
-from ..utils.normalizer import target_data_types
+from .heads import HurdleGammaHead, hurdle_output_layout, smooth_coarse
+from ..utils.normalizer import is_precip_data_type, target_data_types
 from .graph_conv_module import GraphConvBlock
 from .time_pooling import TimePooling
 from .. import config as cfg
@@ -224,14 +224,22 @@ class CRAINet(nn.Module):
         self.hurdle_types = [
             t for t in (getattr(cfg, "hurdle_data_types", None) or []) if t in target_types
         ]
+        self.hurdle_residual = bool(getattr(cfg, "hurdle_residual", False)) and bool(
+            self.hurdle_types
+        )
         if self.hurdle_types:
             self.hurdle_layout = hurdle_output_layout(target_types, self.hurdle_types)
             self.hurdle_head = HurdleGammaHead(
-                dec_conv_configs[self.net_depth - 1]["out_channels"], len(self.hurdle_types)
+                dec_conv_configs[self.net_depth - 1]["out_channels"],
+                len(self.hurdle_types),
+                residual=self.hurdle_residual,
+                offset=getattr(cfg, "hurdle_residual_offset", 0.1) if self.hurdle_residual else 1.0,
             )
         else:
             self.hurdle_layout = None
             self.hurdle_head = None
+        if self.hurdle_residual:
+            self._init_hurdle_residual(target_stats)
 
         # optional physical-ordering parameterizations of the targets:
         # --temperature-range: Tmin <= Tmax via midpoint and diurnal range,
@@ -288,6 +296,235 @@ class CRAINet(nn.Module):
             # the soft depression replaces the hard Td <= T clamp
             self.binder.td_t_pairs = []
 
+        # optional residual formulation for plain (non-hurdle) targets: the
+        # coarse input field of the same variable is the base, the network
+        # predicts the correction (--residual-data-types)
+        self.residual_targets = None
+        if getattr(cfg, "residual_data_types", None):
+            self._init_residual(target_stats, target_types)
+
+    def _init_residual(self, target_stats, target_types):
+        res_types = list(cfg.residual_data_types)
+        assert self.hurdle_head is None, (
+            "--residual-data-types is for plain targets; use --hurdle-residual "
+            "for hurdle variables"
+        )
+        assert not getattr(cfg, "channel_steps", None), (
+            "--residual-data-types is not implemented for --channel-steps"
+        )
+        assert cfg.n_target_data > 0, "--residual-data-types requires --n-target-data > 0"
+        missing = [t for t in res_types if t not in target_types]
+        assert not missing, "residual types {} are not targets {}".format(missing, target_types)
+        n_all = len(cfg.data_types)
+        input_types = list(cfg.data_types[: n_all - cfg.n_target_data])
+        in_idx = getattr(cfg, "residual_input_indices", None)
+        if in_idx:
+            # explicit: data type names are not unique (t2m, t2max, t2min are
+            # all '2t' in the CERRA files)
+            in_idx = [int(i) for i in in_idx]
+            assert len(in_idx) == len(res_types), (
+                "--residual-input-indices needs one index per --residual-data-types entry"
+            )
+        else:
+            absent = [t for t in res_types if t not in input_types]
+            assert not absent, (
+                "no coarse input of type {} for the residual base (inputs: {}); "
+                "use --residual-input-indices".format(absent, input_types)
+            )
+            in_idx = [input_types.index(t) for t in res_types]
+        assert all(0 <= i < len(input_types) for i in in_idx), (
+            "--residual-input-indices {} out of range for {} inputs".format(in_idx, len(input_types))
+        )
+        t_idx = [target_types.index(t) for t in res_types]
+
+        if cfg.normalize_data and target_stats is not None:
+            in_mean = [float(target_stats["mean"][i]) for i in in_idx]
+            in_std = [float(target_stats["std"][i]) for i in in_idx]
+            off = n_all - len(target_types)
+            t_mean = [float(target_stats["mean"][off + c]) for c in t_idx]
+            t_std = [float(target_stats["std"][off + c]) for c in t_idx]
+        else:
+            in_mean, in_std = [0.0] * len(in_idx), [1.0] * len(in_idx)
+            t_mean, t_std = [0.0] * len(t_idx), [1.0] * len(t_idx)
+
+        # persistent: evaluation (e.g. MPI-GE) decodes with the training statistics
+        self.register_buffer("res_in_idx", torch.tensor(in_idx, dtype=torch.long))
+        self.register_buffer("res_in_mean", torch.tensor(in_mean, dtype=torch.float32))
+        self.register_buffer("res_in_std", torch.tensor(in_std, dtype=torch.float32))
+        self.register_buffer(
+            "res_in_log",
+            torch.tensor([is_precip_data_type(input_types[i]) for i in in_idx], dtype=torch.bool),
+        )
+        self.register_buffer("res_t_mean", torch.tensor(t_mean, dtype=torch.float32))
+        self.register_buffer("res_t_std", torch.tensor(t_std, dtype=torch.float32))
+        self.register_buffer(
+            "res_t_log",
+            torch.tensor([is_precip_data_type(target_types[c]) for c in t_idx], dtype=torch.bool),
+        )
+        # std of the residual (target - base) in normalized target units; set
+        # from training data by estimate_residual_scale() before training
+        self.register_buffer("residual_scale", torch.ones(len(t_idx)))
+        self.residual_targets = t_idx
+        self.residual_block = int(getattr(cfg, "coarse_block", 20))
+
+        # channels whose base enters through a constraint parameterization
+        self.residual_via_constraint = set()
+        if self.temperature_range is not None:
+            pair = set(self.temperature_range)
+            inside = pair & set(t_idx)
+            assert not inside or inside == pair, (
+                "--temperature-range with --residual-data-types needs both Tmax and Tmin as residual types"
+            )
+            self.residual_via_constraint |= inside
+        if self.depression is not None:
+            td, refs = self.depression
+            if td in t_idx:
+                assert all(r in t_idx for r in refs), (
+                    "--dewpoint-depression with a residual dewpoint needs the reference "
+                    "temperatures as residual types too"
+                )
+                self.residual_via_constraint.add(td)
+        for c in t_idx:
+            if c not in self.residual_via_constraint:
+                assert self.binder.binders[c] in (bnd_pass, bnd_exp, bnd_sigmoid)
+
+    def _residual_base(self, input, input_mask, t_out):
+        # coarse base of each residual target: (base_n, base_phys), both
+        # (B, t_out, n_res, H, W); base_n in normalized (log1p for precip)
+        # target units, base_phys in physical units
+        if t_out != input.shape[1]:
+            assert t_out == 1, (
+                "decoder output has {} time steps, input {}".format(t_out, input.shape[1])
+            )
+            s = cfg.recurrent_steps
+            input, input_mask = input[:, s:s + 1], input_mask[:, s:s + 1]
+        b, t, _, hh, ww = input.shape
+        view = (1, 1, -1, 1, 1)
+        x = input[:, :, self.res_in_idx]
+        m = input_mask[:, :, self.res_in_idx].to(x.dtype)
+        x = x * self.res_in_std.view(view) + self.res_in_mean.view(view)
+        x = torch.where(self.res_in_log.view(view), torch.expm1(x).clamp_min(0.0), x)
+        n = x.shape[2]
+        phys = smooth_coarse(
+            x.reshape(b * t, n, hh, ww), self.residual_block, m.reshape(b * t, n, hh, ww)
+        ).reshape(b, t, n, hh, ww)
+        trans = torch.where(self.res_t_log.view(view), torch.log1p(phys.clamp_min(0.0)), phys)
+        base_n = (trans - self.res_t_mean.view(view)) / self.res_t_std.view(view)
+        return base_n, phys
+
+    def _add_residual(self, h, base_n):
+        # base + correction for residual channels that are not handled by a
+        # constraint. Bounded channels: the base is mapped through the inverse
+        # of the bounds function, so the bound still holds and a zero network
+        # output reproduces the base exactly
+        channels = list(torch.unbind(h, dim=2))
+        for j, c in enumerate(self.residual_targets):
+            if c in self.residual_via_constraint:
+                continue
+            binder, params = self.binder.binders[c], self.binder.params[c]
+            bj = base_n[:, :, j]
+            if binder is bnd_pass:
+                channels[c] = bj + self.residual_scale[j] * channels[c]
+            elif binder is bnd_exp:
+                y0 = params[0]
+                sign = params[1] if len(params) > 1 else 1
+                pre = sign * torch.log((sign * (bj - y0)).clamp_min(1e-4))
+                channels[c] = pre + channels[c]
+            else:  # bnd_sigmoid
+                ymin, ymax = params
+                q = ((bj - ymin) / (ymax - ymin)).clamp(1e-4, 1 - 1e-4)
+                channels[c] = torch.log(q) - torch.log1p(-q) + channels[c]
+        return torch.stack(channels, dim=2)
+
+    @torch.no_grad()
+    def estimate_residual_scale(self, batches, steady_mask=None):
+        # std of (target - base) in normalized target units over the steady
+        # mask, from a few training batches (image, mask, gt). Called once
+        # before training; stored in the checkpoint
+        if self.residual_targets is None:
+            return
+        n = len(self.residual_targets)
+        s1 = torch.zeros(n, device=self.residual_scale.device, dtype=torch.float64)
+        s2 = torch.zeros_like(s1)
+        cnt = torch.zeros_like(s1)
+        sm = None
+        if steady_mask is not None:
+            sm = steady_mask
+            while sm.dim() > 2:
+                sm = sm[0]
+            sm = sm.to(self.residual_scale.device).bool()
+        for image, mask, gt in batches:
+            base_n, _ = self._residual_base(image, mask, image.shape[1])
+            s = cfg.recurrent_steps
+            base_n = base_n[:, s]
+            gt_t = gt[:, s][:, list(cfg.gt_channels)]
+            m_base = mask[:, s][:, self.res_in_idx] > 0
+            for j, c in enumerate(self.residual_targets):
+                r = (gt_t[:, c] - base_n[:, j]).double()
+                valid = m_base[:, j]
+                if sm is not None:
+                    valid = valid & sm
+                r = r[valid]
+                s1[j] += r.sum()
+                s2[j] += (r * r).sum()
+                cnt[j] += r.numel()
+        mean = s1 / cnt.clamp_min(1)
+        std = (s2 / cnt.clamp_min(1) - mean * mean).clamp_min(1e-8).sqrt()
+        self.residual_scale.copy_(std.to(self.residual_scale.dtype))
+        return self.residual_scale
+
+    def _init_hurdle_residual(self, target_stats):
+        # locate the coarse input channel of each hurdle variable (same data
+        # type among the inputs, e.g. 'tp' in --data-types tp,...,tp) and store
+        # how to undo its normalization. Persistent buffers: at evaluation the
+        # checkpoint's training statistics are used, not those of the eval data
+        assert not getattr(cfg, "channel_steps", None), (
+            "--hurdle-residual is not implemented for --channel-steps"
+        )
+        assert cfg.n_target_data > 0, "--hurdle-residual requires --n-target-data > 0"
+        input_types = list(cfg.data_types[: len(cfg.data_types) - cfg.n_target_data])
+        missing = [t for t in self.hurdle_types if t not in input_types]
+        assert not missing, (
+            "--hurdle-residual needs the coarse field of {} as an input data type "
+            "(inputs: {})".format(missing, input_types)
+        )
+        idx = [input_types.index(t) for t in self.hurdle_types]
+        if cfg.normalize_data and target_stats is not None:
+            mean = [float(target_stats["mean"][i]) for i in idx]
+            std = [float(target_stats["std"][i]) for i in idx]
+        else:
+            mean, std = [0.0] * len(idx), [1.0] * len(idx)
+        self.register_buffer("hurdle_coarse_idx", torch.tensor(idx, dtype=torch.long))
+        self.register_buffer("hurdle_coarse_mean", torch.tensor(mean, dtype=torch.float32))
+        self.register_buffer("hurdle_coarse_std", torch.tensor(std, dtype=torch.float32))
+        self.register_buffer(
+            "hurdle_coarse_log",
+            torch.tensor([is_precip_data_type(input_types[i]) for i in idx], dtype=torch.bool),
+        )
+        self.hurdle_coarse_block = int(getattr(cfg, "coarse_block", 20))
+
+    def _coarse_up_from_input(self, input, input_mask, t_out):
+        # input: (B, T, C, H, W), normalized (and log1p for precip types);
+        # returns the smooth coarse field in raw units, (B * t_out, n_hurdle, H, W).
+        # If the decoder output has one time step only (time pooling), the
+        # coarse field of the target step cfg.recurrent_steps is used
+        if t_out != input.shape[1]:
+            assert t_out == 1, (
+                "decoder output has {} time steps, input {}".format(t_out, input.shape[1])
+            )
+            s = cfg.recurrent_steps
+            input, input_mask = input[:, s:s + 1], input_mask[:, s:s + 1]
+        b, t, _, hh, ww = input.shape
+        x = input[:, :, self.hurdle_coarse_idx]
+        m = input_mask[:, :, self.hurdle_coarse_idx].to(x.dtype)
+        view = (1, 1, -1, 1, 1)
+        x = x * self.hurdle_coarse_std.view(view) + self.hurdle_coarse_mean.view(view)
+        x = torch.where(self.hurdle_coarse_log.view(view), torch.expm1(x), x).clamp_min(0.0)
+        n = x.shape[2]
+        x = x.reshape(b * t, n, hh, ww)
+        m = m.reshape(b * t, n, hh, ww)
+        return smooth_coarse(x, self.hurdle_coarse_block, m)
+
     def _apply_hurdle_head(self, h, coarse_up=None):
         # h: (B, T, C, H, W) decoder output with C == out_channels; returns
         # (B, T, C_out, H, W) where each hurdle variable occupies 3 channels
@@ -321,7 +558,28 @@ class CRAINet(nn.Module):
                 j += 1
         return out
 
+    def _base_input_indices(self):
+        idx = []
+        if getattr(self, "hurdle_residual", False):
+            idx += self.hurdle_coarse_idx.tolist()
+        if self.residual_targets is not None:
+            idx += self.res_in_idx.tolist()
+        return sorted(set(idx))
+
     def forward(self, input, input_mask, coarse_up=None):
+        # raw inputs for the residual base fields; with --hide-base-inputs the
+        # base channels are masked out for the network (partial convolutions
+        # treat them as missing), so a raw, non-detrended base does not feed
+        # the trend back into the network when detrended _dt inputs are used
+        raw_input, raw_mask = input, input_mask
+        if getattr(cfg, "hide_base_inputs", False):
+            idx = self._base_input_indices()
+            if idx:
+                keep = torch.ones(input.shape[2], dtype=input.dtype, device=input.device)
+                keep[idx] = 0.0
+                keep = keep.view(1, 1, -1, 1, 1)
+                input_mask = input_mask * keep
+                input = input * keep
         # create lists for skip connections
         # We split the inputs in case we use the attention module with different image dimension
         h_index = cfg.n_channel_steps
@@ -475,8 +733,17 @@ class CRAINet(nn.Module):
                 )
 
         if self.hurdle_head is not None:
+            # train.py and evaluation call model(image, mask): derive the
+            # coarse field from the input itself so no call site has to change
+            if coarse_up is None and self.hurdle_residual:
+                coarse_up = self._coarse_up_from_input(raw_input, raw_mask, h.shape[1])
             h = self._apply_hurdle_head(h, coarse_up=coarse_up)
         else:
+            base_phys = None
+            if self.residual_targets is not None:
+                base_n, phys = self._residual_base(raw_input, raw_mask, h.shape[1])
+                base_phys = {c: phys[:, :, j] for j, c in enumerate(self.residual_targets)}
+                h = self._add_residual(h, base_n)
             if hasattr(self, "target_mean"):
                 h = self.binder.scale(h, self.target_mean, self.target_std)
             else:
@@ -485,15 +752,24 @@ class CRAINet(nn.Module):
             # temperatures (midpoint of Tmax/Tmin)
             if self.temperature_range is not None:
                 tmax_idx, tmin_idx = self.temperature_range
+                base, center_scale = None, 1.0
+                if base_phys is not None and tmax_idx in self.residual_via_constraint:
+                    base = (base_phys[tmax_idx], base_phys[tmin_idx])
+                    j = [self.residual_targets.index(i) for i in (tmax_idx, tmin_idx)]
+                    center_scale = 0.5 * (self.residual_scale[j[0]] + self.residual_scale[j[1]])
                 h = apply_temperature_range(
                     h, tmax_idx, tmin_idx, self.target_mean, self.target_std,
-                    self.dtr_scale,
+                    self.dtr_scale, base=base, center_scale=center_scale,
                 )
             if self.depression is not None:
                 td_idx, ref_idx = self.depression
+                base_dep = None
+                if base_phys is not None and td_idx in self.residual_via_constraint:
+                    t_ref = sum(base_phys[i] for i in ref_idx) / len(ref_idx)
+                    base_dep = t_ref - base_phys[td_idx]
                 h = apply_dewpoint_depression(
                     h, td_idx, ref_idx, self.target_mean, self.target_std,
-                    self.depression_scale,
+                    self.depression_scale, base_depression=base_dep,
                 )
 
         # return last element of output from last decoding layer

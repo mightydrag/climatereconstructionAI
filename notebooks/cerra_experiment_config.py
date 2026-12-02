@@ -119,6 +119,12 @@ VARIABLES = {
     "v":                 dict(short="v"),
     "wind_speed":        dict(short="10si"),
     "wind_direction":    dict(short="10wdir"),
+    # detrended inputs (climatereconstructionai/utils/detrend.py, per split);
+    # same NetCDF variable as the raw field, own folder/file names
+    "t2m_dt":            dict(short="2t"),
+    "t2max_dt":          dict(short="2t"),
+    "t2min_dt":          dict(short="2t"),
+    "dewpoint_dt":       dict(short="dewpoint"),
     # static fields
     "orography":         dict(short="orog"),
     "land_sea_mask":     dict(short="lsm"),
@@ -133,6 +139,10 @@ THERMO = ["t2max", "t2min", "dewpoint", "t2m", "surface_pressure",
           "mslp", "u", "v", "tp", "rzwc"]
 SEASON = ["doysin", "doycos"]
 OLD_DRIVERS = ["t2m", "relative_humidity", "surface_pressure", "wind_speed", "wind_direction"]
+# THERMO with the temperature/humidity inputs detrended (pressure, wind, tp,
+# rzwc unchanged); prepend the raw target as the (hidden) residual base
+THERMO_DT = ["t2max_dt", "t2min_dt", "dewpoint_dt", "t2m_dt", "surface_pressure",
+             "mslp", "u", "v", "tp", "rzwc"]
  
 # ---- 2b. BOXES (domains) -----------------------------------------------------
 #   reg            = region tag in the file names (..._{reg}_...)
@@ -170,6 +180,16 @@ METHODS = {
                             hurdle_threshold=0.1,      # mm
                             hurdle_sigma_px=6,         # 60 km at 0.1 deg
                             n_ensemble_members=10),
+    # loss 14 + residual head: coarse tp enters mu and p as offsets
+    # (needs "tp" among the inputs; Wang et al. 2026)
+    "hurdle_residual": dict(loss_criterion=14, lambda_loss=None,
+                            hurdle_data_types=TARGET,
+                            hurdle_threshold=0.1,
+                            hurdle_sigma_px=6,
+                            n_ensemble_members=10,
+                            hurdle_residual=True,
+                            hurdle_residual_offset=0.1,   # mm
+                            coarse_block=20),             # 2 deg / 0.1 deg
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
@@ -208,9 +228,13 @@ MODEL_DEFAULTS = {
  
  
 def exp(target, inputs, box="ger", method="default", window=None,
-        static=("orography",), steady_region=None, var_defaults=True, **flags):
+        static=("orography",), steady_region=None, var_defaults=True,
+        residual=False, **flags):
     """Build one experiment. See the module docstring for the arguments.
-    var_defaults=False skips the target variable's `as_target` flags."""
+    var_defaults=False skips the target variable's `as_target` flags.
+    residual=True: predict target - coarse base (--residual-data-types); the
+    raw target variable must be among the inputs (its first occurrence is
+    the base)."""
     def need(name, table, what):
         if name not in table:
             raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
@@ -240,6 +264,12 @@ def exp(target, inputs, box="ger", method="default", window=None,
     model.update({k: (short if v == TARGET else v) for k, v in METHODS[method].items()})
     if window is not None:
         model["lstm_steps"] = list(window)
+    if residual:
+        if target not in inputs:
+            raise ValueError(f"residual=True needs the raw '{target}' among the inputs (base)")
+        model.update(residual_data_types=[short],
+                     residual_input_indices=[list(inputs).index(target)],
+                     coarse_block=20)          # 2 deg / 0.1 deg
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
     # None = "no flag": keep it only where it has to switch off a MODEL_DEFAULTS entry
     cfg["model"] = {k: v for k, v in model.items() if v is not None or k in MODEL_DEFAULTS}
@@ -270,11 +300,28 @@ EXPERIMENTS = {
                                     steady_region="boxland"),
     "t2max-ceu-daily-w0":       exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(0, 0)),
  
+    # residual target (Wang et al. 2026): output = bilinear coarse base + correction
+    "t2max-ceu-daily-res":     exp("t2max",    THERMO + SEASON, box="ceu", method="l1", window=(1, 1),
+                                   residual=True),
+    "t2min-ceu-daily-res":     exp("t2min",    THERMO + SEASON, box="ceu", method="l1",
+                                   window=(1, 1), residual=True),
+    "dewpoint-ceu-daily-res":  exp("dewpoint", THERMO + SEASON, box="ceu", method="l1",
+                                   window=(1, 1), residual=True),
+    # + detrended inputs; the raw target is only the base (hidden from the network)
+    "t2max-ceu-daily-res-dt":  exp("t2max", ["t2max"] + THERMO_DT + SEASON, box="ceu", method="l1",
+                                   window=(1, 1), residual=True, hide_base_inputs=True),
+
     # Model B: precipitation, hurdle-gamma with ensemble sampling
     "tp-ceu-daily-hurdle":      exp("tp", ["tp"] + DRIVERS + SEASON, box="ceu", method="hurdle", window=(1, 1)),
     "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS + SEASON,          box="ceu", method="hurdle", window=(1, 1)),
+    "tp-ceu-daily-hurdle-res":  exp("tp", ["tp"] + DRIVERS + SEASON, box="ceu", method="hurdle_residual",
+                                    window=(1, 1)),
  
     # Model C: root-zone soil moisture, causal window (past week)
+    # (residual variant: min_bounds=[0] -> base enters through the exp bound,
+    #  i.e. a multiplicative correction)
+    "rzwc-ceu-daily-res": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
+                              box="ceu", method="l1", window=(6, 0), residual=True),
     "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
                           box="ceu", method="l1", window=(6, 0)),
  

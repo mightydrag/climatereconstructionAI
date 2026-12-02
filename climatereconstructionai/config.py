@@ -859,6 +859,58 @@ def set_train_args(arg_file=None):
         "hurdle-gamma loss",
     )
     arg_parser.add_argument(
+        "--hurdle-residual",
+        action="store_true",
+        help="Residual hurdle head: the coarse input field of each hurdle "
+        "variable (same data type among the inputs) is block-averaged, "
+        "interpolated bilinearly to the target grid and enters the head as "
+        "offsets, log(mu) += log(coarse + offset) and logit(p) += "
+        "a * log1p(coarse) with learnable a (Wang et al. 2026)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-residual-offset",
+        type=float,
+        default=0.1,
+        help="Raw-unit offset c in log(coarse + c) of the residual hurdle head "
+        "(1.0 = log1p)",
+    )
+    arg_parser.add_argument(
+        "--coarse-block",
+        type=int,
+        default=20,
+        help="Size in target-grid pixels of one coarse cell in the filled "
+        "low-res inputs (2 deg / 0.1 deg = 20); used by --hurdle-residual and "
+        "--residual-data-types to build the smooth (bilinear) coarse base field",
+    )
+    arg_parser.add_argument(
+        "--residual-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data types predicted as a residual: "
+        "output = coarse base + residual_scale * network output, the base being "
+        "the coarse input of the same variable, block-averaged and interpolated "
+        "bilinearly (Wang et al. 2026). Bounded targets (--min-bounds/"
+        "--max-bounds) get the base through the inverse bounds function; with "
+        "--temperature-range/--dewpoint-depression the base enters the "
+        "constraint parameterization (coarse midpoint, range and depression)",
+    )
+    arg_parser.add_argument(
+        "--hide-base-inputs",
+        action="store_true",
+        help="Mask the coarse base channels of --residual-data-types / "
+        "--hurdle-residual out of the network input (they are only used as "
+        "base). Use with detrended inputs so the raw, trending base does not "
+        "reach the network",
+    )
+    arg_parser.add_argument(
+        "--residual-input-indices",
+        type=int_list,
+        default=None,
+        help="For each --residual-data-types entry, the 0-based index of its "
+        "coarse base among the input data types (default: first input with the "
+        "same name; needed when names repeat, e.g. t2m/t2max/t2min are all '2t')",
+    )
+    arg_parser.add_argument(
         "--hurdle-sigma-px",
         type=float,
         default=6.0,
