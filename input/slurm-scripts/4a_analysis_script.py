@@ -67,9 +67,11 @@ File-name patterns and --mask-file support these placeholders:
                 file names, e.g. 'remapcon_land_thr0.5' (VAR_TAG_DEFAULTS;
                 rzwc: 'remapcon_s1bil_land_thr0.5')
     {res}    -> the target-grid resolution suffix (DEFAULT_RES, e.g. '01deg';
-                drop '_res' for the 0.05deg products). NOTE: a '2deg' in the
-                run name is the INPUT resolution; the target products use
-                the high-res suffix, e.g. ..._ger_01deg.nc
+                override with --res, e.g. --res 005deg for the 0.05 deg
+                products). NOTE: a '2deg' in the run name is the INPUT
+                resolution; the target products use the high-res suffix,
+                e.g. ..._ger_01deg.nc
+    {tag} / {res} can be overridden per run with --tag / --res.
 """
 
 import argparse
@@ -162,12 +164,19 @@ def parse_args() -> argparse.Namespace:
                         "grid) data dir; the coarse input vs. the target defines "
                         "the gap for the fraction of gap closed")
     p.add_argument("--file-pattern-coarse",
-                   default="cerra_dm_{var}_{year}_{tag}_ger_lowres_values_in_highres_grid_2deg.nc",
+                   default="cerra_dm_{var}_{reg}_{year}_lowres_values_in_highres_grid.nc",
                    help="[manual mode] coarse-input file name pattern relative to "
-                        "--path-coarse; same tokens as --file-pattern-nn")
+                        "--path-coarse (default: --path-original); same tokens as "
+                        "--file-pattern-nn")
     p.add_argument("--var-file-coarse", default=None,
                    help="NetCDF variable name in the coarse-input files "
                         "(default: same as --var-file)")
+    p.add_argument("--tag", default=None,
+                   help="Override the {tag} token in file patterns (default: "
+                        "remapcon_land_thr0.5; rzwc: remapcon_s1bil_land_thr0.5)")
+    p.add_argument("--res", default=None,
+                   help="Override the {res} token in file patterns (default: 01deg; "
+                        "use e.g. 005deg when the NN output is on the 0.05 deg grid)")
     p.add_argument("--rename-nn", default="",
                    help="Optional coord renames for the NN file, "
                         "e.g. 'longitude:lon,latitude:lat,valid_time:time'")
@@ -321,6 +330,16 @@ def subst_tokens(s, var, year=None, reg="ger"):
 def pattern_path(base_dir, pattern, var, year, reg="ger"):
     """Join base_dir with the file-name pattern after token substitution."""
     return Path(base_dir) / subst_tokens(pattern, var, year, reg)
+
+
+def apply_token_overrides(args):
+    """--tag / --res override the {tag} / {res} pattern tokens (DEFAULT_TAG /
+    DEFAULT_RES) for this run."""
+    global DEFAULT_TAG, DEFAULT_RES
+    if getattr(args, "tag", None):
+        DEFAULT_TAG = args.tag
+    if getattr(args, "res", None):
+        DEFAULT_RES = args.res
 
 
 def resolve_inputs(args):
@@ -491,14 +510,23 @@ def resolve_inputs(args):
             pattern_path(args.path_original, args.file_pattern_ref, args.var, y))
         for y in years
     }
+    # coarse input files: --path-coarse when given (strict: missing files fail
+    # in check_files); otherwise default to the reference dir (lenient: only
+    # years whose file exists are used, else climatology-baseline fallback)
     coarse_files = {}
-    if args.path_coarse:
-        coarse_files = {
-            y: pattern_path(args.path_coarse, args.file_pattern_coarse, args.var, y)
-            for y in years
-        }
+    explicit_coarse = args.path_coarse is not None
+    path_coarse = args.path_coarse or args.path_original
+    for y in years:
+        cf = pattern_path(path_coarse, args.file_pattern_coarse, args.var, y)
+        if explicit_coarse or Path(cf).is_file():
+            coarse_files[y] = cf
+    if coarse_files:
+        src = "--path-coarse" if explicit_coarse else (
+            f"--path-original with pattern '{args.file_pattern_coarse}' "
+            "(override with --path-coarse/--file-pattern-coarse)")
+        print(f"coarse input: {len(coarse_files)} years from {src}")
     else:
-        print("coarse input: no --path-coarse -> fraction of gap closed "
+        print("coarse input: no coarse files matched -> fraction of gap closed "
               "falls back to the climatology baseline")
     return (args.var, args.path_original, args.path_nn, files, args.mask_file,
             None, coarse_files)
@@ -752,9 +780,10 @@ def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
                 f"  reference : {file_ref}\n"
                 "Per-cell metrics need both fields on the same grid. Check that "
                 "--file-pattern-ref uses the run's TARGET resolution ({res}, "
-                "e.g. ..._ger_01deg.nc); a '2deg' in the run name is the INPUT "
-                "resolution, and its products (..._ger_2deg.nc) are on a coarser "
-                "grid than the NN output."
+                "e.g. ..._ger_01deg.nc; override the {res} token with --res, "
+                "e.g. --res 005deg for 0.05 deg products); a '2deg' in the run "
+                "name is the INPUT resolution, and its products (..._ger_2deg.nc) "
+                "are on a coarser grid than the NN output."
             )
 
     # Mask ocean / invalid cells using the reference NaN pattern
@@ -1040,6 +1069,7 @@ def roc_analysis(scores, events, threshold, max_points=200000):
 # ------------------------------------------------------------------
 def main() -> None:
     args = parse_args()
+    apply_token_overrides(args)
     args.var_file = args.var_file or None
     args.var_file_nn = args.var_file_nn or None
     args.mask_file = args.mask_file or None
