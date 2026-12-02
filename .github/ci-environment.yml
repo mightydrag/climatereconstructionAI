@@ -1,0 +1,34 @@
+# CPU-only environment for the GitHub Actions test pipeline.
+# xesmf (imported at module level by the loader) needs ESMF, which is only
+# practical to install from conda-forge, hence conda instead of pip.
+name: crai-ci
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch          # CPU build is picked automatically on runners without CUDA
+  - torchvision
+  - torchmetrics
+  - numpy
+  - pandas
+  - scipy
+  - scikit-learn
+  - properscoring
+  - xarray
+  - cftime
+  - dask
+  - netcdf4
+  - xesmf
+  - cartopy
+  - matplotlib
+  - tqdm
+  - tensorboard
+  - tensorboardx
+  - ipython
+  - wandb
+  - pytest
+  - flake8
+  - pip
+  - pip:
+      - spei      # imported by spei_calculation/spei_calc.py (via evaluate.py)
+      - pyet      # spei_calculation/pet.py

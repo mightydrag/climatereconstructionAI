@@ -1,33 +1,67 @@
-name: build ⚙️
+name: tests
 
-on: [pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      regression:
+        description: "Also run the training/evaluation regression tests (slow, compares against tests/ref)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # login shell so the micromamba environment is active in every step
+    shell: bash -el {0}
 
 jobs:
-  conda:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.10"]
-      fail-fast: false
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v2
-      - name: Setup conda with Python ${{ matrix.python-version }}
-        uses: s-weigand/setup-conda@v1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          update-conda: true
-          python-version: ${{ matrix.python-version }}
-          conda-channels: defaults, conda-forge, pytorch
-      - name: Conda env configuration with mamba
+          python-version: "3.11"
+      - name: flake8 (syntax errors and invalid statements only)
         run: |
-            conda install mamba
-            mamba env create -f environment.yml
-            source activate crai
-            pip install -e ".[dev]"
-      - name: Test with conda
+          pip install flake8
+          flake8 climatereconstructionai tests notebooks --select=E9,F63,F7 --show-source --statistics
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: .github/ci-environment.yml
+          cache-environment: true
+          cache-downloads: true
+      - name: Environment info
         run: |
-            source activate crai
-            pytest
-      - name: Lint with flake8 ⚙️
-        run: |
-            mamba install flake8
-            flake8 . --max-line-length=120 --per-file-ignores='climatereconstructionai/config.py:F821' --ignore=F405
+          python -c "import torch, xarray, numpy; print('torch', torch.__version__, '| xarray', xarray.__version__, '| numpy', numpy.__version__)"
+      - name: Unit tests
+        # 'python -m pytest' puts the repo root on sys.path, so the package is
+        # importable without installing it (setup.py is not installable)
+        run: python -m pytest -m "not training and not evaluation" -ra
+
+  regression-tests:
+    if: github.event_name == 'workflow_dispatch' && inputs.regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: .github/ci-environment.yml
+          cache-environment: true
+          cache-downloads: true
+      - name: Training/evaluation regression tests
+        run: python -m pytest -m "training or evaluation" -ra
