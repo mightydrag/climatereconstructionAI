@@ -14,6 +14,10 @@ Two input modes:
                                allowed, tokens {var}/{var_nc}/{year}/{reg}/
                                {tag}/{res}); falls back to the LAST
                                comma-separated JSON of --test-names
+      - coarse input files   <- --data-file-template (glob chars allowed, same
+                               tokens as the target template); the coarse input
+                               vs. the target defines the gap for the fraction
+                               of gap closed
       - years                <- --start-year/--end-year (CLI --year-min/--year-max
                                override)
       - cell mask            <- --steady-mask-file (template), else
@@ -23,7 +27,9 @@ Two input modes:
     Relative paths in the args file / JSON lists are resolved against the
     location of the args file / JSON list.
   * MANUAL MODE: --path-original, --path-nn, --var, --year-min, --year-max
-    (the behaviour of the previous version).
+    (the behaviour of the previous version); the coarse input files come
+    from --path-coarse / --file-pattern-coarse (optional: without them the
+    fraction of gap closed falls back to the climatology baseline).
 
 PASS 1 (per year, lazy, one .compute() per year):
   bias, MSE, ubRMSE (unbiased RMSE = sqrt(RMSE^2 - bias^2), i.e. the
@@ -47,7 +53,9 @@ see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
 
 DISTRIBUTION MATCHING:
   variance ratio (var NN / var ref) and fraction of gap closed
-  (1 - MAE / MAE-of-climatology) per grid cell and pooled; ROC curves
+  (1 - MAE(NN, ref) / MAE(coarse input, ref), per grid cell and pooled;
+  falls back to the no-skill climatology baseline when no coarse input
+  files are given); ROC curves
   with AUC and Peirce skill score (PSS) for exceedance events at the
   reference quantiles given by --roc-quantiles (<var>_roc_<y0>-<y1>.png).
 
@@ -150,6 +158,17 @@ def parse_args() -> argparse.Namespace:
                    help="[manual mode] reference file name pattern, newest CERRA "
                         "product naming cerra_dm_{var}_{year}_{tag}_ger_{res}.nc; "
                         "same tokens as --file-pattern-nn")
+    p.add_argument("--path-coarse", default=None,
+                   help="[manual mode] coarse-input (lowres values on the high-res "
+                        "grid) data dir; the coarse input vs. the target defines "
+                        "the gap for the fraction of gap closed")
+    p.add_argument("--file-pattern-coarse",
+                   default="cerra_dm_{var}_{year}_{tag}_ger_lowres_values_in_highres_grid_2deg.nc",
+                   help="[manual mode] coarse-input file name pattern relative to "
+                        "--path-coarse; same tokens as --file-pattern-nn")
+    p.add_argument("--var-file-coarse", default=None,
+                   help="NetCDF variable name in the coarse-input files "
+                        "(default: same as --var-file)")
     p.add_argument("--rename-nn", default="",
                    help="Optional coord renames for the NN file, "
                         "e.g. 'longitude:lon,latitude:lat,valid_time:time'")
@@ -307,8 +326,9 @@ def pattern_path(base_dir, pattern, var, year, reg="ger"):
 
 def resolve_inputs(args):
     """Resolve variable, dirs, the {year: (nn_file, ref_file)} mapping, the
-    mask file and the config name (None in manual mode). Config-file mode
-    if --args-file is given, else manual."""
+    {year: coarse_file} mapping (possibly empty), the mask file and the
+    config name (None in manual mode). Config-file mode if --args-file is
+    given, else manual."""
     if args.args_file:
         cfg = parse_args_file(args.args_file)
         base = Path(args.args_file).resolve().parent
@@ -406,6 +426,20 @@ def resolve_inputs(args):
         if not files:
             raise ValueError("No reference files with a year in their name")
 
+        # ---- coarse input files (gap baseline for the fraction of gap
+        # closed): --data-file-template as in the run's args file (same
+        # tokens/globs as the target template), else --input-file-template
+        coarse_files = {}
+        coarse_template = cfg_get("data-file-template") or cfg_get("input-file-template")
+        if coarse_template:
+            for y in files:
+                coarse_files[y] = Path(template_file(coarse_template, year=y))
+            print(f"coarse input: {len(coarse_files)} years from "
+                  f"{coarse_template}")
+        else:
+            print("coarse input: no --data-file-template in the args file -> "
+                  "fraction of gap closed falls back to the climatology baseline")
+
         path_original = str(Path(ref_files[0]).parent)
 
         # ---- mask: CLI --mask-file > --steady-mask-file (template) >
@@ -441,7 +475,7 @@ def resolve_inputs(args):
                 mask_src = f"--mask-file-template (year {sorted(files)[0]})"
         if mask_file:
             print(f"mask file : {mask_file} (from {mask_src})")
-        return var, path_original, str(path_nn), files, mask_file, config_name
+        return var, path_original, str(path_nn), files, mask_file, config_name, coarse_files
 
     # ---------------- manual mode ----------------
     missing = [k for k, v in [("--path-original", args.path_original),
@@ -458,7 +492,17 @@ def resolve_inputs(args):
             pattern_path(args.path_original, args.file_pattern_ref, args.var, y))
         for y in years
     }
-    return args.var, args.path_original, args.path_nn, files, args.mask_file, None
+    coarse_files = {}
+    if args.path_coarse:
+        coarse_files = {
+            y: pattern_path(args.path_coarse, args.file_pattern_coarse, args.var, y)
+            for y in years
+        }
+    else:
+        print("coarse input: no --path-coarse -> fraction of gap closed "
+              "falls back to the climatology baseline")
+    return (args.var, args.path_original, args.path_nn, files, args.mask_file,
+            None, coarse_files)
 
 
 # ------------------------------------------------------------------
@@ -726,6 +770,58 @@ def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
     return nn, ref
 
 
+def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
+    """Open a coarse-input file (lowres values on the high-res grid) and align
+    it to the (already aligned) reference field: same time axis, same grid,
+    the reference NaN pattern and the cell mask."""
+    coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
+    coarse = ensure_datetime_time(coarse, file_coarse)
+    if coarse.sizes.get("time", 0) == ref.sizes["time"]:
+        coarse["time"] = ref["time"]
+    else:
+        doy_c = doy_r = None
+        if (np.issubdtype(coarse["time"].dtype, np.datetime64)
+                or coarse["time"].dtype == object):
+            doy_c = coarse["time"].dt.dayofyear.values
+            doy_r = ref["time"].dt.dayofyear.values
+        matched = common_time_masks(coarse["time"].values, ref["time"].values,
+                                    doy_c, doy_r)
+        if matched is not None:
+            m_c, m_r, how = matched
+            coarse = coarse.isel(time=m_c)
+            coarse["time"] = ref["time"].values[m_r]
+            print(f"WARNING: coarse input file\n  {file_coarse}\naligned to the "
+                  f"reference on {how}: {int(m_r.sum())} common step(s).")
+        elif coarse.sizes["time"] > ref.sizes["time"]:
+            coarse = coarse.isel(time=slice(ref.sizes["time"]))
+            coarse["time"] = ref["time"]
+        else:
+            raise ValueError(
+                f"Coarse input file\n  {file_coarse}\nhas {coarse.sizes['time']} "
+                f"timesteps, but the reference has {ref.sizes['time']} and the "
+                "axes cannot be matched by value.")
+    c_lat, c_lon = detect_spatial_names(coarse)
+    r_lat, r_lon = detect_spatial_names(ref)
+    for c_name, r_name in ((c_lat, r_lat), (c_lon, r_lon)):
+        a, b = coarse[c_name], ref[r_name]
+        if a.size == b.size and np.allclose(a.values, b.values):
+            if not np.array_equal(a.values, b.values):
+                coarse = coarse.assign_coords({c_name: b.values})
+        else:
+            raise ValueError(
+                f"Grid mismatch between coarse input and reference along "
+                f"'{c_name}': coarse has {a.size} cells "
+                f"({float(a.values.min()):.4f}..{float(a.values.max()):.4f}), "
+                f"the reference has {b.size} cells "
+                f"({float(b.values.min()):.4f}..{float(b.values.max()):.4f}).\n"
+                f"  coarse input: {file_coarse}\n  reference   : ref field")
+    coarse = xr.where(np.isnan(ref), np.nan, coarse)
+    coarse = xr.align(coarse, ref, join="exact")[0]
+    if keep_mask is not None:
+        coarse = coarse.where(keep_mask)
+    return coarse
+
+
 # ------------------------------------------------------------------
 # Optional cell mask from a file
 # ------------------------------------------------------------------
@@ -970,7 +1066,8 @@ def main() -> None:
     error_quantiles = [float(q) for q in args.quantiles.split(",")]
 
     # ---- resolve inputs (config file or manual) ------------------------
-    var, path_original, path_nn, files, mask_file, config_name = resolve_inputs(args)
+    var, path_original, path_nn, files, mask_file, config_name, coarse_files = \
+        resolve_inputs(args)
     # the mask path may contain {var}/{var_nc} tokens
     if mask_file and "{" in str(mask_file):
         mask_file = subst_tokens(mask_file, var)
@@ -982,13 +1079,16 @@ def main() -> None:
     print(f"config    : {config_name or 'manual mode'}")
     if not args.args_file:
         print(f"patterns  : nn='{args.file_pattern_nn}' "
-              f"ref='{args.file_pattern_ref}'")
+              f"ref='{args.file_pattern_ref}'"
+              + (f" coarse='{args.file_pattern_coarse}'" if coarse_files else ""))
 
     # ---- sanity checks & auto-detection (fail fast, clear messages) ----
-    check_files([f for pair in files.values() for f in pair])
+    check_files([f for pair in files.values() for f in pair]
+                + [str(c) for c in coarse_files.values()])
     var_file = detect_var_file(args, files[years[0]][1])
     print(f"variable  : {var_file}")
     var_file_nn = detect_var_file_nn(args, str(files[years[0]][0]), var_file)
+    var_file_coarse = args.var_file_coarse or var_file
     # physical unit of the variable (for the plot metadata), if stored
     with xr.open_dataset(str(files[years[0]][1])) as ds0:
         unit = str(ds0[var_file].attrs.get("units", "")).strip()
@@ -1041,14 +1141,15 @@ def main() -> None:
     bias_maps, mse_maps, ev_maps, corr_maps = [], [], [], []
     var_ratio_maps, fgc_maps = [], []
     q_maps = {q: [] for q in error_quantiles}
-    nn_qq_samples, ref_qq_samples = [], []
+    nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
     sum_err = 0.0
     sum_sq = 0.0
     n_total = 0
 
     # keys match the stats_members entries ("doy_*") of pass 1
     doy_acc = {"doy_sum_ref": None, "doy_cnt_ref": None,
-               "doy_sum_nn": None, "doy_cnt_nn": None}
+               "doy_sum_nn": None, "doy_cnt_nn": None,
+               "doy_sum_coarse": None, "doy_cnt_coarse": None}
 
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
@@ -1058,6 +1159,10 @@ def main() -> None:
         nn, ref = load_pair(str(files[year][0]), str(files[year][1]),
                             chunks, var_file, var_file_nn=var_file_nn,
                             keep_mask=keep_mask, rename_nn=args.rename_nn)
+        coarse = None
+        if year in coarse_files:
+            coarse = load_coarse(str(coarse_files[year]), ref, chunks,
+                                 var_file_coarse, keep_mask=keep_mask)
         err = nn - ref
 
         # per-grid-cell statistics (lazy)
@@ -1073,11 +1178,15 @@ def main() -> None:
         )
 
         # distribution matching: variance ratio and fraction of gap closed
-        # (gap = MAE of the no-skill climatology baseline around the ref)
+        # (gap = MAE of the coarse input around the ref; without coarse input
+        #  files: MAE of the no-skill climatology baseline around the ref)
         var_ratio_y = xr.where(ref_var > 1e-12, nn.var("time") / ref_var, np.nan)
-        mad_ref_y = np.abs(ref_anom).mean("time")
-        fgc_y = xr.where(mad_ref_y > 1e-12,
-                         1 - np.abs(err).mean("time") / mad_ref_y, np.nan)
+        if coarse is not None:
+            mae_gap_y = np.abs(coarse - ref).mean("time")
+        else:
+            mae_gap_y = np.abs(ref_anom).mean("time")
+        fgc_y = xr.where(mae_gap_y > 1e-12,
+                         1 - np.abs(err).mean("time") / mae_gap_y, np.nan)
 
         err_q = err.isel(time=slice(None, None, args.quantile_stride))
         q_y = {}
@@ -1093,6 +1202,8 @@ def main() -> None:
 
         nn_sub = nn.isel(time=slice(None, None, args.qq_stride))
         ref_sub = ref.isel(time=slice(None, None, args.qq_stride))
+        coarse_sub = (coarse.isel(time=slice(None, None, args.qq_stride))
+                      if coarse is not None else None)
 
         stats_members = {
             "bias": bias_y,
@@ -1108,6 +1219,8 @@ def main() -> None:
             "nn_sub": nn_sub,
             "ref_sub": ref_sub,
         }
+        if coarse is not None:
+            stats_members["coarse_sub"] = coarse_sub
         # point/area pooled moments, computed in the same pass
         if point_stats_on:
             err_r = err.where(point_mask)
@@ -1137,6 +1250,9 @@ def main() -> None:
             stats_members["doy_cnt_ref"] = ref.groupby(doy).count()
             stats_members["doy_sum_nn"] = nn.groupby(doy).sum()
             stats_members["doy_cnt_nn"] = nn.groupby(doy).count()
+            if coarse is not None:
+                stats_members["doy_sum_coarse"] = coarse.groupby(doy).sum()
+                stats_members["doy_cnt_coarse"] = coarse.groupby(doy).count()
 
         # one .compute() -> ONE pass over the data per year
         stats = xr.Dataset(stats_members).compute()
@@ -1155,6 +1271,8 @@ def main() -> None:
 
         nn_qq_samples.append(stats["nn_sub"].values.ravel().astype("float32"))
         ref_qq_samples.append(stats["ref_sub"].values.ravel().astype("float32"))
+        if coarse is not None:
+            coarse_qq_samples.append(stats["coarse_sub"].values.ravel().astype("float32"))
         if point_stats_on:
             for k, key in (("se", "pt_se"), ("sse", "pt_sse"),
                            ("sae", "pt_sae"), ("sr", "pt_sr"),
@@ -1168,6 +1286,8 @@ def main() -> None:
 
         if deseasonalize:
             for k in doy_acc:
+                if k not in stats:
+                    continue
                 v = stats[k].astype("float64")
                 doy_acc[k] = v if doy_acc[k] is None else doy_acc[k] + v
 
@@ -1205,8 +1325,17 @@ def main() -> None:
     var_ratio_scalar = (float(np.var(nn_all) / var_ref_all)
                         if var_ref_all > 0 else np.nan)
     mae_scalar = float(np.mean(np.abs(nn_all - ref_all)))
-    mad_ref_scalar = float(np.mean(np.abs(ref_all - ref_all.mean())))
-    fgc_scalar = float(1 - mae_scalar / mad_ref_scalar) if mad_ref_scalar > 0 else np.nan
+    fgc_base = "climatology baseline"
+    if coarse_qq_samples:
+        coarse_all = np.concatenate(coarse_qq_samples)[finite]
+        mae_coarse_scalar = float(np.mean(np.abs(coarse_all - ref_all)))
+        fgc_scalar = (float(1 - mae_scalar / mae_coarse_scalar)
+                      if mae_coarse_scalar > 0 else np.nan)
+        fgc_base = "coarse input"
+    else:
+        mad_ref_scalar = float(np.mean(np.abs(ref_all - ref_all.mean())))
+        fgc_scalar = (float(1 - mae_scalar / mad_ref_scalar)
+                      if mad_ref_scalar > 0 else np.nan)
 
     print(f"Mean bias (NN - reference):    {bias_scalar:.4f}")
     print(f"Root Mean Squared Error (RMSE):{rmse_scalar:.4f}")
@@ -1214,7 +1343,7 @@ def main() -> None:
     print(f"Explained variance:           {ev_scalar:.4f}")
     print(f"R² (squared correlation):     {r2_scalar:.4f}")
     print(f"Variance ratio (NN/ref):      {var_ratio_scalar:.4f}")
-    print(f"Fraction of gap closed:       {fgc_scalar:.4f}")
+    print(f"Fraction of gap closed (vs {fgc_base}): {fgc_scalar:.4f}")
 
     # ROC / AUC / PSS for exceedance of reference quantiles (pooled samples)
     roc_results = []
@@ -1239,6 +1368,11 @@ def main() -> None:
                             doy_acc["doy_sum_ref"] / doy_acc["doy_cnt_ref"], np.nan)
         clim_nn = xr.where(doy_acc["doy_cnt_nn"] > 0,
                            doy_acc["doy_sum_nn"] / doy_acc["doy_cnt_nn"], np.nan)
+        clim_coarse = None
+        if doy_acc["doy_sum_coarse"] is not None:
+            clim_coarse = xr.where(doy_acc["doy_cnt_coarse"] > 0,
+                                   doy_acc["doy_sum_coarse"] / doy_acc["doy_cnt_coarse"],
+                                   np.nan)
         doy_acc = None  # free the accumulators
 
         ev_anom_maps, corr_anom_maps = [], []
@@ -1248,7 +1382,7 @@ def main() -> None:
         # FIX: also accumulate the NN-anomaly moments (s_n, ss_n, c_nr) so
         # that the scalar correlation is corr(NN anomaly, ref anomaly).
         s_e = ss_e = s_r = ss_r = s_n = ss_n = c_nr = 0.0
-        s_sae = s_sad = 0.0
+        s_sae = s_sad = s_sae_c = 0.0
         n_a = 0
 
         for year in years:
@@ -1256,12 +1390,20 @@ def main() -> None:
             nn, ref = load_pair(str(files[year][0]), str(files[year][1]),
                                 chunks, var_file, var_file_nn=var_file_nn,
                                 keep_mask=keep_mask, rename_nn=args.rename_nn)
+            coarse = None
+            if year in coarse_files:
+                coarse = load_coarse(str(coarse_files[year]), ref, chunks,
+                                     var_file_coarse, keep_mask=keep_mask)
 
             doy = ref["time"].dt.dayofyear
             # per-cell climatology indexed back onto the time axis
             ref_anom = ref - clim_ref.sel(dayofyear=doy)
             nn_anom = nn - clim_nn.sel(dayofyear=doy)
             err_a = nn_anom - ref_anom
+            coarse_anom = err_c_a = None
+            if coarse is not None:
+                coarse_anom = coarse - clim_coarse.sel(dayofyear=doy)
+                err_c_a = coarse_anom - ref_anom
 
             ref_var_a = ref_anom.var("time")
             ev_a = xr.where(ref_var_a > 1e-12,
@@ -1273,12 +1415,16 @@ def main() -> None:
                 nn_an.std("time") * ref_an.std("time")
             )
 
-            # distribution matching on anomalies
+            # distribution matching on anomalies (gap = MAE of the coarse
+            # input anomalies around the ref anomalies; else climatology)
             var_ratio_a = xr.where(ref_var_a > 1e-12,
                                    nn_anom.var("time") / ref_var_a, np.nan)
-            mad_ref_a = np.abs(ref_an).mean("time")
-            fgc_a = xr.where(mad_ref_a > 1e-12,
-                             1 - np.abs(err_a).mean("time") / mad_ref_a,
+            if err_c_a is not None:
+                mae_gap_a = np.abs(err_c_a).mean("time")
+            else:
+                mae_gap_a = np.abs(ref_an).mean("time")
+            fgc_a = xr.where(mae_gap_a > 1e-12,
+                             1 - np.abs(err_a).mean("time") / mae_gap_a,
                              np.nan)
 
             # pooled moments for the scalar EV / correlation
@@ -1294,6 +1440,8 @@ def main() -> None:
                 "sad": np.abs(ref_an).sum(),
                 "cnt": err_a.count(),
             }
+            if err_c_a is not None:
+                m["sae_c"] = np.abs(err_c_a).sum()
             # deseasonalized point/area pooled moments (same pass)
             if point_stats_on:
                 err_a_r = err_a.where(point_mask)
@@ -1331,6 +1479,8 @@ def main() -> None:
             c_nr += float(stats2["cnr"])
             s_sae += float(stats2["sae"])
             s_sad += float(stats2["sad"])
+            if "sae_c" in stats2:
+                s_sae_c += float(stats2["sae_c"])
             n_a += int(stats2["cnt"])
             if point_stats_on:
                 for k, key in (("se", "pt_se"), ("sse", "pt_sse"),
@@ -1363,9 +1513,15 @@ def main() -> None:
         print(f"Anomaly correlation:         {corr_anom_scalar:.4f}")
         print(f"Anomaly ubRMSE:              {ubrmse_anom_scalar:.4f}")
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
-        fgc_anom_scalar = float(1 - s_sae / s_sad) if s_sad > 0 else np.nan
+        if s_sae_c > 0:
+            fgc_anom_scalar = float(1 - s_sae / s_sae_c)
+            fgc_base_a = "coarse input"
+        else:
+            fgc_anom_scalar = float(1 - s_sae / s_sad) if s_sad > 0 else np.nan
+            fgc_base_a = "climatology baseline"
         print(f"Anomaly variance ratio:      {var_ratio_anom_scalar:.4f}")
-        print(f"Anomaly fraction gap closed: {fgc_anom_scalar:.4f}")
+        print(f"Anomaly fraction gap closed (vs {fgc_base_a}): "
+              f"{fgc_anom_scalar:.4f}")
 
     # ---------------- point / area statistics (e.g. Hamburg) ------------
     point_results = point_results_anom = None
@@ -1453,13 +1609,14 @@ def main() -> None:
         f.write(f"Explained variance:            {ev_scalar:.6f}\n")
         f.write(f"R2 (squared correlation):      {r2_scalar:.6f}\n")
         f.write(f"Variance ratio (NN/ref):       {var_ratio_scalar:.6f}\n")
-        f.write(f"Fraction of gap closed:        {fgc_scalar:.6f}\n")
+        f.write(f"Fraction of gap closed (vs {fgc_base}): {fgc_scalar:.6f}\n")
         if deseasonalize:
             f.write(f"Anomaly explained variance:    {ev_anom_scalar:.6f}\n")
             f.write(f"Anomaly correlation:           {corr_anom_scalar:.6f}\n")
             f.write(f"Anomaly ubRMSE:                {ubrmse_anom_scalar:.6f}\n")
             f.write(f"Anomaly variance ratio:        {var_ratio_anom_scalar:.6f}\n")
-            f.write(f"Anomaly fraction gap closed:   {fgc_anom_scalar:.6f}\n")
+            f.write(f"Anomaly fraction gap closed (vs {fgc_base_a}):   "
+                    f"{fgc_anom_scalar:.6f}\n")
         if roc_results:
             f.write("\nROC/AUC/PSS (exceedance of reference quantiles):\n")
             for r in roc_results:
