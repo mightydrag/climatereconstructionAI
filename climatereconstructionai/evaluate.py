@@ -123,7 +123,8 @@ def evaluate(arg_file=None, prog_func=None):
                 fusion_enc_layers=cfg.encoding_layers[1],
                 fusion_pool_layers=cfg.pooling_layers[1],
                 fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
-                * cfg.n_channel_steps,
+                * cfg.n_channel_steps
+                + getattr(cfg, "n_time_channels", 0),  # time-of-year channels
                 bounds=dataset_val.bounds,
                 target_stats=data_stats,
             ).to(cfg.device)
@@ -132,7 +133,7 @@ def evaluate(arg_file=None, prog_func=None):
                 img_size=image_sizes[0],
                 enc_dec_layers=cfg.encoding_layers[0],
                 pool_layers=cfg.pooling_layers[0],
-                in_channels=cfg.n_channel_steps,
+                in_channels=cfg.n_channel_steps + getattr(cfg, "n_time_channels", 0),
                 out_channels=cfg.out_channels,
                 bounds=dataset_val.bounds,
                 target_stats=data_stats,

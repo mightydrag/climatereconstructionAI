@@ -129,7 +129,8 @@ def train(arg_file=None):
             fusion_enc_layers=cfg.encoding_layers[0],
             fusion_pool_layers=cfg.pooling_layers[0],
             fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
-            * cfg.n_channel_steps,
+            * cfg.n_channel_steps
+            + getattr(cfg, "n_time_channels", 0),  # time-of-year channels
             bounds=dataset_train.bounds,
             target_stats=train_stats,
         ).to(cfg.device)
@@ -138,7 +139,7 @@ def train(arg_file=None):
             img_size=image_sizes[0],
             enc_dec_layers=cfg.encoding_layers[0],
             pool_layers=cfg.pooling_layers[0],
-            in_channels=cfg.n_channel_steps,
+            in_channels=cfg.n_channel_steps + getattr(cfg, "n_time_channels", 0),
             out_channels=cfg.out_channels,
             bounds=dataset_train.bounds,
             target_stats=train_stats,
