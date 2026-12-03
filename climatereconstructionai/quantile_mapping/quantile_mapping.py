@@ -75,6 +75,74 @@ def _interp_per_cell(x, xp, fp, clip=True, time_chunk=128, cell_chunk=4096):
     return out
 
 
+def _as_1d(c, name):
+    c = np.asarray(c, dtype=np.float64)
+    if c.ndim != 1 or c.size == 0:
+        raise ValueError(
+            "{} must be a non-empty 1-D coordinate (rectilinear grid), got shape {}".format(
+                name, c.shape
+            )
+        )
+    return c
+
+
+def _align_lon(dst_lon, src_lon):
+    # express target longitudes in the source convention (e.g. 0..360 vs
+    # -180..180): shift each by a multiple of 360 to lie within +-180 deg of
+    # the centre of the source domain
+    centre = 0.5 * (np.min(src_lon) + np.max(src_lon))
+    return dst_lon - 360.0 * np.round((dst_lon - centre) / 360.0)
+
+
+def _axis_spacing(src):
+    return float(np.max(np.abs(np.diff(src)))) if src.size > 1 else np.inf
+
+
+def _check_coverage(src, dst, axis):
+    tol = _axis_spacing(src) * (1.0 + 1e-6)
+    dist = np.min(np.abs(dst[:, None] - src[None, :]), axis=1)
+    bad = dist > tol
+    if np.any(bad):
+        raise ValueError(
+            "{} target coordinates {} lie more than one grid spacing ({}) outside "
+            "the source grid [{}, {}] -- grids do not match".format(
+                axis, dst[bad][:5], tol, src.min(), src.max()
+            )
+        )
+
+
+def _axis_nearest(src, dst, axis):
+    _check_coverage(src, dst, axis)
+    return np.abs(dst[:, None] - src[None, :]).argmin(axis=1)
+
+
+def _axis_linear(src, dst, axis):
+    # bracketing source indices + weight of the upper one; clamped at the edges
+    _check_coverage(src, dst, axis)
+    order = np.argsort(src)
+    s = src[order]
+    pos = np.clip(np.searchsorted(s, dst), 1, len(s) - 1) if len(s) > 1 else np.zeros(len(dst), int)
+    if len(s) == 1:
+        return order[pos], order[pos], np.zeros(len(dst))
+    lo, hi = pos - 1, pos
+    w = np.clip((dst - s[lo]) / (s[hi] - s[lo]), 0.0, 1.0)
+    return order[lo], order[hi], w
+
+
+def _grid_coords(da):
+    # last two dims of a (..., lat, lon) DataArray -> 1-D coordinate values
+    ydim, xdim = da.dims[-2], da.dims[-1]
+    if ydim not in da.coords or xdim not in da.coords:
+        raise ValueError(
+            "Variable '{}' has no 1-D coordinates for dims ({}, {})".format(
+                da.name, ydim, xdim
+            )
+        )
+    return np.asarray(da[ydim].values, dtype=np.float64), np.asarray(
+        da[xdim].values, dtype=np.float64
+    )
+
+
 class QuantileDeltaMapping:
     """Univariate quantile delta mapping (QDM) per grid cell and variable.
 
@@ -115,6 +183,9 @@ class QuantileDeltaMapping:
         self.q_ref = {}
         self.q_mod = {}
         self.q_fut = {}
+        # optional 1-D grid coordinates of the fitting grid (needed for regrid)
+        self.lat = None
+        self.lon = None
 
     def _check_grid(self, shape):
         if self.n_lat is None:
@@ -216,6 +287,102 @@ class QuantileDeltaMapping:
         """Alias kept for readability at call sites applying one loaded channel."""
         return self.apply(data_type, arr)
 
+    def regrid(self, dst_lat, dst_lon, src_lat=None, src_lon=None, method="nearest"):
+        """Return a copy of this QDM with its transfer functions on another grid.
+
+        Typical use: fit on the native coarse grid of the driving data (e.g.
+        2 deg MPI-GE vs. CERRA conservatively remapped to 2 deg), then move the
+        quantile tables to the high-resolution grid the loader reads (e.g. the
+        2 deg values filled onto the 0.1 deg grid).
+
+        method="nearest" (default): every target cell gets the tables of the
+            nearest source cell. This is exactly consistent with inputs that
+            are coarse values filled onto the fine grid (nearest-neighbour
+            "filled" fields): each fine cell is corrected with the transfer
+            function of the coarse cell its values came from.
+        method="bilinear": bilinear interpolation of the quantile tables
+            (a convex combination of quantile functions is again a valid
+            quantile function). Only appropriate if the fine-grid inputs are
+            themselves bilinearly interpolated. NaN neighbours (e.g. sea cells)
+            are left out and the remaining weights are renormalized.
+
+        Coordinates are 1-D (rectilinear grids). src_lat/src_lon default to the
+        coordinates stored at fit time. Longitudes are compared modulo 360.
+        Target cells lying more than one source grid spacing outside the
+        source grid raise an error (catches mismatched grids / lon conventions).
+        """
+        if method not in ("nearest", "bilinear"):
+            raise ValueError("method must be 'nearest' or 'bilinear', got '{}'".format(method))
+        src_lat = self.lat if src_lat is None else src_lat
+        src_lon = self.lon if src_lon is None else src_lon
+        if src_lat is None or src_lon is None:
+            raise ValueError(
+                "Source grid coordinates unknown: pass src_lat/src_lon (the QDM "
+                "was fitted without stored coordinates)"
+            )
+        src_lat = _as_1d(src_lat, "src_lat")
+        src_lon = _as_1d(src_lon, "src_lon")
+        dst_lat = _as_1d(dst_lat, "dst_lat")
+        dst_lon = _as_1d(dst_lon, "dst_lon")
+        if self.n_lat is not None and (len(src_lat), len(src_lon)) != (self.n_lat, self.n_lon):
+            raise ValueError(
+                "Source coordinates ({}, {}) do not match the QDM grid ({}, {})".format(
+                    len(src_lat), len(src_lon), self.n_lat, self.n_lon
+                )
+            )
+        dst_lon_adj = _align_lon(dst_lon, src_lon)
+        if method == "nearest":
+            ilat = _axis_nearest(src_lat, dst_lat, "lat")
+            ilon = _axis_nearest(src_lon, dst_lon_adj, "lon")
+            corners = [(ilat, ilon, None)]
+        else:
+            lat_lo, lat_hi, wlat = _axis_linear(src_lat, dst_lat, "lat")
+            lon_lo, lon_hi, wlon = _axis_linear(src_lon, dst_lon_adj, "lon")
+            corners = [
+                (lat_lo, lon_lo, np.outer(1 - wlat, 1 - wlon)),
+                (lat_lo, lon_hi, np.outer(1 - wlat, wlon)),
+                (lat_hi, lon_lo, np.outer(wlat, 1 - wlon)),
+                (lat_hi, lon_hi, np.outer(wlat, wlon)),
+            ]
+
+        nslat, nslon = len(src_lat), len(src_lon)
+        ndlat, ndlon = len(dst_lat), len(dst_lon)
+
+        def _remap(table):
+            # table: (n_groups, nslat*nslon, q) -> (n_groups, ndlat*ndlon, q)
+            g, _, q = table.shape
+            t = table.reshape(g, nslat, nslon, q)
+            if method == "nearest":
+                out = t[:, ilat[:, None], ilon[None, :], :]
+                return out.reshape(g, ndlat * ndlon, q)
+            acc = np.zeros((g, ndlat, ndlon, q))
+            wsum = np.zeros((g, ndlat, ndlon, q))
+            for ia, io, w in corners:
+                val = t[:, ia[:, None], io[None, :], :]
+                valid = ~np.isnan(val)
+                wb = np.where(valid, w[None, :, :, None], 0.0)
+                acc += np.where(valid, val, 0.0) * wb
+                wsum += wb
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out = np.where(wsum > 0, acc / np.where(wsum > 0, wsum, 1.0), np.nan)
+            return out.reshape(g, ndlat * ndlon, q)
+
+        new = QuantileDeltaMapping(
+            self.data_types,
+            n_quantiles=self.n_quantiles,
+            group_by_month=self.group_by_month,
+            ratio=dict(self.ratio),
+            precip_names=self.precip_names,
+        )
+        new.tau = self.tau
+        new.n_lat, new.n_lon = ndlat, ndlon
+        new.lat, new.lon = dst_lat, dst_lon
+        for dt in self.q_ref:
+            new.q_ref[dt] = _remap(self.q_ref[dt])
+            new.q_mod[dt] = _remap(self.q_mod[dt])
+            new.q_fut[dt] = _remap(self.q_fut[dt])
+        return new
+
     def save(self, path):
         meta = {
             "data_types": self.data_types,
@@ -229,6 +396,9 @@ class QuantileDeltaMapping:
             "reference": QDM_REFERENCE,
         }
         arrays = {"meta": np.array(json.dumps(meta)), "tau": self.tau}
+        if self.lat is not None and self.lon is not None:
+            arrays["lat"] = np.asarray(self.lat, dtype=np.float64)
+            arrays["lon"] = np.asarray(self.lon, dtype=np.float64)
         for dt in self.data_types:
             if dt in self.q_ref:
                 arrays["{}__q_ref".format(dt)] = self.q_ref[dt]
@@ -251,6 +421,9 @@ class QuantileDeltaMapping:
             qdm.tau = npz["tau"]
             qdm.n_lat = meta["n_lat"]
             qdm.n_lon = meta["n_lon"]
+            if "lat" in npz and "lon" in npz:
+                qdm.lat = npz["lat"]
+                qdm.lon = npz["lon"]
             for dt in meta["data_types"]:
                 key = "{}__q_ref".format(dt)
                 if key in npz:
@@ -316,8 +489,43 @@ def fit_qdm_from_netcdf(
         mod = _open_stack(mod_files, dt, hist_period)
         mod_fut = _open_stack(mod_fut_files, dt, fut_period) if mod_fut_files else None
         qdm.fit(dt, ref, mod, mod_fut=mod_fut)
+        if qdm.lat is None:
+            try:
+                qdm.lat, qdm.lon = _grid_coords(ref)
+            except ValueError:
+                pass  # no 1-D coords: regrid then needs explicit src coords
     qdm.save(out_path)
     return qdm
+
+
+def _grid_from_netcdf(path, var=None):
+    import xarray as xr
+
+    ds = xr.open_dataset(path)
+    if var is None:
+        cands = [v for v in ds.data_vars if ds[v].ndim >= 2]
+        if not cands:
+            raise ValueError("No 2-D+ variable found in {} to read the grid from".format(path))
+        var = cands[0]
+    return _grid_coords(ds[var])
+
+
+def regrid_qdm_file(qdm_path, out_path, dst_grid_file, src_grid_file=None,
+                    grid_var=None, method="nearest"):
+    """Load a fitted QDM, move its tables to the grid of dst_grid_file, save.
+
+    The target grid is read from the last two dims of grid_var (default: the
+    first 2-D+ variable) in dst_grid_file, e.g. one of the filled 0.1 deg input
+    files. src_grid_file is only needed if the QDM has no stored coordinates.
+    """
+    qdm = load_qdm(qdm_path)
+    dst_lat, dst_lon = _grid_from_netcdf(dst_grid_file, grid_var)
+    src_lat = src_lon = None
+    if src_grid_file is not None:
+        src_lat, src_lon = _grid_from_netcdf(src_grid_file, grid_var)
+    new = qdm.regrid(dst_lat, dst_lon, src_lat=src_lat, src_lon=src_lon, method=method)
+    new.save(out_path)
+    return new
 
 
 def apply_qdm_to_netcdf(in_path, out_path, qdm_path, data_types=None):
@@ -376,8 +584,26 @@ def main(argv=None):
     app.add_argument("--qdm", required=True, help="Fitted QDM .npz file (from 'fit')")
     app.add_argument("--vars", default=None, type=_str_list, help="Comma separated variables to correct (default: all in the .npz)")
 
+    rg = sub.add_parser(
+        "regrid",
+        help="Move a fitted QDM (.npz) to another grid, e.g. fit on the native 2 deg "
+        "grid and regrid to the 0.1 deg grid the loader reads",
+    )
+    rg.add_argument("--qdm", required=True, help="Fitted QDM .npz file (source grid)")
+    rg.add_argument("--dst-grid", required=True, help="NetCDF file on the target grid (e.g. a filled 0.1 deg input file)")
+    rg.add_argument("--src-grid", default=None, help="NetCDF file on the source grid (only if the .npz has no stored coordinates)")
+    rg.add_argument("--grid-var", default=None, help="Variable to read the grid from (default: first 2-D+ variable)")
+    rg.add_argument("--method", default="nearest", choices=("nearest", "bilinear"),
+                    help="nearest (default; matches coarse values filled onto the fine grid) or bilinear")
+    rg.add_argument("--out", required=True, help="Output .npz on the target grid")
+
     args = parser.parse_args(argv)
-    if args.command == "fit":
+    if args.command == "regrid":
+        regrid_qdm_file(
+            args.qdm, args.out, args.dst_grid, src_grid_file=args.src_grid,
+            grid_var=args.grid_var, method=args.method,
+        )
+    elif args.command == "fit":
         fit_qdm_from_netcdf(
             args.ref.split(","),
             args.mod.split(","),
