@@ -186,10 +186,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--coarse-centers", default=None,
                    help="Txt file with the coarse cell centers of the coarse input "
                         "field, one 'lon lat' pair (decimal degrees) per line; '#' "
-                        "comments and blank lines ignored. When given, the fraction "
-                        "of gap closed uses the BILINEAR interpolation of the coarse "
-                        "field onto the target grid (from these centers) as the gap "
-                        "baseline instead of the coarse file on the HR grid")
+                        "comments and blank lines ignored. OPTIONAL (default off): "
+                        "when given, the fraction of gap closed uses the BILINEAR "
+                        "interpolation of the coarse field onto the target grid "
+                        "(from these centers) as the gap baseline; when NOT given, "
+                        "the coarse input file on the target grid is used as-is, "
+                        "i.e. the coarse value at the same grid point as the NN")
     p.add_argument("--file-pattern-coarse-grid",
                    default="cerra_dm_{var}_{year}_{tag}_ger_2deg.nc",
                    help="[manual mode, with --coarse-centers] file name pattern of the "
