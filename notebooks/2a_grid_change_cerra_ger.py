@@ -86,15 +86,36 @@ def nearest_idx(grid_vals, target_vals):
 
 
 def to_time(da, template):
-    """Tile a time-independent (lat, lon) field onto template's time axis."""
+    """Tile a time-independent (lat, lon) field onto template's time axis
+    (broadcast view, no T-fold copy in memory)."""
     da = da.squeeze()
     if "time" in da.dims:                 # static file may still carry a dummy time
-        da = da.isel(time=0)
-    da = xr.concat([da] * template.sizes["time"], dim="time")
-    return da.assign_coords(time=template.time)
+        da = da.isel(time=0, drop=True)
+    return da.expand_dims(time=template.time).transpose("time", "lat", "lon")
+
+
+def check_same_grid(a, b, what=""):
+    """Fail loudly instead of letting xarray broadcast two different grids
+    into a huge (lat, lon, y, x) array (-> out of memory, dead kernel)."""
+    if a.dims != b.dims or a.shape != b.shape:
+        raise ValueError(f"grid mismatch {what}: {dict(a.sizes)} vs {dict(b.sizes)}")
+    for d in a.dims:
+        if not np.allclose(a[d].values, b[d].values, atol=1e-4):
+            raise ValueError(f"grid mismatch {what}: coordinate '{d}' differs")
+
+
+_GER_MASK_CACHE = {}
 
 
 def germany_polygon_mask(lat, lon, shapefile=None):
+    """Cached wrapper: the polygon test is done once per grid."""
+    key = (np.asarray(lat).tobytes(), np.asarray(lon).tobytes(), shapefile)
+    if key not in _GER_MASK_CACHE:
+        _GER_MASK_CACHE[key] = _germany_polygon_mask(lat, lon, shapefile)
+    return _GER_MASK_CACHE[key]
+
+
+def _germany_polygon_mask(lat, lon, shapefile=None):
     """(lat, lon) boolean DataArray: True for grid cells whose center lies inside
     the Germany polygon OR whose corners touch it (cells within or containing the
     border)."""
@@ -126,26 +147,33 @@ def germany_polygon_mask(lat, lon, shapefile=None):
                         dims=("lat", "lon"))
 
 
-def load_static(var_file, name):
-    """Load a static (STATIC_YEAR) field from BASE/<name>/, renamed to var_file."""
-    file = f"cerra_dm_{name}_{STATIC_YEAR}{REG}.nc"
-    ds = xr.open_dataset(BASE / name / file)
-    ds = ds.rename({list(ds.data_vars)[0]: var_file})
-    da = ds[var_file]
-    if "time" in da.dims:
-        da = da.isel(time=0)
-    return da
+def load_static(var_file, name, sfx=""):
+    """Load a static (STATIC_YEAR) field from BASE/<name>/, renamed to var_file.
+    sfx="" -> cerra_dm_{name}_{STATIC_YEAR}{REG}.nc            (single pipeline)
+    sfx=f"{ADD_SFX}{REG}{HIGH_RES}" -> 0.1 deg file           (filled pipeline)"""
+    file = (f"cerra_dm_{name}_{STATIC_YEAR}{sfx}.nc" if sfx
+            else f"cerra_dm_{name}_{STATIC_YEAR}{REG}.nc")
+    with xr.open_dataset(BASE / name / file) as ds:
+        ds = ds.rename({list(ds.data_vars)[0]: var_file})
+        da = ds[var_file]
+        if "time" in da.dims:
+            da = da.isel(time=0, drop=True)
+        return da.load()
 
 
 def build_steady_mask(var_file, lat, lon):
     """Steady mask (time-independent, lat/lon): 1 where land (lsm >= THRESHOLD),
     inside/touching the Germany border and orog <= OROG_MAX_M, else 0."""
     lsm = load_static(var_file, "land_sea_mask")
+    check_same_grid(lsm, xr.DataArray(np.zeros((lat.size, lon.size)),
+                                      coords={"lat": lat, "lon": lon},
+                                      dims=("lat", "lon")), "lsm vs HR data")
     lsm_binary = lsm.where(lsm >= THRESHOLD, 0)
     steady = lsm_binary.where(lsm_binary < THRESHOLD, 1)
     steady = steady.where(germany_polygon_mask(steady.lat.values,
                                                steady.lon.values), 0)
     orog = load_static("orog", "orography")
+    check_same_grid(orog, steady, "orography vs lsm")
     steady = steady.where(orog <= OROG_MAX_M, 0)
     return steady
 
@@ -153,7 +181,8 @@ def build_steady_mask(var_file, lat, lon):
 def open_var(var, var_file, year, suffix=""):
     """Open a {var}/ product file: cerra_dm_{var}_{REG}{year}{suffix}.nc
     (suffix e.g. '_2deg' for the coarse file)."""
-    return xr.open_dataset(BASE / var / f"cerra_dm_{var}_{REG}{year}{suffix}.nc")[var_file]
+    with xr.open_dataset(BASE / var / f"cerra_dm_{var}_{REG}{year}{suffix}.nc") as ds:
+        return ds[var_file].load()
 
 
 def normalize_lon(da):
@@ -172,7 +201,7 @@ def run_single(var, var_file, year):
         print("Days corrupt", var, year, original_data.time.size)
 
     # ---- low resolution data ----
-    coarse_data = normalize_lon(open_var(var, var_file, year, suffix=f"_{COARSE_RES}.nc"))
+    coarse_data = normalize_lon(open_var(var, var_file, year, suffix=f"_{COARSE_RES}"))
 
     # ---- coarse cell centers on the HR grid (nearest HR cell per coarse center)
     lat_hr, lon_hr = original_data.lat.values, original_data.lon.values
@@ -214,6 +243,9 @@ def run_single(var, var_file, year):
     return original_data, coarse_data, masked_data, mask, steady_mask
 
 
+_FILLED_STEADY = {}   # var -> 2-D steady mask (written once per var)
+
+
 # =========================================================
 # Pipeline 2: filled (blocky: all HR cells of a coarse cell get the coarse value)
 # =========================================================
@@ -223,13 +255,15 @@ def run_filled(var, var_file, year):
 
     # ---- high resolution data ----
     file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{HIGH_RES}.nc"
-    original_data = xr.open_dataset(path / file)[var_file]
+    with xr.open_dataset(path / file) as ds:
+        original_data = ds[var_file].load()
     if original_data.time.size > 2920:
         print("Days corrupt", file, original_data.time.size)
 
     # ---- low resolution data ----
     file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
-    coarse_data = normalize_lon(xr.open_dataset(path / file)[var_file])
+    with xr.open_dataset(path / file) as ds:
+        coarse_data = normalize_lon(ds[var_file].load())
     assert coarse_data.time.size == original_data.time.size, \
         f"time mismatch {var} {year}"
 
@@ -255,15 +289,20 @@ def run_filled(var, var_file, year):
                    encoding={var_file: MASK_ENC})
 
     # ---- steady mask file: valid pixels (land + Germany border + elevation) ----
-    steady = original_data.notnull().any(dim="time").astype("int8")
-    steady = steady.where(germany_polygon_mask(steady.lat.values,
-                                               steady.lon.values), 0)
-    orog = load_static("orog", "orography")
-    steady = steady.where(orog <= OROG_MAX_M, 0)
-    steady = to_time(steady, original_data).rename(var_file)
-    assert steady.sizes["time"] == original_data.time.size
-    steady.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
-                     encoding={var_file: MASK_ENC})
+    # year-independent (file name has no year) -> built and written once per var,
+    # from the 0.1 deg orography as in the original notebook
+    if var not in _FILLED_STEADY:
+        steady2d = original_data.notnull().any(dim="time").astype("int8")
+        steady2d = steady2d.where(germany_polygon_mask(steady2d.lat.values,
+                                                       steady2d.lon.values), 0)
+        orog = load_static("orog", "orography", sfx=f"{ADD_SFX}{REG}{HIGH_RES}")
+        check_same_grid(orog, steady2d, "0.1 deg orography vs HR data")
+        steady2d = steady2d.where(orog <= OROG_MAX_M, 0).astype("int8")
+        steady = to_time(steady2d, original_data).rename(var_file)
+        steady.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
+                         encoding={var_file: MASK_ENC})
+        _FILLED_STEADY[var] = steady2d
+    steady = to_time(_FILLED_STEADY[var], original_data).rename(var_file)
 
     # ---- ocean NaN -> 0, save blocky lowres-on-highres ----
     masked_data = xr.where(np.isnan(masked_data), 0, masked_data)
