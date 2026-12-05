@@ -123,12 +123,14 @@ VARIABLES = {
     "orography":         dict(short="orog"),
     "land_sea_mask":     dict(short="lsm"),
     # seasonal inputs (365-day year, from 2a_grid_change_cerra_europe.ipynb)
-    "doysin":            dict(short="doysin"),
-    "doycos":            dict(short="doycos"),
+    #"doysin":            dict(short="doysin"),
+    #"doycos":            dict(short="doycos"),
 }
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"]
+UPPER_ATMO = [""]
+SOIL_STATIC = [""]
 THERMO = ["t2max", "t2min", "dewpoint", "t2m", "surface_pressure",
           "mslp", "u", "v", "tp", "rzwc"]
 SEASON = ["doysin", "doycos"]
@@ -193,7 +195,7 @@ MODEL_DEFAULTS = {
     "normalize_data": True,
     "decoder_upsample": "bilinear",
     "conv_factor": 128,
-    "batch_size": 64,
+    "batch_size": 128,
     "loss_criterion": 7,
     "lambda_loss": "style,10.0",
     "save_model_interval": 500,
@@ -204,6 +206,7 @@ MODEL_DEFAULTS = {
     "precip_log_transform": False,
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
+    "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
 }
  
  
@@ -279,17 +282,19 @@ EXPERIMENTS = {
                           box="ceu", method="l1", window=(6, 0)),
  
     # Joint, physically constrained Tmax/Tmin/Td (needs multi-target support):
-    # "vpd-ceu-daily-joint": exp("t2max", THERMO + SEASON, box="ceu", window=(1, 1),
-    #     n_target_data=3, out_channels=3, loss_criterion=15, lambda_loss="dtr_valid,1.0",
-    #     temperature_range="tmax,tmin", dewpoint_depression="dewpoint,tmax,tmin",
-    #     vpd_data_types="tmax,tmin,dewpoint", temperature_unit="K"),
+    "vpd-ger-daily-joint": exp("t2max", THERMO + SEASON, box="ger", window=(1, 1),
+        n_target_data=3, out_channels=3, loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="tmax,tmin", dewpoint_depression="dewpoint,tmax,tmin",
+        vpd_data_types="tmax,tmin,dewpoint", temperature_unit="K"),
  
     # ---------------- Germany box ----------------
-    "t2m-all_var-daily":      exp("t2m",      DRIVERS, method="l1_style", window=(2, 1)),
+    "t2m-all_var-daily":      exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
     "dewpoint-all_var-daily": exp("dewpoint", ["dewpoint", "t2m", "surface_pressure", "mslp", "u", "v"],
                                   method="l1_style", window=(2, 1)),
-    "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="bernoulli_gamma", window=(2, 0)),
+    #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
+    "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
+    "rzwc-all_var-daily-":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
  
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
