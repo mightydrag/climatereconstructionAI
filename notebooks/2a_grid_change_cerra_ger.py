@@ -26,6 +26,9 @@ Edit the SETTINGS block below, then run:
     python3 notebooks/2a_grid_change_cerra_ger.py
 """
 
+import ctypes
+import gc
+import multiprocessing as mp
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +39,14 @@ import xarray as xr
 # =========================================================
 YEAR_MIN = 1985
 YEAR_MAX = 2025
+
+# per-variable year override; variables not listed use YEAR_MIN..YEAR_MAX.
+# value: a single year, a list of years, a range, or a (first, last) tuple
+YEARS = {
+    "orography": 2005,           # static field: one year is enough
+    # "mslp":          [2005, 2010],
+    # "tp":            (1990, 2000),
+}
 
 # variable name (folder/file prefix) -> NetCDF variable name
 VAR_NAMES = {
@@ -60,6 +71,9 @@ REG = "_ger"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
 ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
+ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
+    # "rzwc": "_remapcon_s1bil_land_thr0.5",
+}
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
 OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
@@ -71,6 +85,8 @@ BASE = Path("/work/uo1075/u244085/cerra_data")
 
 MODE = "both"                    # "single", "filled" or "both"
 PLOT = False                     # quick-look plots of mask / steady mask
+ISOLATE = True                   # run each (var, year) in a forked child process:
+                                 # all its memory goes back to the OS when it exits
 
 # int8 + compression for the 0/1 mask files
 MASK_ENC = {"dtype": "int8", "_FillValue": None, "zlib": True, "complevel": 4}
@@ -79,6 +95,28 @@ MASK_ENC = {"dtype": "int8", "_FillValue": None, "zlib": True, "complevel": 4}
 # =========================================================
 # Helpers
 # =========================================================
+def years_for(var):
+    """years to process for var: YEARS[var] if given, else YEAR_MIN..YEAR_MAX"""
+    y = YEARS.get(var)
+    if y is None:
+        return list(range(YEAR_MIN, YEAR_MAX + 1))
+    if isinstance(y, int):
+        return [y]
+    if isinstance(y, tuple) and len(y) == 2:
+        return list(range(y[0], y[1] + 1))
+    return list(y)
+
+
+def free_memory():
+    """drop unreferenced objects and hand freed heap back to the OS
+    (glibc keeps freed numpy buffers < ~32 MB in its arenas otherwise)"""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:
+        pass
+
+
 def nearest_idx(grid_vals, target_vals):
     """index into grid_vals nearest to each target value"""
     return np.abs(np.asarray(grid_vals, dtype="f8")[:, None]
@@ -246,6 +284,35 @@ def run_single(var, var_file, year):
 _FILLED_STEADY = {}   # var -> 2-D steady mask (written once per var)
 
 
+def open_filled_hr(var, var_file, year):
+    var_path = "uv" if var in ("u", "v") else var
+    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{HIGH_RES}.nc"
+    with xr.open_dataset(BASE / var_path / file) as ds:
+        return ds[var_file].load()
+
+
+def ensure_filled_steady(var, var_file, year, original_data=None):
+    """2-D filled steady mask of var (land + Germany border + orog <= OROG_MAX_M),
+    built from the 0.1 deg orography and written once per var. The file name has
+    no year, so it is not rebuilt for every year."""
+    if var in _FILLED_STEADY:
+        return _FILLED_STEADY[var]
+    if original_data is None:
+        original_data = open_filled_hr(var, var_file, year)
+    steady2d = original_data.notnull().any(dim="time").astype("int8")
+    steady2d = steady2d.where(germany_polygon_mask(steady2d.lat.values,
+                                                   steady2d.lon.values), 0)
+    orog = load_static("orog", "orography", sfx=f"{ADD_SFX}{REG}{HIGH_RES}")
+    check_same_grid(orog, steady2d, "0.1 deg orography vs HR data")
+    steady2d = steady2d.where(orog <= OROG_MAX_M, 0).astype("int8").load()
+    (BASE / "mask").mkdir(parents=True, exist_ok=True)
+    to_time(steady2d, original_data).rename(var_file).to_netcdf(
+        BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
+        encoding={var_file: MASK_ENC})
+    _FILLED_STEADY[var] = steady2d
+    return steady2d
+
+
 # =========================================================
 # Pipeline 2: filled (blocky: all HR cells of a coarse cell get the coarse value)
 # =========================================================
@@ -254,11 +321,9 @@ def run_filled(var, var_file, year):
     path = BASE / var_path
 
     # ---- high resolution data ----
-    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{HIGH_RES}.nc"
-    with xr.open_dataset(path / file) as ds:
-        original_data = ds[var_file].load()
+    original_data = open_filled_hr(var, var_file, year)
     if original_data.time.size > 2920:
-        print("Days corrupt", file, original_data.time.size)
+        print("Days corrupt", var, year, original_data.time.size)
 
     # ---- low resolution data ----
     file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
@@ -288,21 +353,9 @@ def run_filled(var, var_file, year):
     mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
                    encoding={var_file: MASK_ENC})
 
-    # ---- steady mask file: valid pixels (land + Germany border + elevation) ----
-    # year-independent (file name has no year) -> built and written once per var,
-    # from the 0.1 deg orography as in the original notebook
-    if var not in _FILLED_STEADY:
-        steady2d = original_data.notnull().any(dim="time").astype("int8")
-        steady2d = steady2d.where(germany_polygon_mask(steady2d.lat.values,
-                                                       steady2d.lon.values), 0)
-        orog = load_static("orog", "orography", sfx=f"{ADD_SFX}{REG}{HIGH_RES}")
-        check_same_grid(orog, steady2d, "0.1 deg orography vs HR data")
-        steady2d = steady2d.where(orog <= OROG_MAX_M, 0).astype("int8")
-        steady = to_time(steady2d, original_data).rename(var_file)
-        steady.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
-                         encoding={var_file: MASK_ENC})
-        _FILLED_STEADY[var] = steady2d
-    steady = to_time(_FILLED_STEADY[var], original_data).rename(var_file)
+    # ---- steady mask (year-independent, written once per var) ----
+    steady = to_time(ensure_filled_steady(var, var_file, year, original_data),
+                     original_data).rename(var_file)
 
     # ---- ocean NaN -> 0, save blocky lowres-on-highres ----
     masked_data = xr.where(np.isnan(masked_data), 0, masked_data)
@@ -336,19 +389,75 @@ def plot_quicklook(original_data, masked_data, mask, steady_mask, var, year):
 
 
 # =========================================================
+# Driver
+# =========================================================
+def run_year(var, var_file, year):
+    """single and/or filled pipeline for one (var, year); returns the results
+    of the last pipeline run (for the quick-look plots)"""
+    results = None
+    if MODE in ("single", "both"):
+        results = run_single(var, var_file, year)
+    if MODE in ("filled", "both"):
+        results = run_filled(var, var_file, year)
+    return results
+
+
+def _run_in_child(var, var_file, year):
+    """run one (var, year) in a forked process; raises if it failed.
+    fork (not spawn): the child sees the settings changed in the notebook."""
+    p = mp.get_context("fork").Process(target=run_year, args=(var, var_file, year))
+    p.start()
+    p.join()
+    if p.exitcode != 0:
+        why = ("killed by SIGKILL -- most likely out of memory"
+               if p.exitcode == -9 else f"exit code {p.exitcode}")
+        raise RuntimeError(f"{var} {year} failed: {why}")
+
+
+def run_all(keep_last=True):
+    """process every variable in VAR_NAMES for its years (years_for).
+    keep_last=True: the very last (var, year) runs in this process and its
+    results are returned for plotting; everything else follows ISOLATE."""
+    global ADD_SFX
+    default_sfx = ADD_SFX
+    tasks = [(v, vf, y) for v, vf in VAR_NAMES.items() for y in years_for(v)]
+    last = None
+    try:
+        for i, task in enumerate(tasks):
+            last = _run_task(i, task, len(tasks), keep_last, default_sfx) or last
+    finally:
+        ADD_SFX = default_sfx
+    return last
+
+
+def _run_task(i, task, n_tasks, keep_last, default_sfx):
+    global ADD_SFX
+    var, var_file, year = task
+    ADD_SFX = ADD_SFX_VAR.get(var, default_sfx)
+    is_last = i == n_tasks - 1
+    if MODE in ("filled", "both"):
+        # built in the parent so forked children inherit it (written once)
+        ensure_filled_steady(var, var_file, year)
+    last = None
+    if ISOLATE and not (keep_last and is_last):
+        _run_in_child(var, var_file, year)
+    else:
+        res = run_year(var, var_file, year)
+        if keep_last and is_last:
+            last = (var, year, res)
+        del res
+    free_memory()
+    return last
+
+
+# =========================================================
 # Main
 # =========================================================
 def main():
-    years = range(YEAR_MIN, YEAR_MAX + 1)
-    for var, var_file in VAR_NAMES.items():
-        for year in years:
-            results = None
-            if MODE in ("single", "both"):
-                results = run_single(var, var_file, year)
-            if MODE in ("filled", "both"):
-                results = run_filled(var, var_file, year) or results
-            if PLOT and results is not None:
-                plot_quicklook(*results, var, year)
+    last = run_all(keep_last=PLOT)
+    if PLOT and last is not None and last[2] is not None:
+        var, year, (original_data, _, masked_data, mask, steady_mask) = last
+        plot_quicklook(original_data, masked_data, mask, steady_mask, var, year)
 
 
 if __name__ == "__main__":
