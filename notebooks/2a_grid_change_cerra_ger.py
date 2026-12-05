@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""2a_grid_change_cerra_ger.py -- script version of 2a_grid_change_cerra_ger.ipynb.
+
+Provides the masked data for infilling-based downscaling on the Germany (_ger)
+domain. For every variable/year it reads the high-resolution (HR) CERRA file and
+the coarse (e.g. 2 deg) file and writes:
+
+  mask/cerra_dm_{var}_{reg}{year}_mask.nc                    1 where coarse values are placed
+  mask/cerra_dm_{var}{year}_{reg}_steady_mask.nc             1 = valid training pixel:
+                                                             land (lsm >= THRESHOLD),
+                                                             inside/touching the Germany
+                                                             border polygon, orog <= OROG_MAX_M
+  {var}/cerra_dm_{var}_{reg}{year}_lowres_values_in_highres_grid{coarse_res}.nc
+                                                             coarse values on the HR grid
+                                                             (0 off the coarse centers)
+
+plus the "filled" variants (blocky: every HR cell of a coarse cell gets the coarse
+value), named ..._{year}{add_sfx}{reg}{high_res}.nc, ..._filled_mask{high_res}.nc and
+..._steady_mask{high_res}.nc under mask/ and {var}/.
+
+Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
+steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
+
+Edit the SETTINGS block below, then run:
+
+    python3 notebooks/2a_grid_change_cerra_ger.py
+"""
+
+from pathlib import Path
+
+import numpy as np
+import xarray as xr
+
+# =========================================================
+# SETTINGS
+# =========================================================
+YEAR_MIN = 1985
+YEAR_MAX = 2025
+
+# variable name (folder/file prefix) -> NetCDF variable name
+VAR_NAMES = {
+    # "t2m":               "2t",
+    # "orography":         "orog",
+    # "land_sea_mask":     "lsm",
+    # "tp":                "tp",
+    # "relative_humidity": "2r",
+    # "surface_pressure":  "sp",
+    # "wind_speed":        "10si",
+    # "wind_direction":    "10wdir",
+    # "tciwv":             "tciwv",
+    # "v":                 "v",
+    # "u":                 "u",
+    # "dewpoint":          "dewpoint",
+    # "rzwc":              "vsw",
+    # "t2max":             "2t",
+    "mslp": "msl",
+}
+
+REG = "_ger"                     # region tag of the products
+COARSE_RES = "_2deg"             # coarse-resolution suffix
+HIGH_RES = "_01deg"              # high-resolution suffix
+ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
+THRESHOLD = 0.5                  # land is a cell with >= 50% land share
+OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
+STATIC_YEAR = 2005               # year of the static files (lsm, orography)
+
+GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (first use downloads)
+
+BASE = Path("/work/uo1075/u244085/cerra_data")
+# BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
+
+MODE = "both"                    # "single", "filled" or "both"
+PLOT = False                     # quick-look plots of mask / steady mask
+
+# int8 + compression for the 0/1 mask files
+MASK_ENC = {"dtype": "int8", "_FillValue": None, "zlib": True, "complevel": 4}
+
+
+# =========================================================
+# Helpers
+# =========================================================
+def nearest_idx(grid_vals, target_vals):
+    """index into grid_vals nearest to each target value"""
+    return np.abs(np.asarray(grid_vals, dtype="f8")[:, None]
+                  - np.asarray(target_vals, dtype="f8")[None, :]).argmin(axis=0)
+
+
+def to_time(da, template):
+    """Tile a time-independent (lat, lon) field onto template's time axis."""
+    da = da.squeeze()
+    if "time" in da.dims:                 # static file may still carry a dummy time
+        da = da.isel(time=0)
+    da = xr.concat([da] * template.sizes["time"], dim="time")
+    return da.assign_coords(time=template.time)
+
+
+def germany_polygon_mask(lat, lon, shapefile=None):
+    """(lat, lon) boolean DataArray: True for grid cells whose center lies inside
+    the Germany polygon OR whose corners touch it (cells within or containing the
+    border)."""
+    import shapely
+    import shapely.ops
+    from cartopy.io import shapereader
+
+    shp = shapefile or shapereader.natural_earth(
+        resolution="10m", category="cultural", name="admin_0_countries")
+    geoms = [r.geometry for r in shapereader.Reader(shp).records()
+             if "Germany" in (r.attributes.get("ADMIN"), r.attributes.get("NAME"),
+                              r.attributes.get("NAME_EN"))]
+    if not geoms:
+        raise ValueError(f"Germany not found in {shp}")
+    geom = shapely.ops.unary_union(geoms)
+    if hasattr(shapely, "contains_xy"):                      # shapely >= 2.0
+        contains = shapely.contains_xy
+    else:                                                    # shapely 1.8
+        from shapely import vectorized
+        contains = vectorized.contains
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    inside = contains(geom, lon2d, lat2d)
+    dlat = abs(lat[1] - lat[0]) if lat.size > 1 else 0.0
+    dlon = abs(lon[1] - lon[0]) if lon.size > 1 else 0.0
+    for dy, dx in ((-dlat / 2, -dlon / 2), (-dlat / 2, dlon / 2),
+                   (dlat / 2, -dlon / 2), (dlat / 2, dlon / 2)):
+        inside = inside | contains(geom, lon2d + dx, lat2d + dy)
+    return xr.DataArray(inside, coords={"lat": lat, "lon": lon},
+                        dims=("lat", "lon"))
+
+
+def load_static(var_file, name):
+    """Load a static (STATIC_YEAR) field from BASE/<name>/, renamed to var_file."""
+    file = f"cerra_dm_{name}_{STATIC_YEAR}{REG}.nc"
+    ds = xr.open_dataset(BASE / name / file)
+    ds = ds.rename({list(ds.data_vars)[0]: var_file})
+    da = ds[var_file]
+    if "time" in da.dims:
+        da = da.isel(time=0)
+    return da
+
+
+def build_steady_mask(var_file, lat, lon):
+    """Steady mask (time-independent, lat/lon): 1 where land (lsm >= THRESHOLD),
+    inside/touching the Germany border and orog <= OROG_MAX_M, else 0."""
+    lsm = load_static(var_file, "land_sea_mask")
+    lsm_binary = lsm.where(lsm >= THRESHOLD, 0)
+    steady = lsm_binary.where(lsm_binary < THRESHOLD, 1)
+    steady = steady.where(germany_polygon_mask(steady.lat.values,
+                                               steady.lon.values), 0)
+    orog = load_static("orog", "orography")
+    steady = steady.where(orog <= OROG_MAX_M, 0)
+    return steady
+
+
+def open_var(var, var_file, year, suffix=""):
+    """Open a {var}/ product file: cerra_dm_{var}_{REG}{year}{suffix}.nc
+    (suffix e.g. '_2deg' for the coarse file)."""
+    return xr.open_dataset(BASE / var / f"cerra_dm_{var}_{REG}{year}{suffix}.nc")[var_file]
+
+
+def normalize_lon(da):
+    """lon in [-180, 180), ascending lon"""
+    da["lon"] = np.where(da.lon > 180, da.lon - 360, da.lon)
+    return da.isel(lon=np.argsort(da.lon.values))
+
+
+# =========================================================
+# Pipeline 1: single input (coarse value at the coarse cell centers only)
+# =========================================================
+def run_single(var, var_file, year):
+    # ---- high resolution data ----
+    original_data = open_var(var, var_file, year)
+    if original_data.time.size > 365:
+        print("Days corrupt", var, year, original_data.time.size)
+
+    # ---- low resolution data ----
+    coarse_data = normalize_lon(open_var(var, var_file, year, suffix=f"_{COARSE_RES}.nc"))
+
+    # ---- coarse cell centers on the HR grid (nearest HR cell per coarse center)
+    lat_hr, lon_hr = original_data.lat.values, original_data.lon.values
+    dlat = abs(lat_hr[1] - lat_hr[0])
+    dlon = abs(lon_hr[1] - lon_hr[0])
+    ilat = nearest_idx(lat_hr, coarse_data.lat.values)
+    ilon = nearest_idx(lon_hr, coarse_data.lon.values)
+    lat_valid = np.abs(lat_hr[ilat] - coarse_data.lat.values) < dlat / 2 + 1e-6
+    lon_valid = np.abs(lon_hr[ilon] - coarse_data.lon.values) < dlon / 2 + 1e-6
+    coarse_valid = coarse_data.isel(lat=np.where(lat_valid)[0],
+                                    lon=np.where(lon_valid)[0])
+
+    # ---- masked data: coarse values at the centers, 0 elsewhere, ocean NaN ----
+    masked_data = original_data.copy()
+    masked_data[:] = 0
+    masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
+    masked_data.values[:, ilat[:, None], ilon[None, :]] = coarse_valid.values
+
+    # ---- mask file: 1 only where coarse values are ----
+    mask = xr.where((masked_data != 0) & (~np.isnan(masked_data)), 1, 0)
+    steady_mask = (~np.isnan(original_data)).astype(int)
+    mask = mask * steady_mask
+    (BASE / "mask").mkdir(parents=True, exist_ok=True)
+    mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{REG}{year}_mask.nc")
+
+    # ---- steady mask file: land + Germany border + elevation ----
+    steady_mask = build_steady_mask(var_file, original_data.lat.values,
+                                    original_data.lon.values)
+    steady_mask = to_time(steady_mask, original_data).rename(var_file)
+    steady_mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{year}_{REG}_steady_mask.nc")
+
+    # ---- use HR values where not used for infilling; ocean NaN -> 0 ----
+    masked_data = xr.where(masked_data == 0, original_data, masked_data)
+    masked_data = xr.where(np.isnan(original_data), 0, masked_data)
+    masked_data.to_netcdf(
+        BASE / var / f"cerra_dm_{var}_{REG}{year}_lowres_values_in_highres_grid{COARSE_RES}.nc")
+
+    print(f"single: var {var} year {year} done")
+    return original_data, coarse_data, masked_data, mask, steady_mask
+
+
+# =========================================================
+# Pipeline 2: filled (blocky: all HR cells of a coarse cell get the coarse value)
+# =========================================================
+def run_filled(var, var_file, year):
+    var_path = "uv" if var in ("u", "v") else var
+    path = BASE / var_path
+
+    # ---- high resolution data ----
+    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{HIGH_RES}.nc"
+    original_data = xr.open_dataset(path / file)[var_file]
+    if original_data.time.size > 2920:
+        print("Days corrupt", file, original_data.time.size)
+
+    # ---- low resolution data ----
+    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
+    coarse_data = normalize_lon(xr.open_dataset(path / file)[var_file])
+    assert coarse_data.time.size == original_data.time.size, \
+        f"time mismatch {var} {year}"
+
+    # ---- block fill: every HR cell of a coarse cell gets the coarse value ----
+    lat_hr, lon_hr = original_data.lat.values, original_data.lon.values
+    dlat_c = abs(coarse_data.lat.values[1] - coarse_data.lat.values[0])
+    dlon_c = abs(coarse_data.lon.values[1] - coarse_data.lon.values[0])
+    ic_lat = nearest_idx(coarse_data.lat.values, lat_hr)
+    ic_lon = nearest_idx(coarse_data.lon.values, lon_hr)
+    inside = ((np.abs(coarse_data.lat.values[ic_lat] - lat_hr) <= dlat_c / 2 + 1e-6)[:, None]
+              & (np.abs(coarse_data.lon.values[ic_lon] - lon_hr) <= dlon_c / 2 + 1e-6)[None, :])
+    blocky = coarse_data.values[:, ic_lat[:, None], ic_lon[None, :]]
+
+    masked_data = original_data.copy()
+    masked_data[:] = np.where(inside[None, :, :], blocky, 0)
+    masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
+
+    # ---- filled mask file: 1 everywhere, same time dim as the data ----
+    mask = xr.ones_like(original_data, dtype="float32").rename(var_file)
+    assert mask.sizes["time"] == original_data.time.size
+    (BASE / "mask").mkdir(parents=True, exist_ok=True)
+    mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
+                   encoding={var_file: MASK_ENC})
+
+    # ---- steady mask file: valid pixels (land + Germany border + elevation) ----
+    steady = original_data.notnull().any(dim="time").astype("int8")
+    steady = steady.where(germany_polygon_mask(steady.lat.values,
+                                               steady.lon.values), 0)
+    orog = load_static("orog", "orography")
+    steady = steady.where(orog <= OROG_MAX_M, 0)
+    steady = to_time(steady, original_data).rename(var_file)
+    assert steady.sizes["time"] == original_data.time.size
+    steady.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
+                     encoding={var_file: MASK_ENC})
+
+    # ---- ocean NaN -> 0, save blocky lowres-on-highres ----
+    masked_data = xr.where(np.isnan(masked_data), 0, masked_data)
+    masked_data.to_netcdf(
+        BASE / var / (f"cerra_dm_{var}_{year}{REG}_lowres_values{COARSE_RES}"
+                      f"_filled_highres_grid{HIGH_RES}.nc"))
+
+    print(f"filled: var {var} year {year} done")
+    return original_data, coarse_data, masked_data, mask, steady
+
+
+# =========================================================
+# Optional quick-look plots
+# =========================================================
+def plot_quicklook(original_data, masked_data, mask, steady_mask, var, year):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 4, figsize=(25, 6))
+    plt.rcParams.update({"font.size": 12})
+    original_data.isel(time=0).plot(ax=axes[0]); axes[0].set_title("HR original")
+    masked_data.isel(time=0).plot(ax=axes[1]); axes[1].set_title("masked (coarse on HR grid)")
+    mask.isel(time=0).plot(ax=axes[2]); axes[2].set_title("mask")
+    steady_mask.isel(time=0).plot(ax=axes[3]); axes[3].set_title("steady mask")
+    fig.suptitle(f"{var} {year}")
+    out = Path("2a_quicklook") / f"{var}_{year}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=120)
+    print(f"plot written to {out}")
+
+
+# =========================================================
+# Main
+# =========================================================
+def main():
+    years = range(YEAR_MIN, YEAR_MAX + 1)
+    for var, var_file in VAR_NAMES.items():
+        for year in years:
+            results = None
+            if MODE in ("single", "both"):
+                results = run_single(var, var_file, year)
+            if MODE in ("filled", "both"):
+                results = run_filled(var, var_file, year) or results
+            if PLOT and results is not None:
+                plot_quicklook(*results, var, year)
+
+
+if __name__ == "__main__":
+    main()
