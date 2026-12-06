@@ -138,6 +138,7 @@ VARIABLES = {
     "t700":              dict(short="t700"),
     "geopot700":         dict(short="z700"),
     "geopot500":         dict(short="z"),
+    "vpd":               dict(short="vpd"),
     # seasonal inputs (365-day year, from 2a_grid_change_cerra_europe.ipynb)
     "doysin":            dict(short="doysin"),
     "doycos":            dict(short="doycos"),
@@ -145,7 +146,7 @@ VARIABLES = {
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
-UPPER_ATMO = ["rh850","v850","u850","t850","geopot700"]
+UPPER_ATMO = ["rh850","v850","u850","t850","geopot700", "mslp"]
 SOIL_STATIC = ["orography","vwp","vtso"]
 THERMO = ["t2max", "t2min", "dewpoint",
           "mslp", "u", "v", "tp"]
@@ -235,7 +236,7 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     def need(name, table, what):
         if name not in table:
             raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
-    targets = [target] if isinstance(target, str) else list(target)
+    targets = [targets] if isinstance(targets, str) else list(targets)
     need(box, BOXES, "box")
     need(method, METHODS, "method")
     for v in [*targets, *inputs, *static]:
