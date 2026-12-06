@@ -522,6 +522,67 @@ def read_depth_bounds(src: Path, nlev: int) -> list:
     return []
 
 
+def magnus_e0(t_c):
+    """Saturation vapour pressure e0(T) in hPa, Magnus form with the
+    Alduchov & Eskridge (1996) coefficients, T in degC:
+        e0(T) = 6.1094 * exp(17.625 * T / (243.03 + T))
+    Same formula as --dewpoint-from and --vpd-from (differs from FAO-56's
+    0.6108 kPa / 17.27 / 237.3 by < 0.5 %). Accepts numpy arrays."""
+    import numpy as np
+    t_c = np.asarray(t_c, dtype="f8")
+    return 6.1094 * np.exp(17.625 * t_c / (243.03 + t_c))
+
+
+def compute_vpd(rh, t, unit: str = "kPa", method: str = "subdaily",
+                tmax=None, tmin=None, rhmax=None, rhmin=None, vpd_rh: str = "minmax"):
+    """Vapour pressure deficit (VPD) from relative humidity and temperature.
+
+    rh, t : array-like, relative humidity [%] and temperature; the temperature
+        unit is detected from its range (min > 150 -> Kelvin, converted to degC;
+        max < 60 -> degC). RH stored as a fraction (max <= 1.5) is scaled to
+        percent and clamped to [0, 100] %, so VPD >= 0.
+    unit : output unit, "kPa" (default), "hPa" or "Pa".
+    method : "subdaily" (default) -> VPD = e0(T) * (1 - RH/100) per timestep;
+        "tminmax" -> FAO-56 daily VPD from daily Tmax/Tmin (pass tmax/tmin, and
+        rhmax/rhmin for vpd_rh="minmax" or the daily mean RH as rh for
+        vpd_rh="mean"):  es = [e0(Tmax) + e0(Tmin)] / 2,
+        ea = [e0(Tmin)*RHmax + e0(Tmax)*RHmin] / 200   (FAO-56 eq. 17, minmax)
+        ea = RHmean/100 * es                            (FAO-56 eq. 19, mean)
+        VPD = max(es - ea, 0).
+
+    Returns a numpy array in `unit`. VPD is nonlinear in T, so with subdaily
+    input compute it per timestep BEFORE any daily averaging or remap."""
+    import numpy as np
+    rh = np.asarray(rh, dtype="f8")
+    t = np.asarray(t, dtype="f8")
+    if t.size and t.min() > 150:          # Kelvin -> degC
+        t = t - 273.15
+    if rh.size and rh.max() <= 1.5:       # fraction -> percent
+        rh = rh * 100.0
+    rh = np.clip(rh, 0.0, 100.0)
+    fac = {"kPa": 0.1, "hPa": 1.0, "Pa": 100.0}[unit]   # e0 is in hPa
+    if method == "subdaily":
+        return fac * magnus_e0(t) * (1.0 - rh / 100.0)
+    if method == "tminmax":
+        if tmax is None or tmin is None:
+            raise ValueError("method='tminmax' needs tmax= and tmin=")
+        tmax = np.asarray(tmax, dtype="f8")
+        tmin = np.asarray(tmin, dtype="f8")
+        if tmax.size and tmax.min() > 150:
+            tmax, tmin = tmax - 273.15, tmin - 273.15
+        es = 0.5 * (magnus_e0(tmax) + magnus_e0(tmin))
+        if vpd_rh == "minmax":
+            if rhmax is None or rhmin is None:
+                raise ValueError("vpd_rh='minmax' needs rhmax= and rhmin=")
+            rhmax = np.clip(np.asarray(rhmax, dtype="f8"), 0.0, 100.0)
+            rhmin = np.clip(np.asarray(rhmin, dtype="f8"), 0.0, 100.0)
+            ea = (magnus_e0(tmin) * rhmax + magnus_e0(tmax) * rhmin) / 200.0
+        else:                              # FAO-56 eq. 19: ea = RHmean/100 * es
+            ea = rh / 100.0 * es
+        return fac * np.maximum(es - ea, 0.0)
+    raise ValueError(f"unknown method '{method}' (subdaily | tminmax)")
+
+
 def cdo(what: str, args: list, inputs: list, out: Path, pre: str = "", retries: int = 3) -> bool:
     """Run cdo, write atomically (out.part -> out), retry transient failures."""
     out = Path(out)
