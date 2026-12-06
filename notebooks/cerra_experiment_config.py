@@ -34,9 +34,13 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     "t2m-ceu-noorog":   exp("t2m", DRIVERS, box="ceu", static=[]),                # no orography
     "t2m-ceu-summer":   exp("t2m", DRIVERS, box="ceu", input_months=[5, 6, 7, 8, 9]),
     "t2m-ceu-long":     exp("t2m", DRIVERS, box="ceu", lr=1e-4, max_iter=200_000),   # any flag of config.py
+    # multi-target run: one model with several target channels (they become
+    # the LAST --data-types entries; n_target_data/out_channels default to 3)
+    "t2max-t2min-dewpoint-ger": exp(["t2max", "t2min", "dewpoint"], DRIVERS, box="ger"),
  
  Arguments of exp()
-    TARGET         key of VARIABLES (2a)            INPUTS   list of VARIABLES keys
+    TARGET         key of VARIABLES (2a), or a list of keys = multi-target run
+                   INPUTS   list of VARIABLES keys
     box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
     window         (days before, days after) -> --lstm-steps; None = no temporal window
     static         static fields, default ["orography"]
@@ -135,8 +139,8 @@ VARIABLES = {
     "geopot700":         dict(short="z700"),
     "geopot500":         dict(short="z"),
     # seasonal inputs (365-day year, from 2a_grid_change_cerra_europe.ipynb)
-    #"doysin":            dict(short="doysin"),
-    #"doycos":            dict(short="doycos"),
+    "doysin":            dict(short="doysin"),
+    "doycos":            dict(short="doycos"),
 }
  
 # ---- input groups (just lists, combine with +) ----
@@ -225,13 +229,16 @@ MODEL_DEFAULTS = {
 def exp(target, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True, **flags):
     """Build one experiment. See the module docstring for the arguments.
-    var_defaults=False skips the target variable's `as_target` flags."""
+    `target` may be a list of VARIABLES keys (multi-target run); a single
+    target stays a plain string in cfg so existing run names remain stable.
+    var_defaults=False skips the target variables' `as_target` flags."""
     def need(name, table, what):
         if name not in table:
             raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
+    targets = [target] if isinstance(target, str) else list(target)
     need(box, BOXES, "box")
     need(method, METHODS, "method")
-    for v in [target, *inputs, *static]:
+    for v in [*targets, *inputs, *static]:
         need(v, VARIABLES, "variable")
  
     b = dict(BOXES[box])
@@ -248,19 +255,23 @@ def exp(target, inputs, box="ger", method="default", window=None,
     if sr:
         cfg["steady_region"] = sr
  
-    short = VARIABLES[target]["short"]
+    short = ",".join(VARIABLES[t]["short"] for t in targets)
     model = dict(b)
     if var_defaults:
-        model.update(VARIABLES[target].get("as_target", {}))
+        for t in targets:
+            model.update(VARIABLES[t].get("as_target", {}))
     model.update({k: (short if v == TARGET else v) for k, v in METHODS[method].items()})
     if window is not None:
         model["lstm_steps"] = list(window)
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if len(targets) > 1:   # multi-target: one output channel per target
+        model.setdefault("n_target_data", len(targets))
+        model.setdefault("out_channels", len(targets))
     # None = "no flag": keep it only where it has to switch off a MODEL_DEFAULTS entry
     cfg["model"] = {k: v for k, v in model.items() if v is not None or k in MODEL_DEFAULTS}
  
     other_vars = {v: VARIABLES[v]["other"]
-                  for v in dict.fromkeys([*inputs, *static, target]) if "other" in VARIABLES[v]}
+                  for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
     if other_vars:
         cfg["other_vars"] = other_vars
     return cfg
@@ -292,13 +303,14 @@ EXPERIMENTS = {
  
     # Model C: root-zone soil moisture, causal window (past week)
     "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
-                          box="ceu", method="l1", window=(6, 0),static=),
+                          box="ceu", method="l1", window=(6, 0), static=()),
  
-    # Joint, physically constrained Tmax/Tmin/Td (needs multi-target support):
-    "vpd-ger-daily-joint": exp("t2max", THERMO, box="ger", window=(1, 1),
-        n_target_data=3, out_channels=3, loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="tmax,tmin", dewpoint_depression="dewpoint,tmax,tmin",
-        vpd_data_types="tmax,tmin,dewpoint", temperature_unit="K"),
+    # Joint, physically constrained Tmax/Tmin/Td as one multi-target run
+    # (flag names are the short names of the LAST n_target_data --data-types entries)
+    "vpd-ger-daily-joint": exp(["t2max", "t2min", "dewpoint"], THERMO, box="ger", window=(1, 1),
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
  
     # ---------------- Germany box ----------------
     "t2m-all_var-daily":      exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
@@ -431,6 +443,12 @@ def cfg_other(cfg, var=None):
         return cfg["other_vars"][var]
     return cfg.get("other", other)
  
+
+def cfg_targets(cfg, key):
+    """Target variables of an experiment as a list (a single target stays a str in cfg)."""
+    t = cfg.get("target", key)
+    return [t] if isinstance(t, str) else list(t)
+ 
  
 def cfg_context(cfg):
     ctx = dict(BASE)
@@ -464,11 +482,10 @@ def model_params(cfg):
  
  
 def data_types(key, cfg):
-    """--data-types: inputs, statics, target (LAST)."""
-    target_var = cfg.get("target", key)
+    """--data-types: inputs, statics, targets (LAST, one entry per target)."""
     return ([var_names[v] for v in cfg["input_vars"]]
             + [var_names[v] for v in cfg.get("static_vars", [])]
-            + [var_names[target_var]])
+            + [var_names[t] for t in cfg_targets(cfg, key)])
  
  
 # ---- eval templates: {var}/{year}/{reg} stay literal for the slurm scripts ----
@@ -483,12 +500,13 @@ def eval_tpl(nc_key, ctx, other_sfx=None):
             .format(**c))
  
  
-def eval_templates(cfg, target_var):
+def eval_templates(cfg, targets):
     ctx = cfg_context(cfg)
     et = {flag: eval_tpl(k, ctx) for flag, k in {
         "data": "input", "static": "static", "mask": "mask",
         "static_mask": "mask_static", "steady_mask": "steady_mask"}.items()}
-    et["target"] = eval_tpl("target", ctx, other_sfx=_sfx(cfg_other(cfg, target_var)))
+    # one {var}-generic template; all targets are expected to share its suffix
+    et["target"] = eval_tpl("target", ctx, other_sfx=_sfx(cfg_other(cfg, targets[0])))
     et["steady_mask"] = et["steady_mask"].replace(
         "_steady_mask", cfg_steady_sfx(cfg) + "_steady_mask", 1)
     return et
@@ -502,16 +520,18 @@ def _years(*split_names):
 def check_files(key, cfg):
     """Missing .nc files of one experiment (empty list = all present)."""
     ctx = cfg_context(cfg)
-    target_var = cfg.get("target", key)
+    targets = cfg_targets(cfg, key)
     missing = []
     for year in _years("train", "val"):   # test split: per-year templates, checked at eval
-        missing.append(fmt_tpl(NC_TPL["target"], ctx, cfg, var=target_var, year=year))
+        for t in targets:
+            missing.append(fmt_tpl(NC_TPL["target"], ctx, cfg, var=t, year=year))
         for var in cfg["input_vars"]:
             missing.append(fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year))
             missing.append(fmt_tpl(NC_TPL["mask"], ctx, cfg, var=var, year=year))
     for var in cfg.get("static_vars", []):
         missing.append(fmt_tpl(NC_TPL["static"], ctx, cfg, var=var))
-    missing.append(steady_mask_file(target_var, ctx, cfg))
+    for t in targets:
+        missing.append(steady_mask_file(t, ctx, cfg))
     return [f for f in dict.fromkeys(missing) if not os.path.isfile(f)]
  
  
@@ -543,9 +563,9 @@ def _dump(subdir, var, name, files):
  
  
 def write_json_lists(key, cfg):
-    """Write all JSON file lists of one experiment; return (flags, steady_mask_name)."""
+    """Write all JSON file lists of one experiment; return (flags, steady_mask_names)."""
     ctx = cfg_context(cfg)
-    target_var = cfg.get("target", key)
+    targets = cfg_targets(cfg, key)
     input_vars = cfg["input_vars"]
     static_vars = cfg.get("static_vars", [])
     flags = {}
@@ -562,12 +582,13 @@ def write_json_lists(key, cfg):
             name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
             _dump([split], var, name, [fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)] * len(years))
             flags[split].append(f"{var}/{name}")
-        name = fmt_tpl(JSON_TPL["target"], ctx, cfg, var=target_var, split=split)
-        files = [fmt_tpl(NC_TPL["target"], ctx, cfg, var=target_var, year=y) for y in years]
-        _dump([split], target_var, name, files)
-        flags[split].append(f"{target_var}/{name}")   # target always LAST
+        for t in targets:   # targets always LAST, one list per target variable
+            name = fmt_tpl(JSON_TPL["target"], ctx, cfg, var=t, split=split)
+            files = [fmt_tpl(NC_TPL["target"], ctx, cfg, var=t, year=y) for y in years]
+            _dump([split], t, name, files)
+            flags[split].append(f"{t}/{name}")
         print(f"  {split:5s}: {len(input_vars)} input, {len(static_vars)} static, "
-              f"1 target list x {len(years)} years")
+              f"{len(targets)} target list(s) x {len(years)} years")
  
     # binary masks: train+val years ("mask") and test years ("mask_test")
     for flag, subdir, json_key, years in (
@@ -576,7 +597,7 @@ def write_json_lists(key, cfg):
         flags[flag] = []
         # one entry per data channel, aligned with --data-names (target LAST,
         # even if it is also an input)
-        for var in [*input_vars, *static_vars, target_var]:
+        for var in [*input_vars, *static_vars, *targets]:
             name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
             if var in static_vars:
                 files = [fmt_tpl(NC_TPL["mask_static"], ctx, cfg, var=var)] * len(years)
@@ -586,12 +607,16 @@ def write_json_lists(key, cfg):
             flags[flag].append(f"{var}/{name}")
         print(f"  {flag}: {len(flags[flag])} lists ({years[0]}-{years[-1]})")
  
-    # steady mask: train mask dir + test mask dir (evaluate resolves it under --mask-dir)
-    name_steady = fmt_tpl(JSON_TPL["steady_mask"], ctx, cfg, key=key, var=target_var)
-    for subdir in (["masks"], ["test", "masks"]):
-        _dump(subdir, target_var, name_steady, [steady_mask_file(target_var, ctx, cfg)])
-    print(f"  steady mask: {steady_mask_file(target_var, ctx, cfg)}")
-    return flags, name_steady
+    # steady mask: one per target variable (the loader expects len == out_channels);
+    # train mask dir + test mask dir (evaluate resolves it under --mask-dir)
+    steady_names = {}
+    for t in targets:
+        name_steady = fmt_tpl(JSON_TPL["steady_mask"], ctx, cfg, key=key, var=t)
+        for subdir in (["masks"], ["test", "masks"]):
+            _dump(subdir, t, name_steady, [steady_mask_file(t, ctx, cfg)])
+        steady_names[t] = name_steady
+        print(f"  steady mask [{t}]: {steady_mask_file(t, ctx, cfg)}")
+    return flags, steady_names
  
  
 # ---- run names ----
@@ -621,7 +646,7 @@ def experiment_fingerprint(key, cfg):
  
  
 def experiment_names(key, cfg):
-    """(config_name, run_name); config_name = target variable (4a eval scripts)."""
+    """(config_name, run_name); config_name = target variable(s) (4a eval scripts)."""
     m = model_params(cfg)
  
     def num_tag(v):
@@ -635,7 +660,9 @@ def experiment_names(key, cfg):
         f"-el{num_tag(m['encoding_layers'])}-po{num_tag(m['pooling_layers'])}-cf{m['conv_factor']}"
         f"-l{m['loss_criterion']}-{up_tag}-b{m['batch_size']}-{experiment_fingerprint(key, cfg)}"
     )
-    return cfg.get("target", key), run_name
+    targets = cfg_targets(cfg, key)
+    config_name = targets[0] if len(targets) == 1 else "+".join(targets)
+    return config_name, run_name
  
  
 # ---- config file rendering ----
@@ -684,15 +711,15 @@ def model_block(m, for_eval=False):
     return lines
  
  
-def render_train_config(key, cfg, flags, name_steady, names):
-    target_var = cfg.get("target", key)
+def render_train_config(key, cfg, flags, steady_names, names):
+    targets = cfg_targets(cfg, key)
     lines = header_block(*names) + [
         f"--data-names {','.join(flags['train'])}",
         f"--mask-names {','.join(flags['mask'])}",
-        f"--steady-masks {target_var}/{name_steady}",
+        f"--steady-masks {','.join(f'{t}/{steady_names[t]}' for t in targets)}",
         f"--val-names {','.join(flags['val'])}",
         f"--test-names {','.join(flags['test'])}",
-        f"--xrdss-paths masks/{target_var}",
+        f"--xrdss-paths masks/{targets[0]}",
         f"--data-types {','.join(data_types(key, cfg))}",
         "",
     ] + model_block(model_params(cfg))
@@ -700,7 +727,7 @@ def render_train_config(key, cfg, flags, name_steady, names):
  
  
 def render_eval_config(key, cfg, flags, names):
-    et = eval_templates(cfg, cfg.get("target", key))
+    et = eval_templates(cfg, cfg_targets(cfg, key))
     lines = header_block(*names) + [
         f"--data-file-template {et['data']}",
         f"--static-file-template {et['static']}",
@@ -746,7 +773,7 @@ def print_table(configs):
     for key, cfg in configs.items():
         m = model_params(cfg)
         win = m.get("lstm_steps")
-        rows.append((key, cfg.get("target", key), cfg.get("box", cfg_reg(cfg)),
+        rows.append((key, "+".join(cfg_targets(cfg, key)), cfg.get("box", cfg_reg(cfg)),
                      cfg.get("method", f"loss {m['loss_criterion']}"),
                      ",".join(map(str, win)) if win else "-",
                      str(len(cfg["input_vars"])), cfg.get("steady_region", "-")))
@@ -767,7 +794,7 @@ def main(sel):
     print(f"selected: {', '.join(run_configs)}")
  
     unknown = sorted({v for k, c in run_configs.items()
-                      for v in c["input_vars"] + c.get("static_vars", []) + [c.get("target", k)]
+                      for v in c["input_vars"] + c.get("static_vars", []) + cfg_targets(c, k)
                       if v not in var_names})
     if unknown:
         print(f"ERROR: variables missing in VARIABLES: {unknown}")
@@ -795,13 +822,13 @@ def main(sel):
     os.makedirs(config_out_dir, exist_ok=True)
     submit = []
     for key, cfg in run_configs.items():
-        print(f"\n==================== {key}  (target {cfg.get('target', key)}) ====================")
-        flags, name_steady = write_json_lists(key, cfg)
+        print(f"\n==================== {key}  (target {'+'.join(cfg_targets(cfg, key))}) ====================")
+        flags, steady_names = write_json_lists(key, cfg)
         config_name, run_name = names[key]
         tag = run_name[len("cerra-"):]
         train_file, eval_file = f"{train_prefix}{tag}.txt", f"{eval_prefix}{tag}.txt"
         texts = {
-            train_file: render_train_config(key, cfg, flags, name_steady, names[key]),
+            train_file: render_train_config(key, cfg, flags, steady_names, names[key]),
             eval_file: render_eval_config(key, cfg, flags, names[key]),
         }
         for fname, text in texts.items():
