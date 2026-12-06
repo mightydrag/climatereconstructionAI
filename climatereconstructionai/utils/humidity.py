@@ -9,6 +9,7 @@ FAO Irrigation and Drainage Paper 56. FAO, Rome. ISBN 92-5-104219-5.
     Eq. 11: e0(T) = 0.6108 * exp(17.27 * T / (T + 237.3))   [kPa, T in degC]
     Eq. 12: es    = (e0(Tmax) + e0(Tmin)) / 2
     Eq. 14: ea    = e0(Tdew)
+    Eq. 19: ea    = RHmean / 100 * es                     (daily-mean RH)
     VPD           = es - ea                                 (Chapter 3)
 
 The functions accept numpy arrays and torch tensors (temperatures in degC)
@@ -20,6 +21,11 @@ Command line (post-processing of evaluated output files):
     python -m climatereconstructionai.utils.humidity \
         --temperature tmax_output.nc:tmax --temperature tmin_output.nc:tmin \
         --dewpoint dewpoint_output.nc:dewpoint --out vpd.nc --temperature-unit K
+
+    # or from daily-mean relative humidity in % (FAO-56 Eq. 19)
+    python -m climatereconstructionai.utils.humidity \
+        --temperature tmax_output.nc:tmax --temperature tmin_output.nc:tmin \
+        --relative-humidity rh_output.nc:2r --out vpd.nc --temperature-unit K
 """
 
 import argparse
@@ -67,6 +73,40 @@ def actual_vapour_pressure_from_dewpoint(tdew_c):
     return saturation_vapour_pressure(tdew_c)
 
 
+def actual_vapour_pressure_from_rh(rh_pct, es):
+    """FAO-56 Eq. 19: actual vapour pressure ea = RHmean / 100 * es in kPa,
+    RH in percent, es the (mean) saturation vapour pressure."""
+    return rh_pct / 100.0 * es
+
+
+def _saturation_from_temperatures(temperatures_c):
+    temperatures_c = list(temperatures_c)
+    if len(temperatures_c) == 1:
+        return saturation_vapour_pressure(temperatures_c[0])
+    if len(temperatures_c) == 2:
+        return mean_saturation_vapour_pressure(temperatures_c[0], temperatures_c[1])
+    raise ValueError(
+        "temperatures_c must be [T] or [Tmax, Tmin], got {} entries".format(
+            len(temperatures_c)
+        )
+    )
+
+
+def vapour_pressure_deficit_from_rh(temperatures_c, rh_pct, clip=True):
+    """Vapour pressure deficit es * (1 - RH / 100) in kPa (FAO-56 Eq. 19).
+
+    temperatures_c: [T] or [Tmax, Tmin] in degC (as in vapour_pressure_deficit);
+    rh_pct: daily-mean relative humidity in percent. For 0 <= RH <= 100 the
+    result lies in [0, es]. clip=True clips to [0, es] (RH outside 0..100).
+    """
+    es = _saturation_from_temperatures(temperatures_c)
+    vpd = es - actual_vapour_pressure_from_rh(rh_pct, es)
+    if not clip:
+        return vpd
+    vpd = _clip_min(vpd, 0.0)
+    return torch.minimum(vpd, es) if _is_tensor(vpd) else np.minimum(vpd, es)
+
+
 def vapour_pressure_deficit(temperatures_c, tdew_c, clip=True):
     """Vapour pressure deficit es - ea in kPa.
 
@@ -74,17 +114,7 @@ def vapour_pressure_deficit(temperatures_c, tdew_c, clip=True):
     all in degC; tdew_c: dewpoint in degC. clip=False keeps negative values
     (used inside the loss so the gradient is not cut off).
     """
-    temperatures_c = list(temperatures_c)
-    if len(temperatures_c) == 1:
-        es = saturation_vapour_pressure(temperatures_c[0])
-    elif len(temperatures_c) == 2:
-        es = mean_saturation_vapour_pressure(temperatures_c[0], temperatures_c[1])
-    else:
-        raise ValueError(
-            "temperatures_c must be [T] or [Tmax, Tmin], got {} entries".format(
-                len(temperatures_c)
-            )
-        )
+    es = _saturation_from_temperatures(temperatures_c)
     vpd = es - actual_vapour_pressure_from_dewpoint(tdew_c)
     return _clip_min(vpd, 0.0) if clip else vpd
 
@@ -102,7 +132,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="humidity",
         description="Vapour pressure deficit after FAO-56 (Allen et al. 1998) "
-        "from temperature and dewpoint netCDF files",
+        "from temperature and dewpoint or relative humidity netCDF files",
     )
     parser.add_argument(
         "--temperature",
@@ -110,7 +140,12 @@ def main(argv=None):
         required=True,
         help="FILE:VARIABLE; give once (T) or twice (Tmax, then Tmin)",
     )
-    parser.add_argument("--dewpoint", required=True, help="FILE:VARIABLE")
+    humidity = parser.add_mutually_exclusive_group(required=True)
+    humidity.add_argument("--dewpoint", help="FILE:VARIABLE (FAO-56 Eq. 14)")
+    humidity.add_argument(
+        "--relative-humidity",
+        help="FILE:VARIABLE, daily-mean relative humidity in %% (FAO-56 Eq. 19)",
+    )
     parser.add_argument("--out", required=True, help="Output netCDF file")
     parser.add_argument("--temperature-unit", choices=("K", "C"), default="K")
     args = parser.parse_args(argv)
@@ -120,16 +155,24 @@ def main(argv=None):
     for spec in args.temperature:
         path, var = _split_spec(spec)
         temps.append(xr.open_dataset(path)[var] - offset)
-    path, var = _split_spec(args.dewpoint)
-    tdew = xr.open_dataset(path)[var] - offset
-
-    *temps, tdew = xr.align(*temps, tdew, join="exact")
-    vpd = vapour_pressure_deficit(temps, tdew)
+    if args.dewpoint is not None:
+        path, var = _split_spec(args.dewpoint)
+        hum = xr.open_dataset(path)[var] - offset
+        *temps, hum = xr.align(*temps, hum, join="exact")
+        vpd = vapour_pressure_deficit(temps, hum)
+        eq_ea = "14"
+    else:
+        path, var = _split_spec(args.relative_humidity)
+        hum = xr.open_dataset(path)[var]
+        *temps, hum = xr.align(*temps, hum, join="exact")
+        vpd = vapour_pressure_deficit_from_rh(temps, hum)
+        eq_ea = "19"
     vpd.name = "vpd"
+    eqs = "11/" + eq_ea if len(temps) == 1 else "11/12/" + eq_ea
     vpd.attrs = {
         "units": "kPa",
         "long_name": "vapour pressure deficit",
-        "method": "FAO-56 Eq. 11/14" if len(temps) == 1 else "FAO-56 Eq. 11/12/14",
+        "method": "FAO-56 Eq. " + eqs,
         "references": FAO56_REFERENCE,
     }
     vpd.to_dataset().to_netcdf(args.out)
