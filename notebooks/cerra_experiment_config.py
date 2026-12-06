@@ -101,8 +101,8 @@ splits = {
 VARIABLES = {
     # temperature / humidity
     "t2m":               dict(short="2t"),
-    "t2max":             dict(short="2t"),
-    "t2min":             dict(short="2t"),
+    "t2max":             dict(short="2tmax"),
+    "t2min":             dict(short="2tmin"),
     "dewpoint":          dict(short="dewpoint"),
     "relative_humidity": dict(short="2r"),
     # precipitation, soil
@@ -122,17 +122,29 @@ VARIABLES = {
     # static fields
     "orography":         dict(short="orog"),
     "land_sea_mask":     dict(short="lsm"),
+    "vwp":               dict(short="vwiltm"),
+    "vtso":              dict(short="voltso"),
+    "rh850":             dict(short="rh850"),
+    "v850":              dict(short="v850"),
+    "u850":              dict(short="u850"),
+    "t850":              dict(short="t850"),
+    "rh700":             dict(short="r700"),
+    "v700":              dict(short="v700"),
+    "u700":              dict(short="u700"),
+    "t700":              dict(short="t700"),
+    "geopot700":         dict(short="z700"),
+    "geopot500":         dict(short="z"),
     # seasonal inputs (365-day year, from 2a_grid_change_cerra_europe.ipynb)
     #"doysin":            dict(short="doysin"),
     #"doycos":            dict(short="doycos"),
 }
  
 # ---- input groups (just lists, combine with +) ----
-DRIVERS = ["t2m", "dewpoint", "surface_pressure", "mslp", "u", "v"]
-UPPER_ATMO = [""]
-SOIL_STATIC = [""]
-THERMO = ["t2max", "t2min", "dewpoint", "t2m", "surface_pressure",
-          "mslp", "u", "v", "tp", "rzwc"]
+DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
+UPPER_ATMO = ["rh850","v850","u850","t850","geopot700"]
+SOIL_STATIC = ["orography","vwp","vtso"]
+THERMO = ["t2max", "t2min", "dewpoint",
+          "mslp", "u", "v", "tp"]
 SEASON = ["doysin", "doycos"]
 OLD_DRIVERS = ["t2m", "relative_humidity", "surface_pressure", "wind_speed", "wind_direction"]
  
@@ -194,7 +206,7 @@ MODEL_DEFAULTS = {
     "pooling_layers": "0",
     "normalize_data": True,
     "decoder_upsample": "bilinear",
-    "conv_factor": 128,
+    "conv_factor": 256,
     "batch_size": 128,
     "loss_criterion": 7,
     "lambda_loss": "style,10.0",
@@ -274,15 +286,16 @@ EXPERIMENTS = {
     "t2max-ceu-daily-w0":       exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(0, 0)),
  
     # Model B: precipitation, hurdle-gamma with ensemble sampling
-    "tp-ceu-daily-hurdle":      exp("tp", ["tp"] + DRIVERS + SEASON, box="ceu", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
     "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS + SEASON,          box="ceu", method="hurdle", window=(1, 1)),
  
     # Model C: root-zone soil moisture, causal window (past week)
     "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
-                          box="ceu", method="l1", window=(6, 0)),
+                          box="ceu", method="l1", window=(6, 0),static=),
  
     # Joint, physically constrained Tmax/Tmin/Td (needs multi-target support):
-    "vpd-ger-daily-joint": exp("t2max", THERMO + SEASON, box="ger", window=(1, 1),
+    "vpd-ger-daily-joint": exp("t2max", THERMO, box="ger", window=(1, 1),
         n_target_data=3, out_channels=3, loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="tmax,tmin", dewpoint_depression="dewpoint,tmax,tmin",
         vpd_data_types="tmax,tmin,dewpoint", temperature_unit="K"),
@@ -294,8 +307,9 @@ EXPERIMENTS = {
     #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
     "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
-    "rzwc-all_var-daily-":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
- 
+    "rzwc-all_var-daily-":     exp("rzwc", ["tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
+    "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),

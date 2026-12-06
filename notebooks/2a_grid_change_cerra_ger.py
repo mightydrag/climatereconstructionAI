@@ -43,37 +43,64 @@ YEAR_MAX = 2025
 # per-variable year override; variables not listed use YEAR_MIN..YEAR_MAX.
 # value: a single year, a list of years, a range, or a (first, last) tuple
 YEARS = {
-    "orography": 2005,           # static field: one year is enough
-    # "mslp":          [2005, 2010],
-    # "tp":            (1990, 2000),
-}
+    #"orography": 2005,       # static field: one year is enough
+    #"vtso":2005, 
+    #"vwp": 2005, 
+    # "mslp": [2005, 2010],
+    # "tp":   (1990, 2000),
 
-# variable name (folder/file prefix) -> NetCDF variable name
+}
 VAR_NAMES = {
-    # "t2m":               "2t",
-    # "orography":         "orog",
-    # "land_sea_mask":     "lsm",
-    # "tp":                "tp",
-    # "relative_humidity": "2r",
-    # "surface_pressure":  "sp",
-    # "wind_speed":        "10si",
-    # "wind_direction":    "10wdir",
-    # "tciwv":             "tciwv",
-    # "v":                 "v",
-    # "u":                 "u",
-    # "dewpoint":          "dewpoint",
-    # "rzwc":              "vsw",
-    # "t2max":             "2t",
-    "mslp": "msl",
+    #"t2m":               "2t",
+    #"orography":         "orog",
+    #"vwp":               "vwiltm",
+    #"vtso":              "voltso",
+    #"land_sea_mask":     "lsm",
+    #"tp":                "tp",
+    #"relative_humidity": "2r",
+    #"surface_pressure":  "sp",
+    #"wind_speed":        "10si",
+    #"wind_direction":    "10wdir",
+    #"tciwv":             "tciwv",
+    # "v":    "v",
+    # "u":    "u",
+    # "dewpoint": "dewpoint",
+    # "rzwc": "vsw",
+    # "mslp": "msl",
+    # "rh850": "rh850",
+    # "v850": "v850",
+    # "u850": "u850",
+    # "t850": "t850",
+    # "rh700": "r700",
+    # "v700": "v700",
+    # "u700": "u700",
+    # "t700": "t700",
+    "geopot500": "z",
+    #"geopot700": "z700"
+    # "t2max": "2tmax",
+    # "t2min": "2tmin",
 }
-
+#STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
+STATIC_VARS = {}
 REG = "_ger"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
 ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
-    # "rzwc": "_remapcon_s1bil_land_thr0.5",
+    "rzwc": "_remapcon_s1bil_land_thr0.5",
+    "orography": "_remapcon_land_thr0.5",
+    "rh850": "_remapcon",
+    "v850": "_remapcon",
+    "u850": "_remapcon",
+    "t850": "_remapcon",
+    "rh700": "_remapcon",
+    "v700": "_remapcon",
+    "u700": "_remapcon",
+    "t700": "_remapcon",
+    "geopot500": "_remapcon",
+    "geopot700": "_remapcon",
 }
+STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
 OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
@@ -83,7 +110,7 @@ GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (firs
 BASE = Path("/work/uo1075/u244085/cerra_data")
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
 
-MODE = "both"                    # "single", "filled" or "both"
+MODE = "filled"                    # "single", "filled" or "both"
 PLOT = False                     # quick-look plots of mask / steady mask
 ISOLATE = True                   # run each (var, year) in a forked child process:
                                  # all its memory goes back to the OS when it exits
@@ -186,18 +213,24 @@ def _germany_polygon_mask(lat, lon, shapefile=None):
 
 
 def load_static(var_file, name, sfx=""):
-    """Load a static (STATIC_YEAR) field from BASE/<name>/, renamed to var_file.
-    sfx="" -> cerra_dm_{name}_{STATIC_YEAR}{REG}.nc            (single pipeline)
-    sfx=f"{ADD_SFX}{REG}{HIGH_RES}" -> 0.1 deg file           (filled pipeline)"""
+    """Load a static (STATIC_YEAR) field from BASE/<name>/ as a (lat, lon) array.
+    The field is picked by name (STATIC_VARS), else the first data variable on
+    the lat/lon grid -- files may also hold e.g. time_bnds or crs variables."""
     file = (f"cerra_dm_{name}_{STATIC_YEAR}{sfx}.nc" if sfx
             else f"cerra_dm_{name}_{STATIC_YEAR}{REG}.nc")
     with xr.open_dataset(BASE / name / file) as ds:
-        ds = ds.rename({list(ds.data_vars)[0]: var_file})
-        da = ds[var_file]
+        want = STATIC_VARS.get(name)
+        if want in ds.data_vars:
+            da = ds[want]
+        else:
+            grid_vars = [v for v in ds.data_vars
+                         if {"lat", "lon"} <= set(ds[v].dims)]
+            if not grid_vars:
+                raise ValueError(f"no (lat, lon) variable in {file}: {list(ds.data_vars)}")
+            da = ds[grid_vars[0]]
         if "time" in da.dims:
             da = da.isel(time=0, drop=True)
-        return da.load()
-
+        return da.load().rename(var_file)
 
 def build_steady_mask(var_file, lat, lon):
     """Steady mask (time-independent, lat/lon): 1 where land (lsm >= THRESHOLD),
@@ -302,7 +335,7 @@ def ensure_filled_steady(var, var_file, year, original_data=None):
     steady2d = original_data.notnull().any(dim="time").astype("int8")
     steady2d = steady2d.where(germany_polygon_mask(steady2d.lat.values,
                                                    steady2d.lon.values), 0)
-    orog = load_static("orog", "orography", sfx=f"{ADD_SFX}{REG}{HIGH_RES}")
+    orog = load_static("orog", "orography", sfx=f"{STATIC_ADD_SFX}{REG}{HIGH_RES}")
     check_same_grid(orog, steady2d, "0.1 deg orography vs HR data")
     steady2d = steady2d.where(orog <= OROG_MAX_M, 0).astype("int8").load()
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
