@@ -2,7 +2,11 @@ import torch
 from torch import nn
 
 from .. import config as cfg
-from ..utils.humidity import KELVIN_OFFSET, vapour_pressure_deficit
+from ..utils.humidity import (
+    KELVIN_OFFSET,
+    vapour_pressure_deficit,
+    vapour_pressure_deficit_from_rh,
+)
 from ..utils.normalizer import target_data_types
 
 # physical range that keeps exp() in e0(T) finite early in training
@@ -43,9 +47,13 @@ class _DerivedTargetLoss(nn.Module):
         self.register_buffer("mean", torch.tensor(mean, dtype=torch.float32))
         self.register_buffer("std", torch.tensor(std, dtype=torch.float32))
 
+    def denormalized(self, x, i):
+        # channel i in the units of the data (no temperature offset)
+        return x[:, i] * self.std[i] + self.mean[i]
+
     def physical(self, x, i):
-        # channel i in physical units (degC for temperatures)
-        return x[:, i] * self.std[i] + self.mean[i] - self.offset
+        # temperature channel i in degC
+        return self.denormalized(x, i) - self.offset
 
     def derived(self, x):
         raise NotImplementedError
@@ -69,17 +77,32 @@ class _DerivedTargetLoss(nn.Module):
 
 class VPDLoss(_DerivedTargetLoss):
     # vapour pressure deficit in kPa (FAO-56) from the channels named by
-    # --vpd-data-types: 'T,Td' -> e0(T) - e0(Td), or
-    # 'Tmax,Tmin,Td' -> (e0(Tmax) + e0(Tmin)) / 2 - e0(Td)
+    # --vpd-data-types, humidity channel last. With --vpd-humidity dewpoint
+    # (default): 'T,Td' -> e0(T) - e0(Td), 'Tmax,Tmin,Td' ->
+    # (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) (Eqs. 11, 12, 14). With
+    # --vpd-humidity relative_humidity: 'T,RH' or 'Tmax,Tmin,RH' (RH in %)
+    # -> es * (1 - RH / 100) (Eq. 19)
     def __init__(self, train_stats=None, valid=True):
         names = list(getattr(cfg, "vpd_data_types", None) or [])
+        self.humidity = getattr(cfg, "vpd_humidity", None) or "dewpoint"
+        assert self.humidity in ("dewpoint", "relative_humidity"), (
+            "--vpd-humidity must be 'dewpoint' or 'relative_humidity', got {}".format(
+                self.humidity
+            )
+        )
+        hum = "Td" if self.humidity == "dewpoint" else "RH"
         assert len(names) in (2, 3), (
-            "--vpd-data-types must be 'T,Td' or 'Tmax,Tmin,Td', got {}".format(names)
+            "--vpd-data-types must be 'T,{0}' or 'Tmax,Tmin,{0}', got {1}".format(hum, names)
         )
         super().__init__(names, "vpd", train_stats, valid)
 
     def derived(self, x):
         temps = [self.physical(x, i).clamp(T_MIN_C, T_MAX_C) for i in self.idx[:-1]]
+        if self.humidity == "relative_humidity":
+            # no clamp on RH: bound it in the model (--min-bounds/--max-bounds
+            # 0/100) so the loss keeps its gradient everywhere
+            rh = self.denormalized(x, self.idx[-1])
+            return vapour_pressure_deficit_from_rh(temps, rh, clip=False)
         tdew = self.physical(x, self.idx[-1]).clamp(T_MIN_C, T_MAX_C)
         return vapour_pressure_deficit(temps, tdew, clip=False)
 

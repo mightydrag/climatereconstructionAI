@@ -150,6 +150,8 @@ UPPER_ATMO = ["rh850","v850","u850","t850","geopot700", "mslp"]
 SOIL_STATIC = ["orography","vwp","vtso"]
 THERMO = ["t2max", "t2min", "dewpoint",
           "mslp", "u", "v", "tp"]
+THERMO_RH = ["t2max", "t2min", "relative_humidity",
+             "mslp", "u", "v", "tp"]
 SEASON = ["doysin", "doycos"]
 OLD_DRIVERS = ["t2m", "relative_humidity", "surface_pressure", "wind_speed", "wind_direction"]
  
@@ -312,6 +314,15 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+
+    # Same with relative humidity instead of dewpoint: Tmin <= Tmax by the
+    # midpoint/range parameterization, 0 <= RH <= 100 by the sigmoid bound
+    # (the temperatures must stay unbounded), so 0 <= VPD <= es by construction;
+    # the vpd_valid term trains on VPD = es * (1 - RH/100) (FAO-56 Eq. 19)
+    "vpd-ger-daily-joint-rh": exp(["t2max", "t2min", "relative_humidity"], THERMO_RH, box="ger",
+        window=(1, 1), loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", min_bounds="-inf,-inf,0", max_bounds="inf,inf,100",
+        vpd_data_types="2tmax,2tmin,2r", vpd_humidity="relative_humidity", temperature_unit="K"),
  
     # ---------------- Germany box ----------------
     "t2m-all_var-daily":      exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
@@ -625,7 +636,7 @@ def experiment_fingerprint(key, cfg):
     """Hash over everything that defines the experiment (same -> same run name)."""
     spec = {
         "config_key": key,
-        "targets": cfg["target_vars"],
+        "targets": cfg.get("target", key),
         "input_vars": cfg["input_vars"],
         "static_vars": cfg.get("static_vars", []),
         "model": model_params(cfg),
@@ -699,12 +710,16 @@ def model_block(m, for_eval=False):
         elif isinstance(val, bool):
             if val:
                 lines.append(flag)
-        elif isinstance(val, (list, tuple)):
-            lines.append(f"{flag} {','.join(str(v) for v in val)}")
-        elif isinstance(val, dict):
-            lines.append(f"{flag} {','.join(f'{k},{v}' for k, v in val.items())}")
         else:
-            lines.append(f"{flag} {val}")
+            if isinstance(val, (list, tuple)):
+                txt = ",".join(str(v) for v in val)
+            elif isinstance(val, dict):
+                txt = ",".join(f"{k},{v}" for k, v in val.items())
+            else:
+                txt = str(val)
+            # argparse reads a value starting with "-" (e.g. "-inf,-inf,0")
+            # as the next option, so such values are attached with "="
+            lines.append(f"{flag}={txt}" if txt.startswith("-") else f"{flag} {txt}")
         if key in ("dataset_name", "loss_criterion", "save_model_interval"):
             lines.append("")
     while lines and lines[-1] == "":

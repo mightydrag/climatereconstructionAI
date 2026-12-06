@@ -154,9 +154,9 @@ def set_lambdas():
         lambda_dict["hurdle_gamma_valid"] = 6.0
 
     elif loss_criterion == 15:
-        # joint temperature/dewpoint targets: L1 on the valid region plus the
-        # FAO-56 vapour pressure deficit derived from them
-        # (requires --vpd-data-types)
+        # joint temperature/dewpoint (or relative humidity, --vpd-humidity)
+        # targets: L1 on the valid region plus the FAO-56 vapour pressure
+        # deficit derived from them (requires --vpd-data-types)
         lambda_dict["valid"] = 1.0
         lambda_dict["vpd_valid"] = 1.0
 
@@ -766,8 +766,8 @@ def set_train_args(arg_file=None):
         "4=precipitation-weighted hole loss, 5/8=precipitation-weighted + Bernoulli, "
         "9/10=two-stage Bernoulli-Gamma, 11/12=gamma, 13/14=hurdle-gamma "
         "distributional head, 15=L1 + FAO-56 vapour pressure deficit for joint "
-        "temperature/dewpoint targets; individual loss terms (e.g. vpd_valid, "
-        "dtr_valid for the diurnal temperature range) can also be "
+        "temperature/dewpoint or temperature/relative-humidity targets; "
+        "individual loss terms (e.g. vpd_valid, dtr_valid for the diurnal temperature range) can also be "
         "set via --lambda-loss)",
     )
     arg_parser.add_argument(
@@ -882,7 +882,18 @@ def set_train_args(arg_file=None):
         "loss ('vpd'/'vpd_valid', loss-criterion 15), dewpoint last: "
         "'T,Td' -> VPD = e0(T) - e0(Td), or 'Tmax,Tmin,Td' -> "
         "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
-        "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
+        "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14). With --vpd-humidity "
+        "relative_humidity the last entry is relative humidity in %%: 'T,RH' or "
+        "'Tmax,Tmin,RH' -> VPD = es * (1 - RH / 100) (Eq. 19)",
+    )
+    arg_parser.add_argument(
+        "--vpd-humidity",
+        choices=("dewpoint", "relative_humidity"),
+        default="dewpoint",
+        help="Humidity variable given last in --vpd-data-types: dewpoint "
+        "(default) or daily-mean relative humidity in %%. Bound a relative "
+        "humidity target with --min-bounds/--max-bounds (0 and 100) so "
+        "0 <= VPD <= es holds by construction",
     )
     arg_parser.add_argument(
         "--val-metrics",
