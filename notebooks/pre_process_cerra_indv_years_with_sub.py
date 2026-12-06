@@ -66,6 +66,16 @@ OPTIONS
                                -selyear, e.g. --split-shift 1hour (same
                                syntax as --shift-time). Do not also pass
                                --shift-time, or data is shifted twice.
+    --from-01deg DIR           use ALREADY-PROCESSED daily files on the 0.1deg
+                               grid as input instead of the native subdaily
+                               downloads (pattern --from-01deg-pattern, default
+                               cerra_dm_{name}_{year}_{tag}_01deg.nc, tokens
+                               {name}/{year}/{tag}) -- e.g. processed tmin/tmax/
+                               dewpoint to derive VPD from them. Step 1 becomes a
+                               plain copy (no remap), products are written on the
+                               0.1deg grid (_01deg and _ger_01deg), the coarse-grid
+                               step is skipped. Not combinable with --split-from,
+                               --static or --interval.
 
   temporal products
     --subdaily                 ALSO write outputs at the original subdaily
@@ -727,6 +737,14 @@ class Cfg:
     orog_file: Path = Path()
     orog_var: str = ""
     orog_max: float | None = None    # --orog-max: mask out cells ABOVE this elevation (m)
+    proc_dir: Path | None = None     # --from-01deg: dir with processed daily 0.1deg input files
+    proc_pattern: str = "cerra_dm_{name}_{year}_{tag}_01deg.nc"
+
+    @property
+    def proc_mode(self) -> bool:
+        """--from-01deg: inputs are already-processed daily files on the 0.1deg
+        grid; step 1 is a plain copy and products are written on the 0.1deg grid"""
+        return self.proc_dir is not None
 
     @property
     def remap_step1(self) -> str:
@@ -1062,9 +1080,12 @@ class YearJob:
     def __init__(self, cfg: Cfg, year: int):
         self.c, self.year, self.pre = cfg, year, f"[{year}]"
         t = cfg.tmp_dir
-        self.in005 = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_005deg_clean.nc"
-        self.inGER = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_gerbox_005deg.nc"
-        self.inGM = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_germ_005deg.nc"
+        # in proc mode the "intermediate" is the processed 0.1deg file (attribute
+        # name kept so all downstream steps work unchanged)
+        gsfx = "01deg" if cfg.proc_mode else "005deg"
+        self.in005 = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_{gsfx}_clean.nc"
+        self.inGER = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_gerbox_{gsfx}.nc"
+        self.inGM = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_germ_{gsfx}.nc"
         if cfg.der_mode:
             self.der_in = t / f"cerra_{cfg.var}_from_{cfg.rv1}_{cfg.rv2}_{year}_native.nc"
         elif cfg.depth_avg:
@@ -1109,6 +1130,9 @@ class YearJob:
 
     def suffixes(self) -> list[str]:
         c = self.c
+        if c.proc_mode:
+            # input is already on the 0.1deg grid: base product _01deg (+ crop)
+            return ["_ger_01deg"] if c.ger_only else ["_01deg", "_ger_01deg"]
         coarse = [s for s, _ in c.coarse_grids()]
         if c.ger_only:
             s = ["_ger"] + [f"_ger{x}" for x in coarse]
@@ -1173,6 +1197,17 @@ class YearJob:
             if p.exists():
                 return p
         return None
+
+    def locate_processed(self, name: str) -> Path | None:
+        """--from-01deg: an already-processed daily file on the 0.1deg grid;
+        pattern tokens {name} {year} {tag} are resolved against proc_dir."""
+        pat = (self.c.proc_pattern.replace("{name}", name)
+               .replace("{year}", str(self.year))
+               .replace("{tag}", self.c.tag))
+        hits = sorted(Path(self.c.proc_dir).glob(pat))
+        return hits[0] if hits else None
+
+    # (locate_processed is only called in proc_mode, i.e. proc_dir is set)
 
     def stage_split(self, extra: list = None) -> Path | None:
         """Extract one clean year from multi-year chunk files (--split-from / mislabeled inputs)."""
@@ -1239,10 +1274,12 @@ class YearJob:
 
         # inputs
         staged: Path | None = None
+        locate = self.locate_processed if c.proc_mode else self.locate
         if c.der_mode:
-            f1, f2 = self.locate(c.rv1), self.locate(c.rv2)
+            f1, f2 = locate(c.rv1), locate(c.rv2)
             if not f1 or not f2:
-                self.issue(f"'{c.rv1}' or '{c.rv2}' input not found in {', '.join(map(str, c.in_dirs))}")
+                where = str(c.proc_dir) if c.proc_mode else ', '.join(map(str, c.in_dirs))
+                self.issue(f"'{c.rv1}' or '{c.rv2}' input not found in {where}")
                 return False
             n1, n2 = ntime(f1), ntime(f2)
             if n1 != n2:
@@ -1250,10 +1287,10 @@ class YearJob:
                 return False
             src = f1
         else:
-            src = self.locate(c.var_in)
+            src = locate(c.var_in)
             f1 = f2 = None
             located = src is not None
-            if src:
+            if src and not c.proc_mode:
                 src, staged = self.check_year(src)   # select the right year/dates
                 c = self.c
             if not located and not src and not staged and c.split_from:
@@ -1277,7 +1314,16 @@ class YearJob:
             self.log(f"DRY: staged year assumed complete hourly input ({nts_in} steps)")
         else:
             nts_in = ntime(src) or 0
-        if nts_in and nts_in % diy == 0:
+        if c.proc_mode:
+            # processed input is already a daily 0.1deg product: 365 steps
+            if nts_in not in (365, 366):
+                self.issue(f"--from-01deg: {Path(src).name} has {nts_in} timesteps, "
+                           f"expected a daily year (365)")
+                return False
+            spd, e = 1, 365
+            self.log(f"   processed 0.1deg input ({nts_in} daily steps) -> products "
+                     f"with 365 steps on the 0.1deg grid")
+        elif nts_in and nts_in % diy == 0:
             spd = nts_in // diy; e = 365 * spd
         elif nts_in and nts_in % 365 == 0:
             spd = nts_in // 365; e = nts_in
@@ -1355,23 +1401,40 @@ class YearJob:
             if need_sort is None:
                 need_sort = not is_sorted(step1_src)
                 self.log(f"   input timestamps {'NOT sorted -> sorting once' if need_sort else 'already sorted'}")
-            # --step1-remapbil: native-grid method (bilinear); steps 3/4 keep c.remap
-            args = [f"remap{c.remap_step1},{c.g005}", "-del29feb"] + (["-sorttimestamp"] if need_sort else []) + c.shift_args
-            if c.shift:
-                self.log(f"   shifting timestamps by {c.shift} (--shift-time)")
-            if c.out_var_exp and not c.der_mode and not c.depth_avg:
-                old = first_name(step1_src)
-                if old and old != c.out_var:
-                    args = [f"chname,{old},{c.out_var}", *args]   # rename runs after remap
-                    self.log(f"   renaming variable '{old}' -> '{c.out_var}' (--out-var)")
-                elif old is None and not dry():
-                    self.issue(f"cannot read the variable name of {step1_src} -- rename to '{c.out_var}' skipped")
-            self.log(f"step 1/4: remap{c.remap_step1} -> 0.05deg (grid {c.g005})")
-            with heavy_slot(self.pre):        # --parallel-heavy gates the memory-heavy remap
-                ok = cdo("remap to 0.05deg", args, [step1_src], self.in005, self.pre)
-            if not ok:
-                self.issue("step 1 failed (remap to 0.05deg)")
-                return False
+            if c.proc_mode:
+                # --from-01deg: the input is already a daily 0.1deg product ->
+                # plain copy (+ sort / shift / rename), no remap, no del29feb
+                args = (["-sorttimestamp"] if need_sort else []) + c.shift_args + ["copy"]
+                if c.out_var_exp and not c.der_mode and not c.depth_avg:
+                    old = first_name(step1_src)
+                    if old and old != c.out_var:
+                        args = [f"chname,{old},{c.out_var}", *args]
+                        self.log(f"   renaming variable '{old}' -> '{c.out_var}' (--out-var)")
+                if c.shift:
+                    self.log(f"   shifting timestamps by {c.shift} (--shift-time)")
+                self.log("step 1: processed 0.1deg input -> intermediate (copy, no remap)")
+                ok = cdo("copy processed 0.1deg input", args, [step1_src], self.in005, self.pre)
+                if not ok:
+                    self.issue("step 1 failed (copy of processed 0.1deg input)")
+                    return False
+            else:
+                # --step1-remapbil: native-grid method (bilinear); steps 3/4 keep c.remap
+                args = [f"remap{c.remap_step1},{c.g005}", "-del29feb"] + (["-sorttimestamp"] if need_sort else []) + c.shift_args
+                if c.shift:
+                    self.log(f"   shifting timestamps by {c.shift} (--shift-time)")
+                if c.out_var_exp and not c.der_mode and not c.depth_avg:
+                    old = first_name(step1_src)
+                    if old and old != c.out_var:
+                        args = [f"chname,{old},{c.out_var}", *args]   # rename runs after remap
+                        self.log(f"   renaming variable '{old}' -> '{c.out_var}' (--out-var)")
+                    elif old is None and not dry():
+                        self.issue(f"cannot read the variable name of {step1_src} -- rename to '{c.out_var}' skipped")
+                self.log(f"step 1/4: remap{c.remap_step1} -> 0.05deg (grid {c.g005})")
+                with heavy_slot(self.pre):        # --parallel-heavy gates the memory-heavy remap
+                    ok = cdo("remap to 0.05deg", args, [step1_src], self.in005, self.pre)
+                if not ok:
+                    self.issue("step 1 failed (remap to 0.05deg)")
+                    return False
         if not dry():
             self.log(f"   intermediate: {self.in005} ({hsize(self.in005)})")
         clean_axes(self.in005, self.pre)
@@ -1390,17 +1453,23 @@ class YearJob:
         mgm = ["-ifthen", str(c.mask_gm)] if (c.land_only and c.ger_only) else []
 
         ok_all = True
-        # step 2: temporal products on 0.05deg
+        # step 2: temporal products on the base grid (0.05deg, or 0.1deg in --from-01deg mode)
+        gsfx = "01deg" if c.proc_mode else "05deg"
         for p in prods:
             if c.ger_only:
-                ok_all &= self.make(p.id, p.expts, "_ger", f"step 2: {p.id} Germany 0.05deg",
+                gsuf = "_ger_01deg" if c.proc_mode else "_ger"
+                ok_all &= self.make(p.id, p.expts, gsuf, f"step 2: {p.id} Germany {gsfx}",
                                     [p.op, *mfine], [self.inGER])
             else:
-                ok_all &= self.make(p.id, p.expts, "", f"step 2: {p.id} 0.05deg",
+                bsuf = "_01deg" if c.proc_mode else ""
+                ok_all &= self.make(p.id, p.expts, bsuf, f"step 2: {p.id} {gsfx}",
                                     [p.op, *mfine], [self.in005])
 
         # step 3: coarse grids (optional 0.1deg + the usual 1deg/2deg)
-        if c.coarse_grids():
+        # (skipped in --from-01deg mode: the input already IS the 0.1deg product)
+        if c.proc_mode:
+            self.log("   step 3 skipped: --from-01deg input is already on the 0.1deg grid")
+        elif c.coarse_grids():
             for p in prods:
                 if c.ger_only:
                     ok_all &= self.coarse_ger_only(p, mgm)
@@ -1416,8 +1485,10 @@ class YearJob:
 
         # step 4: Germany crops (non germany-only)
         if not c.ger_only:
+            base0 = "_01deg" if c.proc_mode else ""
             for p in prods:
-                pairs = [("_ger", "")] + [(f"_ger{suf}", suf) for suf, _ in c.coarse_grids()]
+                pairs = [("_ger_01deg" if c.proc_mode else "_ger", base0)] + (
+                    [] if c.proc_mode else [(f"_ger{suf}", suf) for suf, _ in c.coarse_grids()])
                 for suf, base in pairs:
                     if self.prod_done(p.id, suf, p.expts):
                         continue
@@ -1737,6 +1808,18 @@ def parse_args() -> tuple[Cfg, int]:
                     help="cdo -shifttime applied to the chunks BEFORE -selyear (same syntax as "
                          "--shift-time), e.g. --split-shift 1hour undoes the +1h CDS GRIB "
                          "valid-time offset while cutting clean years")
+    ap.add_argument("--from-01deg", type=Path, default=None, metavar="DIR",
+                    help="use ALREADY-PROCESSED daily files on the 0.1deg grid as input "
+                         "(pattern --from-01deg-pattern in DIR, default "
+                         "cerra_dm_{name}_{year}_{tag}_01deg.nc) instead of the native "
+                         "subdaily downloads -- e.g. processed tmin/tmax/dewpoint to derive "
+                         "VPD from them. Step 1 becomes a plain copy (no remap), products "
+                         "are written on the 0.1deg grid (_01deg, _ger_01deg) and the "
+                         "coarse-grid step is skipped")
+    ap.add_argument("--from-01deg-pattern", default="cerra_dm_{name}_{year}_{tag}_01deg.nc",
+                    metavar="PATTERN",
+                    help="file name pattern for --from-01deg; tokens {name} {year} {tag} "
+                         "(default: cerra_dm_{name}_{year}_{tag}_01deg.nc)")
     ap.add_argument("--interval", type=int, default=0, metavar="HOURS",
                     help="n-hourly means; HOURS must divide 24")
     ap.add_argument("--var-in")
@@ -1857,6 +1940,15 @@ def parse_args() -> tuple[Cfg, int]:
             "-- timestamps are shifted TWICE; usually you want only one of them")
     if a.split_from and mode:
         die("--split-from is only supported in direct / depth-average modes")
+    if a.from_01deg:
+        if a.split_from:
+            die("--from-01deg cannot be combined with --split-from (processed files are per-year already)")
+        if a.static:
+            die("--from-01deg cannot be combined with --static")
+        if a.interval:
+            die("--from-01deg input is daily -- --interval is not possible")
+        if not a.from_01deg.is_dir() and not dry():
+            die(f"--from-01deg: {a.from_01deg} is not a directory")
 
     base = Path(os.environ.get("CERRA_BASE", "/work/uo1075/u244085/cerra_data"))
     lsm = a.lsm or Path(os.environ.get("CERRA_LSM_FILE",
@@ -1880,7 +1972,8 @@ def parse_args() -> tuple[Cfg, int]:
         out_var_exp=bool(a.out_var), shift=(a.shift_time or ""),
         split_from=(a.split_from or ""), split_shift=(a.split_shift or ""),
         lsm_file=lsm, lsm_var=a.lsm_var, lsm_thr=a.lsm_threshold,
-        orog_file=orog, orog_var=a.orog_var, orog_max=a.orog_max)
+        orog_file=orog, orog_var=a.orog_var, orog_max=a.orog_max,
+        proc_dir=a.from_01deg, proc_pattern=(a.from_01deg_pattern or ""))
     return cfg, max(1, a.max_parallel)
 
 
@@ -1903,6 +1996,7 @@ def main() -> int:
          f"depth_avg={cfg.depth_avg}{f' weights={cfg.dw}' if cfg.dw else ''}"
          f"{f' out_var={cfg.out_var}' if cfg.out_var != cfg.var else ''} "
          f"with01={cfg.with01} "
+         f"from01deg={cfg.proc_dir or 'off'} "
          f"force_data={cfg.force_data} force_mask={cfg.force_mask} thr={cfg.lsm_thr} "
          f"orog={'off' if not cfg.orog_on else f'max{cfg.orog_max:g}m (mask files only)'} "
          f"zip={os.environ.get('CERRA_ZIP') or 'off'} "
