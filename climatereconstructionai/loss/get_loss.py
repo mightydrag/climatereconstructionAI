@@ -80,10 +80,15 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
             loss_mask = loss_mask.unsqueeze(0).unsqueeze(2)
             loss_mask = loss_mask[:, cfg.recurrent_steps, :, :, :]
         data_dict['loss_mask'] = loss_mask
-        if loss_mask.shape[1] in (1, output.shape[1]):
+        if getattr(cfg, "hurdle_data_types", None):
+            # hurdle head: the output channels are distribution parameters
+            # (logit_p, k, mu), not values; multiplying them by the mask sets
+            # k = 0 outside the steady mask, which is an invalid gamma shape.
+            # The hurdle losses apply loss_mask themselves.
+            pass
+        elif loss_mask.shape[1] in (1, output.shape[1]):
             output = output * loss_mask
         else:
-            # e.g. hurdle outputs with several channels per target
             output = output * loss_mask.amin(dim=1, keepdim=True)
         gt = gt * loss_mask
     else:

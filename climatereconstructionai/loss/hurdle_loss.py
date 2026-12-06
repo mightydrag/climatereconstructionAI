@@ -69,6 +69,7 @@ class HurdleGammaLoss(nn.Module):
             bce = F.binary_cross_entropy_with_logits(logit_p, wet, reduction="none")
             occ = (hole * bce).sum() / hole.sum().clamp(min=1.0)
 
+            k = k.clamp_min(1e-3)  # guard: k must be > 0 everywhere, also on masked pixels
             gamma = torch.distributions.Gamma(k, k / mu.clamp_min(1e-6))
             nll = -gamma.log_prob(gt_ch.clamp_min(1e-6))
             weight = hole * wet
@@ -116,6 +117,7 @@ class HurdleGammaLossValid(nn.Module):
             bce = F.binary_cross_entropy_with_logits(logit_p, wet, reduction="none")
             occ = (valid * bce).sum() / valid.sum().clamp(min=1.0)
 
+            k = k.clamp_min(1e-3)  # guard: k must be > 0 everywhere, also on masked pixels
             gamma = torch.distributions.Gamma(k, k / mu.clamp_min(1e-6))
             nll = -gamma.log_prob(gt_ch.clamp_min(1e-6))
             weight = valid * wet
