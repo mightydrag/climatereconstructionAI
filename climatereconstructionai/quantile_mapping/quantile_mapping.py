@@ -86,13 +86,19 @@ def _jitter_trace(x, trace, rng):
     # (2015). Without this, the run of zeros forms a flat segment in the
     # empirical CDF: all dry values map to the single tau at its upper end,
     # so if the driving data has fewer wet days than the reference, every dry
-    # day becomes the same small positive amount (drizzle on all days). NaN
-    # stays NaN. Returns a copy.
+    # day becomes the same small positive amount (drizzle on all days).
+    # x is (time, cells). One random value is drawn per time step and shared
+    # by all dry cells of that step, so the dry cells of a day move together
+    # through their dry segments: when dry days have to become wet, whole
+    # areas with similar dry fractions switch together instead of a speckle
+    # of independently wet cells. Across time steps the values stay uniform,
+    # so each cell's quantiles are unchanged. NaN stays NaN. Returns a copy.
     if trace <= 0:
         return x
     x = np.array(x, dtype=np.float64, copy=True)
     dry = x < trace  # False for NaN
-    x[dry] = rng.uniform(_JITTER_MIN, trace, size=int(dry.sum()))
+    u = rng.uniform(_JITTER_MIN, trace, size=(x.shape[0],) + (1,) * (x.ndim - 1))
+    x[dry] = np.broadcast_to(u, x.shape)[dry]
     return x
 
 

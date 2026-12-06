@@ -125,6 +125,23 @@ def test_trace_adapts_wet_day_frequency(ref_wet, mod_wet):
     assert np.unique(corrected[mod == 0]).size > 1 or np.all(corrected[mod == 0] == 0)
 
 
+def test_trace_jitter_spatially_coherent():
+    # identical series in every cell -> identical transfer functions; with
+    # one jitter value per day shared by all cells, a model-dry day must
+    # become wet (or stay dry) in all cells together, not as a speckle
+    ref1 = _intermittent(0.8, n_lat=1, n_lon=1, seed=1)
+    mod1 = _intermittent(0.6, n_lat=1, n_lon=1, seed=2)
+    ref = np.repeat(np.repeat(ref1, 3, axis=1), 4, axis=2)
+    mod = np.repeat(np.repeat(mod1, 3, axis=1), 4, axis=2)
+    qdm = QuantileDeltaMapping(["pr"], seed=0)
+    qdm.fit("pr", ref, mod)
+    corrected = qdm.apply("pr", mod)
+    dry_days = mod[:, 0, 0] == 0
+    wet = corrected[dry_days] > 0
+    assert wet.any() and not wet.all()  # some dry days became wet
+    assert np.all(wet.all(axis=(1, 2)) | ~wet.any(axis=(1, 2)))
+
+
 def test_trace_zero_keeps_previous_behavior():
     # trace=0: exact zeros are not jittered; with a reference wetter than the
     # model, all model-dry days map to one value (the old, documented issue)
