@@ -6,7 +6,12 @@ import numpy as np
 
 DEFAULT_PRECIP_NAMES = ("tp", "precip", "pr", "prate")
 DEFAULT_N_QUANTILES = 101
+# Trace threshold for ratio (precipitation) variables, in the units of the
+# data (mm/day for daily totals). Values below it are treated as dry and
+# jittered before fitting/applying (Cannon et al. 2015); see _jitter_trace.
+DEFAULT_TRACE = 0.05
 _EPS = 1e-12
+_JITTER_MIN = float(np.sqrt(np.finfo(np.float64).eps))
 
 QDM_REFERENCE = (
     "Cannon, A. J., Sobie, S. R., & Murdock, T. Q. (2015). Bias correction of "
@@ -75,6 +80,44 @@ def _interp_per_cell(x, xp, fp, clip=True, time_chunk=128, cell_chunk=4096):
     return out
 
 
+def _jitter_trace(x, trace, rng):
+    # Replace values below the trace threshold (dry days, including exact
+    # zeros) with uniform random values in (0, trace), as in Cannon et al.
+    # (2015). Without this, the run of zeros forms a flat segment in the
+    # empirical CDF: all dry values map to the single tau at its upper end,
+    # so if the driving data has fewer wet days than the reference, every dry
+    # day becomes the same small positive amount (drizzle on all days).
+    # x is (time, cells). One random value is drawn per time step and shared
+    # by all dry cells of that step, so the dry cells of a day move together
+    # through their dry segments: when dry days have to become wet, whole
+    # areas with similar dry fractions switch together instead of a speckle
+    # of independently wet cells. Across time steps the values stay uniform,
+    # so each cell's quantiles are unchanged. NaN stays NaN. Returns a copy.
+    if trace <= 0:
+        return x
+    x = np.array(x, dtype=np.float64, copy=True)
+    dry = x < trace  # False for NaN
+    u = rng.uniform(_JITTER_MIN, trace, size=(x.shape[0],) + (1,) * (x.ndim - 1))
+    x[dry] = np.broadcast_to(u, x.shape)[dry]
+    return x
+
+
+def _warn_if_trace_units_suspicious(data_type, x, trace):
+    # A trace in mm/day applied to data in kg m-2 s-1 (or m) would mark almost
+    # everything as dry; flag that instead of silently zeroing the field.
+    if trace <= 0:
+        return
+    wet = x[np.isfinite(x) & (x > 0)]
+    if wet.size and np.quantile(wet, 0.99) < 10.0 * trace:
+        warnings.warn(
+            "QDM trace threshold {} for '{}' is large relative to the data "
+            "(99th percentile of positive values: {:.3g}). Check that the data "
+            "is in the trace units (e.g. mm/day), or set trace=0 to disable "
+            "the dry-day handling.".format(trace, data_type, np.quantile(wet, 0.99)),
+            RuntimeWarning,
+        )
+
+
 class QuantileDeltaMapping:
     """Univariate quantile delta mapping (QDM) per grid cell and variable.
 
@@ -84,6 +127,13 @@ class QuantileDeltaMapping:
       additive (interval) variables: F_ref_hist^-1(tau) + F_mod_fut^-1(tau) - F_mod_hist^-1(tau)
       multiplicative (ratio) variables: F_ref_hist^-1(tau) * F_mod_fut^-1(tau) / F_mod_hist^-1(tau)
     With mod_fut = mod_hist this reduces to empirical quantile mapping (EQM).
+
+    Dry days of ratio variables follow Cannon et al. (2015): values below the
+    trace threshold are replaced by uniform random values in (0, trace) in the
+    reference, model and application data before the quantiles are computed
+    and before a value is mapped, and corrected values below the trace are set
+    back to zero. This lets the correction adapt the wet-day frequency in both
+    directions. trace=0 disables it (pre-trace behavior).
 
     Typical use case: a model trained on a reference dataset (e.g. CERRA) is
     driven with another dataset (e.g. MPI-GE). QDM is fitted on the overlap
@@ -98,7 +148,17 @@ class QuantileDeltaMapping:
         group_by_month=False,
         ratio=None,
         precip_names=DEFAULT_PRECIP_NAMES,
+        trace=DEFAULT_TRACE,
+        seed=None,
     ):
+        """
+        trace: dry-day threshold for ratio variables, in the data's units
+            (mm/day for daily totals); a float applied to every ratio
+            variable, or a dict {data_type: float}. Ignored (0) for additive
+            variables. 0 disables the dry-day handling.
+        seed: seed of the random generator used for the trace jitter, for
+            reproducible corrections.
+        """
         self.data_types = list(data_types)
         self.n_quantiles = int(n_quantiles)
         self.tau = (np.arange(self.n_quantiles) + 0.5) / self.n_quantiles
@@ -110,6 +170,14 @@ class QuantileDeltaMapping:
         self.ratio = {
             dt: bool(ratio.get(dt, dt in self.precip_names)) for dt in self.data_types
         }
+        if not isinstance(trace, dict):
+            trace = {dt: trace for dt in self.data_types}
+        self.trace = {
+            dt: float(trace.get(dt, 0.0) or 0.0) if self.ratio[dt] else 0.0
+            for dt in self.data_types
+        }
+        self.seed = seed
+        self._rng = np.random.default_rng(seed)
         self.n_lat = None
         self.n_lon = None
         self.q_ref = {}
@@ -169,6 +237,13 @@ class QuantileDeltaMapping:
             f_groups = _group_indices(fut_time, mod_fut.shape[0], self.group_by_month)
         else:
             f, f_groups = m, groups
+        trace = self.trace[data_type]
+        if trace > 0:
+            _warn_if_trace_units_suspicious(data_type, r, trace)
+            _warn_if_trace_units_suspicious(data_type, m, trace)
+            r = _jitter_trace(r, trace, self._rng)
+            m = _jitter_trace(m, trace, self._rng)
+            f = m if mod_fut is None else _jitter_trace(f, trace, self._rng)
         self.q_ref[data_type] = self._quantiles_per_group(r, groups)
         self.q_mod[data_type] = self._quantiles_per_group(m, groups)
         self.q_fut[data_type] = self._quantiles_per_group(f, f_groups)
@@ -189,6 +264,8 @@ class QuantileDeltaMapping:
         groups = _group_indices(time, x.shape[0], self.group_by_month)
         ncell = x.shape[1] * x.shape[2]
         x2d = x.reshape(x.shape[0], ncell)
+        trace = self.trace.get(data_type, 0.0)
+        x2d = _jitter_trace(x2d, trace, self._rng)
         out = np.full_like(x2d, np.nan)
         tau_grid = np.broadcast_to(self.tau[None, :], (ncell, self.n_quantiles))
         for g in range(self.n_groups):
@@ -207,6 +284,8 @@ class QuantileDeltaMapping:
                 denom = np.where(q_mod_at > _EPS, q_mod_at, 1.0)
                 r = np.where(q_mod_at > _EPS, q_fut_at / denom, 1.0)
                 corr = np.maximum(q_ref_at * r, 0.0)
+                if trace > 0:
+                    corr = np.where(corr < trace, 0.0, corr)
             else:
                 corr = q_ref_at + (q_fut_at - q_mod_at)
             out[sel] = corr
@@ -226,6 +305,8 @@ class QuantileDeltaMapping:
             "n_lon": self.n_lon,
             "ratio": self.ratio,
             "precip_names": list(self.precip_names),
+            "trace": self.trace,
+            "seed": self.seed,
             "reference": QDM_REFERENCE,
         }
         arrays = {"meta": np.array(json.dumps(meta)), "tau": self.tau}
@@ -247,6 +328,10 @@ class QuantileDeltaMapping:
                 group_by_month=meta["group_by_month"],
                 ratio=meta["ratio"],
                 precip_names=meta.get("precip_names", DEFAULT_PRECIP_NAMES),
+                # files fitted before the trace handling have no "trace" key:
+                # keep their original (no jitter) behavior
+                trace=meta.get("trace", 0.0),
+                seed=meta.get("seed"),
             )
             qdm.tau = npz["tau"]
             qdm.n_lat = meta["n_lat"]
@@ -295,6 +380,8 @@ def fit_qdm_from_netcdf(
     n_quantiles=DEFAULT_N_QUANTILES,
     group_by_month=False,
     precip_names=DEFAULT_PRECIP_NAMES,
+    trace=DEFAULT_TRACE,
+    seed=None,
 ):
     """Fit QDM from NetCDF files and save the transfer functions to out_path (.npz).
 
@@ -302,6 +389,8 @@ def fit_qdm_from_netcdf(
     mod_files: driving dataset (e.g. MPI-GE historical) over the same period.
     mod_fut_files: optional driving dataset of the application period (e.g.
     MPI-GE scenario) used for the QDM delta; defaults to mod_files (EQM).
+    trace: dry-day threshold for precipitation variables in the data's units
+    (default 0.05, i.e. mm/day for daily totals; 0 disables it).
     """
     hist_period = _parse_period(hist_period)
     fut_period = _parse_period(fut_period) if fut_period is not None else hist_period
@@ -310,6 +399,8 @@ def fit_qdm_from_netcdf(
         n_quantiles=n_quantiles,
         group_by_month=group_by_month,
         precip_names=precip_names,
+        trace=trace,
+        seed=seed,
     )
     for dt in data_types:
         ref = _open_stack(ref_files, dt, hist_period)
@@ -368,6 +459,8 @@ def main(argv=None):
     fitp.add_argument("--fut-period", default=None, help="Application period YYYY or YYYY-YYYY (default: --hist-period)")
     fitp.add_argument("--n-quantiles", type=int, default=DEFAULT_N_QUANTILES)
     fitp.add_argument("--group-by-month", action="store_true", help="Fit separate transfer functions per calendar month")
+    fitp.add_argument("--trace", type=float, default=DEFAULT_TRACE, help="Dry-day threshold for precipitation variables in the data's units (default 0.05, i.e. mm/day for daily totals). Values below it are jittered before fitting/applying and set to 0 after correction (Cannon et al. 2015); 0 disables it")
+    fitp.add_argument("--seed", type=int, default=None, help="Random seed of the trace jitter (stored in the .npz for reproducible corrections)")
     fitp.add_argument("--out", required=True, help="Output .npz file with the fitted transfer functions")
 
     app = sub.add_parser("apply", help="Apply a fitted QDM to a NetCDF file")
@@ -388,6 +481,8 @@ def main(argv=None):
             fut_period=args.fut_period,
             n_quantiles=args.n_quantiles,
             group_by_month=args.group_by_month,
+            trace=args.trace,
+            seed=args.seed,
         )
     else:
         apply_qdm_to_netcdf(args.in_path, args.out, args.qdm, data_types=args.vars)

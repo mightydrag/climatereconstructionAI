@@ -99,6 +99,108 @@ def test_save_load_roundtrip(tmp_path):
     )
 
 
+def _intermittent(wet_frac, n_time=6000, n_lat=3, n_lon=2, seed=0):
+    rng = np.random.default_rng(seed)
+    shape = (n_time, n_lat, n_lon)
+    x = rng.gamma(0.8, 4.0, shape)
+    x[rng.random(shape) > wet_frac] = 0.0
+    return x
+
+
+@pytest.mark.parametrize("ref_wet,mod_wet", [(0.6, 0.8), (0.8, 0.6)])
+def test_trace_adapts_wet_day_frequency(ref_wet, mod_wet):
+    # Both directions: a driving model with too many and with too few wet
+    # days must end up with the reference wet-day frequency. Without the
+    # trace jitter the second case turned every dry day into drizzle.
+    ref = _intermittent(ref_wet, seed=1)
+    mod = _intermittent(mod_wet, seed=2)
+    qdm = QuantileDeltaMapping(["pr"], seed=0)
+    qdm.fit("pr", ref, mod)
+    corrected = qdm.apply("pr", mod)
+    wet_corr = (corrected > 0).mean(axis=0)
+    wet_ref = (ref >= qdm.trace["pr"]).mean(axis=0)
+    np.testing.assert_allclose(wet_corr, wet_ref, atol=0.03)
+    assert np.all(corrected >= 0)
+    # no constant drizzle value on the model's dry days
+    assert np.unique(corrected[mod == 0]).size > 1 or np.all(corrected[mod == 0] == 0)
+
+
+def test_trace_jitter_spatially_coherent():
+    # identical series in every cell -> identical transfer functions; with
+    # one jitter value per day shared by all cells, a model-dry day must
+    # become wet (or stay dry) in all cells together, not as a speckle
+    ref1 = _intermittent(0.8, n_lat=1, n_lon=1, seed=1)
+    mod1 = _intermittent(0.6, n_lat=1, n_lon=1, seed=2)
+    ref = np.repeat(np.repeat(ref1, 3, axis=1), 4, axis=2)
+    mod = np.repeat(np.repeat(mod1, 3, axis=1), 4, axis=2)
+    qdm = QuantileDeltaMapping(["pr"], seed=0)
+    qdm.fit("pr", ref, mod)
+    corrected = qdm.apply("pr", mod)
+    dry_days = mod[:, 0, 0] == 0
+    wet = corrected[dry_days] > 0
+    assert wet.any() and not wet.all()  # some dry days became wet
+    assert np.all(wet.all(axis=(1, 2)) | ~wet.any(axis=(1, 2)))
+
+
+def test_trace_zero_keeps_previous_behavior():
+    # trace=0: exact zeros are not jittered; with a reference wetter than the
+    # model, all model-dry days map to one value (the old, documented issue)
+    ref = _intermittent(0.8, seed=1)
+    mod = _intermittent(0.6, seed=2)
+    qdm = QuantileDeltaMapping(["pr"], trace=0.0)
+    qdm.fit("pr", ref, mod)
+    corrected = qdm.apply("pr", mod)
+    vals = np.unique(corrected[:, 0, 0][mod[:, 0, 0] == 0])
+    assert vals.size == 1 and vals[0] > 0
+
+
+def test_trace_ignored_for_additive_variables():
+    qdm = QuantileDeltaMapping(["tas"], ratio={"tas": False}, trace=0.05)
+    assert qdm.trace["tas"] == 0.0
+
+
+def test_trace_seed_reproducible_and_saved(tmp_path):
+    ref = _intermittent(0.7, seed=1)
+    mod = _intermittent(0.5, seed=2)
+    qdm = QuantileDeltaMapping(["pr"], trace=0.1, seed=42)
+    qdm.fit("pr", ref, mod)
+    path = str(tmp_path / "qdm.npz")
+    qdm.save(path)
+    a = load_qdm(path).apply("pr", mod)
+    b = load_qdm(path).apply("pr", mod)
+    np.testing.assert_array_equal(a, b)
+    assert load_qdm(path).trace["pr"] == 0.1
+
+
+def test_legacy_file_without_trace_loads_without_jitter(tmp_path):
+    import json
+
+    _, ref, mod_hist, _, _, _, _ = _synthetic()
+    qdm = QuantileDeltaMapping(["pr"], trace=0.0)
+    qdm.fit("pr", ref, mod_hist)
+    path = str(tmp_path / "qdm.npz")
+    qdm.save(path)
+    # strip the new keys to mimic a file written before the trace handling
+    with np.load(path) as npz:
+        arrays = {k: npz[k] for k in npz.files}
+    meta = json.loads(str(arrays["meta"]))
+    meta.pop("trace")
+    meta.pop("seed")
+    arrays["meta"] = np.array(json.dumps(meta))
+    with open(path, "wb") as fh:
+        np.savez(fh, **arrays)
+    assert load_qdm(path).trace["pr"] == 0.0
+
+
+def test_trace_units_warning():
+    # precipitation in kg m-2 s-1 (values ~1e-5) with a mm/day trace
+    ref = _intermittent(0.7, seed=1) * 1e-5
+    mod = _intermittent(0.6, seed=2) * 1e-5
+    qdm = QuantileDeltaMapping(["pr"])
+    with pytest.warns(RuntimeWarning, match="trace"):
+        qdm.fit("pr", ref, mod)
+
+
 def test_grid_mismatch_raises():
     _, ref, mod_hist, _, _, _, _ = _synthetic()
     qdm = QuantileDeltaMapping(["pr"])
