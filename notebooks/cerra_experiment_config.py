@@ -222,7 +222,7 @@ MODEL_DEFAULTS = {
 }
  
  
-def exp(target, inputs, box="ger", method="default", window=None,
+def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True, **flags):
     """Build one experiment. See the module docstring for the arguments.
     var_defaults=False skips the target variable's `as_target` flags."""
@@ -236,7 +236,7 @@ def exp(target, inputs, box="ger", method="default", window=None,
  
     b = dict(BOXES[box])
     cfg = {
-        "target": target,
+        "target": list(targets),
         "input_vars": list(inputs),
         "static_vars": list(static),
         "reg": b.pop("reg"),
@@ -307,9 +307,9 @@ EXPERIMENTS = {
     #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
     "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
-    "rzwc-all_var-daily-":     exp("rzwc", ["tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
+    "rzwc-all_var_wo_rzwc-daily-":     exp("rzwc", ["vpd","tp","mslp","u","v"],static=SOIL_STATIC, method="l1_style",        window=(7, 0)),
     "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + UPPER_ATMO, box="ger", method="hurdle", window=(1, 1)),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),
@@ -599,7 +599,7 @@ def experiment_fingerprint(key, cfg):
     """Hash over everything that defines the experiment (same -> same run name)."""
     spec = {
         "config_key": key,
-        "target": cfg.get("target", key),
+        "targets": cfg["target_vars"],
         "input_vars": cfg["input_vars"],
         "static_vars": cfg.get("static_vars", []),
         "model": model_params(cfg),
@@ -635,7 +635,7 @@ def experiment_names(key, cfg):
         f"-el{num_tag(m['encoding_layers'])}-po{num_tag(m['pooling_layers'])}-cf{m['conv_factor']}"
         f"-l{m['loss_criterion']}-{up_tag}-b{m['batch_size']}-{experiment_fingerprint(key, cfg)}"
     )
-    return cfg.get("target", key), run_name
+    return " ".join(str(x) for x in cfg["target_vars"]), run_name
  
  
 # ---- config file rendering ----
