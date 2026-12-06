@@ -625,7 +625,7 @@ def experiment_fingerprint(key, cfg):
     """Hash over everything that defines the experiment (same -> same run name)."""
     spec = {
         "config_key": key,
-        "targets": cfg["target_vars"],
+        "targets": cfg.get("target", key),
         "input_vars": cfg["input_vars"],
         "static_vars": cfg.get("static_vars", []),
         "model": model_params(cfg),
@@ -699,12 +699,16 @@ def model_block(m, for_eval=False):
         elif isinstance(val, bool):
             if val:
                 lines.append(flag)
-        elif isinstance(val, (list, tuple)):
-            lines.append(f"{flag} {','.join(str(v) for v in val)}")
-        elif isinstance(val, dict):
-            lines.append(f"{flag} {','.join(f'{k},{v}' for k, v in val.items())}")
         else:
-            lines.append(f"{flag} {val}")
+            if isinstance(val, (list, tuple)):
+                txt = ",".join(str(v) for v in val)
+            elif isinstance(val, dict):
+                txt = ",".join(f"{k},{v}" for k, v in val.items())
+            else:
+                txt = str(val)
+            # argparse reads a value starting with "-" (e.g. "-inf,-inf,0")
+            # as the next option, so such values are attached with "="
+            lines.append(f"{flag}={txt}" if txt.startswith("-") else f"{flag} {txt}")
         if key in ("dataset_name", "loss_criterion", "save_model_interval"):
             lines.append("")
     while lines and lines[-1] == "":
