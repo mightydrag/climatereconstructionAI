@@ -4,6 +4,7 @@ from .quantile_mapping import (
     fit_qdm_from_netcdf,
     load_qdm,
     main,
+    regrid_qdm_file,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "fit_qdm_from_netcdf",
     "load_qdm",
     "main",
+    "regrid_qdm_file",
 ]

@@ -105,3 +105,69 @@ def test_grid_mismatch_raises():
     qdm.fit("pr", ref, mod_hist)
     with pytest.raises(ValueError):
         qdm.apply("pr", mod_hist[:, :2, :])
+
+
+# ---- regridding (fit on the coarse grid, apply on the fine grid) ----
+
+COARSE_LAT = np.array([47.0, 49.0, 51.0, 53.0])
+COARSE_LON = np.array([7.0, 9.0, 11.0])
+FINE_LAT = np.round(np.arange(46.05, 54.0, 0.1), 2)
+FINE_LON = np.round(np.arange(6.05, 12.0, 0.1), 2)
+
+
+def _fill_fine(x):
+    # coarse values filled onto the fine grid (nearest coarse cell)
+    ilat = np.abs(FINE_LAT[:, None] - COARSE_LAT[None, :]).argmin(axis=1)
+    ilon = np.abs(FINE_LON[:, None] - COARSE_LON[None, :]).argmin(axis=1)
+    return x[:, ilat[:, None], ilon[None, :]]
+
+
+def test_regrid_nearest_matches_filled_coarse_correction():
+    _, ref, mod_hist, mod_fut, _, _, _ = _synthetic()
+    qdm = QuantileDeltaMapping(["pr"])
+    qdm.fit("pr", ref, mod_hist)
+    qdm.lat, qdm.lon = COARSE_LAT, COARSE_LON
+    fine = qdm.regrid(FINE_LAT, FINE_LON)
+    assert (fine.n_lat, fine.n_lon) == (len(FINE_LAT), len(FINE_LON))
+    x = mod_fut[:500]
+    np.testing.assert_allclose(
+        fine.apply("pr", _fill_fine(x)), _fill_fine(qdm.apply("pr", x)), rtol=1e-12
+    )
+
+
+def test_regrid_lon_convention_and_roundtrip(tmp_path):
+    _, ref, mod_hist, _, _, _, _ = _synthetic()
+    qdm = QuantileDeltaMapping(["pr"])
+    qdm.fit("pr", ref, mod_hist)
+    qdm.lat, qdm.lon = COARSE_LAT, COARSE_LON
+    path = str(tmp_path / "coarse.npz")
+    qdm.save(path)
+    qdm2 = load_qdm(path)  # coordinates are stored in the .npz
+    np.testing.assert_array_equal(qdm2.lat, COARSE_LAT)
+    a = qdm2.regrid(FINE_LAT, FINE_LON)
+    b = qdm2.regrid(FINE_LAT, FINE_LON + 360.0)  # 0..360 convention
+    np.testing.assert_array_equal(a.q_ref["pr"], b.q_ref["pr"])
+
+
+def test_regrid_bilinear_ignores_nan_neighbours():
+    _, ref, mod_hist, _, _, _, _ = _synthetic()
+    qdm = QuantileDeltaMapping(["pr"])
+    qdm.fit("pr", ref, mod_hist)
+    for d in (qdm.q_ref, qdm.q_mod, qdm.q_fut):
+        d["pr"][:, 0, :] = np.nan  # coarse cell (0, 0) is e.g. sea
+    fine = qdm.regrid(FINE_LAT, FINE_LON, src_lat=COARSE_LAT, src_lon=COARSE_LON,
+                      method="bilinear")
+    q = fine.q_ref["pr"][0].reshape(len(FINE_LAT), len(FINE_LON), -1)
+    # cells between (0,0) and its neighbours stay finite, monotone in tau
+    cell = q[15, 15]
+    assert np.all(np.isfinite(cell)) and np.all(np.diff(cell) >= 0)
+
+
+def test_regrid_mismatched_grid_raises():
+    _, ref, mod_hist, _, _, _, _ = _synthetic()
+    qdm = QuantileDeltaMapping(["pr"])
+    qdm.fit("pr", ref, mod_hist)
+    with pytest.raises(ValueError):
+        qdm.regrid(FINE_LAT, FINE_LON)  # no coordinates stored
+    with pytest.raises(ValueError):  # target far outside the source grid
+        qdm.regrid(FINE_LAT + 20.0, FINE_LON, src_lat=COARSE_LAT, src_lon=COARSE_LON)
