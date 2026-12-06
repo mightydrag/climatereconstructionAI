@@ -34,6 +34,34 @@ OPTIONS
     --dewpoint-from RH,T       dew point from RH + temperature (output var
                                = VAR); Magnus formula, temperature unit
                                guessed from the value range.
+    --vpd-from RH,T            vapour pressure deficit from RH + temperature
+                               (output var = VAR, e.g. vpd):
+                               VPD = es(T) * (1 - RH/100), es by the same
+                               Magnus formula as --dewpoint-from
+                               (6.1094 hPa * exp(17.625 Tc / (243.03 + Tc))).
+                               Computed per input timestep on the input grid,
+                               BEFORE remap and daily averaging (VPD is
+                               nonlinear in T). RH clamped to [0, 100] %;
+                               fraction RH (max <= 1.5) and degC/K temperature
+                               are detected from the value range. With
+                               --from-01deg the RH/T inputs are the processed
+                               daily 0.1deg files.
+    --vpd-unit kPa|hPa|Pa      unit of the --vpd-from output (default kPa);
+                               written to the units attribute.
+    --vpd-method subdaily|tminmax
+                               subdaily (default): VPD per input timestep as
+                               above, then averaged like any other variable.
+                               tminmax: FAO-56 daily VPD from the daily Tmax/Tmin
+                               of the input temperature:
+                               es = [e(Tmax) + e(Tmin)] / 2, VPD = es - ea.
+                               Daily products only (--interval rejected,
+                               --subdaily skipped). Works with --from-01deg
+                               (processed daily RH/T on 0.1deg; the daily
+                               extremes are the values themselves).
+    --vpd-rh minmax|mean       ea for --vpd-method tminmax: minmax (default)
+                               = [e(Tmin)*RHmax + e(Tmax)*RHmin] / 200
+                               (FAO-56 eq. 17); mean = RHmean/100 * es
+                               (FAO-56 eq. 19).
     --depth-average            soil variables: average the depth layers into
                                ONE variable (per-layer extraction via
                                sellevidx -> weighted mean; also handles
@@ -721,9 +749,17 @@ class Cfg:
     force_data: bool = False
     force_mask: bool = False
     keep_tmp: bool = False
-    der_mode: str = ""          # "", "uv", "dp"
+    der_mode: str = ""          # "", "uv", "dp", "vpd"
     rv1: str = ""
     rv2: str = ""
+    vpd_unit: str = "kPa"       # --vpd-unit: kPa | hPa | Pa
+    vpd_method: str = "subdaily"  # --vpd-method: subdaily | tminmax
+    vpd_rh: str = "minmax"      # --vpd-rh (tminmax only): minmax (FAO-56 eq. 17) | mean (eq. 19)
+
+    @property
+    def vpd_daily(self) -> bool:
+        """--vpd-from with --vpd-method tminmax: VPD from daily Tmax/Tmin (daily output)"""
+        return self.der_mode == "vpd" and self.vpd_method == "tminmax"
     depth_avg: bool = False     # --depth-average: soil layers -> single variable
     dw: str = ""                # explicit --depth-weights spec
     out_var: str = ""           # derived/renamed field name (default: var)
@@ -1204,8 +1240,13 @@ class YearJob:
         pat = (self.c.proc_pattern.replace("{name}", name)
                .replace("{year}", str(self.year))
                .replace("{tag}", self.c.tag))
-        hits = sorted(Path(self.c.proc_dir).glob(pat))
-        return hits[0] if hits else None
+        # the script writes products into per-variable dirs ($BASE/<name>/...),
+        # so look in DIR directly and in DIR/<name>/
+        for d in (Path(self.c.proc_dir), Path(self.c.proc_dir) / name):
+            hits = sorted(d.glob(pat))
+            if hits:
+                return hits[0]
+        return None
 
     # (locate_processed is only called in proc_mode, i.e. proc_dir is set)
 
@@ -1333,6 +1374,17 @@ class YearJob:
                        f"(expected {24 * diy} for hourly input; is this a multi-year chunk?)")
             self.issue("year aborted -- cut per-year input first (cdo selyear, or --split-from)")
             return False
+
+        if c.vpd_daily and not c.proc_mode:
+            # --vpd-method tminmax: step 0 reduces the input to DAILY Tmax/Tmin/RH
+            # (identity for already-daily --from-01deg input) -> everything after is daily
+            if spd <= 1:
+                self.issue("--vpd-method tminmax needs SUBDAILY RH/T input to derive "
+                           f"Tmax/Tmin (found {spd} step(s)/day)")
+                return False
+            self.log(f"   VPD from daily Tmax/Tmin (RH {c.vpd_rh}): {spd} steps/day -> "
+                     f"daily products ({diy} steps)")
+            spd, e, nts_in = 1, 365, diy
 
         prods = [Prod("dm", "daymean", 365)]
         if c.daymax or c.daymin:
@@ -1569,6 +1621,49 @@ class YearJob:
                     self.issue(f"direction range [{lo}, {hi}] outside [0,360] -- degrees, not radians?")
             k = "0.0174532925199433"
             expr = f"u=-spd*sin(dir*{k});v=-spd*cos(dir*{k})"
+        elif c.der_mode == "vpd":
+            hi_rh = q(["output", "-timmax", "-fldmax", s1])
+            tlo = q(["output", "-timmin", "-fldmin", s2])
+            thi = q(["output", "-timmax", "-fldmax", s2])
+            tconv = "(tk-273.15)"                            # default: Kelvin
+            if hi_rh is not None and tlo is not None and thi is not None:
+                self.log(f"   humidity max: {hi_rh}, temperature range: [{tlo}, {thi}]")
+                if tlo > 150:
+                    pass
+                elif thi < 60:
+                    tconv = "tk"
+                    self.log("   temperature looks like degC")
+                else:
+                    self.issue(f"temperature range [{tlo}, {thi}] does not identify K vs degC -- assuming Kelvin")
+            rhp = "rh"
+            if hi_rh is not None and hi_rh <= 1.5:
+                rhp = "(rh*100)"
+                self.log("   humidity looks like a fraction (max <= 1.5) -- scaled to percent")
+            fac = {"kPa": "0.1*", "hPa": "", "Pa": "100*"}[c.vpd_unit]
+
+            def e0(tv):      # saturation vapour pressure (hPa), Magnus
+                tcv = tconv.replace("tk", tv)
+                return f"6.1094*exp(17.625*{tcv}/(243.03+{tcv}))"
+
+            def rhc(rv):     # RH in percent, clamped to [0, 100]
+                return f"min(max({rhp.replace('rh', rv)},0),100)"
+
+            if not c.vpd_daily:
+                # per input timestep, BEFORE remap / daily averaging (VPD is nonlinear in T)
+                expr = f"{c.var}={fac}{e0('tk')}*(1-{rhc('rh')}/100)"
+                self.log(f"   VPD = es(T)*(1-RH/100) per step, output in {c.vpd_unit}")
+            else:
+                # FAO-56 daily: es = [e(Tmax)+e(Tmin)]/2 from the daily extremes below
+                es = f"(({e0('tmax')})+({e0('tmin')}))/2"
+                if c.vpd_rh == "minmax":     # FAO-56 eq. 17
+                    ea = (f"(({e0('tmin')})*{rhc('rhmax')}/100"
+                          f"+({e0('tmax')})*{rhc('rhmin')}/100)/2")
+                    how = "ea = [e(Tmin)*RHmax + e(Tmax)*RHmin]/200 (FAO-56 eq. 17)"
+                else:                        # FAO-56 eq. 19
+                    ea = f"{rhc('rh')}/100*{es}"
+                    how = "ea = RHmean/100 * es (FAO-56 eq. 19)"
+                expr = f"{c.var}={fac}max({es}-({ea}),0)"
+                self.log(f"   VPD = es - ea, es = [e(Tmax)+e(Tmin)]/2, {how}; output in {c.vpd_unit}")
         else:
             hi_rh = q(["output", "-timmax", "-fldmax", s1])
             tlo = q(["output", "-timmin", "-fldmin", s2])
@@ -1590,8 +1685,21 @@ class YearJob:
 
         merged = c.tmp_dir / f"cerra_{c.var}_{y}_merged_side.nc"
         tmps.append(merged)
-        ok = (cdo("merge inputs", ["merge"], [s1, s2], merged, self.pre)
-              and cdo(f"{c.der_mode} conversion (expr)", [f"expr,{expr}"], [merged], self.der_in, self.pre))
+        if c.vpd_daily:
+            # daily Tmax/Tmin (+ RHmax/RHmin or RHmean) from the input sides, still on
+            # the input grid; with daily (--from-01deg) input the daymax/daymin are identity
+            rh_ops = (["-chname,rh,rhmax", "-daymax", s1, "-chname,rh,rhmin", "-daymin", s1]
+                      if c.vpd_rh == "minmax" else ["-daymean", s1])
+            margs = ["merge", "-chname,tk,tmax", "-daymax", s2,
+                     "-chname,tk,tmin", "-daymin", s2, *rh_ops]
+            mins = []
+            mwhat = f"daily Tmax/Tmin + RH{'max/min' if c.vpd_rh == 'minmax' else 'mean'}"
+        else:
+            margs, mins, mwhat = ["merge"], [s1, s2], "merge inputs"
+        expr_args = ([f"setattribute,{c.var}@units={c.vpd_unit}", f"-expr,{expr}"]
+                     if c.der_mode == "vpd" else [f"expr,{expr}"])
+        ok = (cdo(mwhat, margs, mins, merged, self.pre)
+              and cdo(f"{c.der_mode} conversion (expr)", expr_args, [merged], self.der_in, self.pre))
         for t in tmps:
             rm(t)
         if not ok:
@@ -1776,6 +1884,22 @@ def parse_args() -> tuple[Cfg, int]:
     ap.add_argument("--germany-only", action="store_true")
     ap.add_argument("--uv-from", metavar="SPD,DIR")
     ap.add_argument("--dewpoint-from", metavar="RH,T")
+    ap.add_argument("--vpd-from", metavar="RH,T",
+                    help="vapour pressure deficit from RH + temperature (output var = VAR): "
+                         "VPD = es(T)*(1-RH/100), Magnus es; computed per timestep on the "
+                         "input grid BEFORE remap and daily averaging (VPD is nonlinear "
+                         "in T). With --from-01deg the RH/T inputs are the processed 0.1deg "
+                         "daily files")
+    ap.add_argument("--vpd-unit", default="kPa", choices=("kPa", "hPa", "Pa"),
+                    help="unit of the --vpd-from output, written to the units attribute (default kPa)")
+    ap.add_argument("--vpd-method", default="subdaily", choices=("subdaily", "tminmax"),
+                    help="subdaily (default): VPD per input timestep, then averaged. "
+                         "tminmax: FAO-56 daily VPD from daily Tmax/Tmin of the input "
+                         "temperature (daily products only); works with --from-01deg, where "
+                         "the processed daily RH/T on 0.1deg are the input")
+    ap.add_argument("--vpd-rh", default="minmax", choices=("minmax", "mean"),
+                    help="actual vapour pressure for --vpd-method tminmax: minmax (default, "
+                         "FAO-56 eq. 17 with RHmax/RHmin) or mean (eq. 19, RHmean*es)")
     ap.add_argument("--depth-average", action="store_true",
                     help="soil variables: average the depth layers (e.g. volumetric soil "
                          "moisture swvl1-4) into a single variable on the native grid, "
@@ -1910,10 +2034,19 @@ def parse_args() -> tuple[Cfg, int]:
     if a.orog_var and a.orog_max is None:
         log("WARN: --orog-var without --orog-max -- ignored")
     os.environ["CERRA_ZIP"] = f"zip_{a.zip}" if a.zip else ""   # read via zip_lvl(); survives process spawn
-    if a.uv_from and a.dewpoint_from:
-        die("--uv-from and --dewpoint-from are mutually exclusive")
-    if a.depth_average and (a.uv_from or a.dewpoint_from):
-        die("--depth-average cannot be combined with --uv-from / --dewpoint-from")
+    if sum(bool(x) for x in (a.uv_from, a.dewpoint_from, a.vpd_from)) > 1:
+        die("--uv-from, --dewpoint-from and --vpd-from are mutually exclusive")
+    if a.depth_average and (a.uv_from or a.dewpoint_from or a.vpd_from):
+        die("--depth-average cannot be combined with --uv-from / --dewpoint-from / --vpd-from")
+    if (a.vpd_unit != "kPa" or a.vpd_method != "subdaily") and not a.vpd_from:
+        log("WARN: --vpd-unit / --vpd-method without --vpd-from -- ignored")
+    if a.vpd_rh != "minmax" and not (a.vpd_from and a.vpd_method == "tminmax"):
+        log("WARN: --vpd-rh only applies to --vpd-from with --vpd-method tminmax -- ignored")
+    if a.vpd_from and a.vpd_method == "tminmax":
+        if a.interval and not a.from_01deg:
+            die("--vpd-method tminmax produces daily VPD -- --interval is not possible")
+        if a.subdaily:
+            log("WARN: --vpd-method tminmax produces daily VPD -- --subdaily will be skipped")
     if a.depth_weights and not a.depth_average:
         log("WARN: --depth-weights without --depth-average -- ignored")
     if a.shift_time and a.shift_time[0] not in "+-":
@@ -1924,15 +2057,17 @@ def parse_args() -> tuple[Cfg, int]:
     if a.step1_remapbil and remap == "bil":
         log("WARN: --step1-remapbil together with global --remapbil -- no-op "
             "(everything is bilinear already)")
-    mode, spec = ("uv", a.uv_from) if a.uv_from else ("dp", a.dewpoint_from) if a.dewpoint_from else ("", "")
+    mode, spec = (("uv", a.uv_from) if a.uv_from else ("dp", a.dewpoint_from) if a.dewpoint_from
+                  else ("vpd", a.vpd_from) if a.vpd_from else ("", ""))
+    mode_opt = {"uv": "--uv-from", "dp": "--dewpoint-from", "vpd": "--vpd-from"}.get(mode, "")
     rv1 = rv2 = ""
     if mode:
         parts = spec.split(",")
         if len(parts) != 2 or not all(parts) or parts[0] == parts[1]:
-            die("--uv-from / --dewpoint-from expect two different comma-separated names")
+            die(f"{mode_opt} expects two different comma-separated names")
         rv1, rv2 = parts
     if a.out_var and mode and not a.depth_average:
-        log(f"WARN: --out-var with --{'uv-from' if mode == 'uv' else 'dewpoint-from'} -- ignored ('{a.out_var}')")
+        log(f"WARN: --out-var with {mode_opt} -- ignored ('{a.out_var}')")
     if a.split_shift and not a.split_from:
         log("WARN: --split-shift without --split-from -- ignored")
     if a.split_shift and a.shift_time:
@@ -1943,7 +2078,7 @@ def parse_args() -> tuple[Cfg, int]:
     if a.from_01deg:
         if a.split_from:
             die("--from-01deg cannot be combined with --split-from (processed files are per-year already)")
-        if a.static:
+        if getattr(a, "static", False):
             die("--from-01deg cannot be combined with --static")
         if a.interval:
             die("--from-01deg input is daily -- --interval is not possible")
@@ -1968,6 +2103,7 @@ def parse_args() -> tuple[Cfg, int]:
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
         keep_tmp=a.keep_intermediate, der_mode=mode, rv1=rv1, rv2=rv2,
+        vpd_unit=a.vpd_unit, vpd_method=a.vpd_method, vpd_rh=a.vpd_rh,
         depth_avg=a.depth_average, dw=(a.depth_weights or ""), out_var=(a.out_var or var),
         out_var_exp=bool(a.out_var), shift=(a.shift_time or ""),
         split_from=(a.split_from or ""), split_shift=(a.split_shift or ""),
@@ -1993,6 +2129,8 @@ def main() -> int:
     log(f"  options  : remap={cfg.remap} step1={cfg.remap_step1} land_only={cfg.land_only} "
          f"subdaily={cfg.subdaily} daymax={cfg.daymax} daymin={cfg.daymin} "
          f"interval_h={cfg.interval_h} ger_only={cfg.ger_only} derived={cfg.der_mode or 'none'} "
+         f"{f'vpd={cfg.vpd_method}/{cfg.vpd_unit} ' if cfg.der_mode == 'vpd' else ''}"
+         f"{f'vpd_rh={cfg.vpd_rh} ' if cfg.vpd_daily else ''}"
          f"depth_avg={cfg.depth_avg}{f' weights={cfg.dw}' if cfg.dw else ''}"
          f"{f' out_var={cfg.out_var}' if cfg.out_var != cfg.var else ''} "
          f"with01={cfg.with01} "
