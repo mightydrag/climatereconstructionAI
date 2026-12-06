@@ -52,38 +52,38 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
             :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
         ]
 
-    data_dict["infilled"] = (
-        data_dict["mask"] * data_dict["image"]
-        + (1 - data_dict["mask"]) * data_dict["output"]
-    )
+    # Blending is only meaningful for infilling, where inputs and targets share
+    # the same channels. With --n-target-data > 0 (downscaling) image/mask hold
+    # the input variables and gt/output the target variables, which generally
+    # differ in number (e.g. 8 inputs vs. 3 targets), so there is nothing to
+    # blend -- mirrors infill()/create_outputs(), which only write gt/output.
+    if cfg.n_target_data == 0:
+        data_dict["infilled"] = (
+            data_dict["mask"] * data_dict["image"]
+            + (1 - data_dict["mask"]) * data_dict["output"]
+        )
     # === DENORMALIZE AFTER blending ===
     if cfg.normalize_data and data_stats is not None:
         if cfg.n_target_data == 0:
             start_idx = 0
             n_out_channels = cfg.out_channels
+            denorm_keys = ("output", "infilled")
         else:
             start_idx = len(data_stats["mean"]) - cfg.n_target_data
             n_out_channels = cfg.n_target_data
+            # gt holds the (normalized) targets: denormalize it as well so
+            # gt and output are plotted on the same physical scale
+            denorm_keys = ("output", "gt")
 
-        # Denormalize output
-        for c in range(min(n_out_channels, data_dict["output"].shape[2])):
-            mean_val = data_stats["mean"][start_idx + c]
-            std_val = data_stats["std"][start_idx + c]
-            data_dict["output"][:, :, c, :, :] = renormalize(
-                data_dict["output"][:, :, c, :, :],
-                mean_val,
-                std_val,
-            )
-
-        # Denormalize infilled
-        for c in range(min(n_out_channels, data_dict["infilled"].shape[2])):
-            mean_val = data_stats["mean"][start_idx + c]
-            std_val = data_stats["std"][start_idx + c]
-            data_dict["infilled"][:, :, c, :, :] = renormalize(
-                data_dict["infilled"][:, :, c, :, :],
-                mean_val,
-                std_val,
-            )
+        for key in denorm_keys:
+            for c in range(min(n_out_channels, data_dict[key].shape[2])):
+                mean_val = data_stats["mean"][start_idx + c]
+                std_val = data_stats["std"][start_idx + c]
+                data_dict[key][:, :, c, :, :] = renormalize(
+                    data_dict[key][:, :, c, :, :],
+                    mean_val,
+                    std_val,
+                )
 
     keys = list(data_dict.keys())
     for key in keys:
