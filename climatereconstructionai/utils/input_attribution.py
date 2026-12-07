@@ -15,6 +15,9 @@ Input channel layout (see ``NetCDFLoader.__getitem__`` and ``CRAINet.forward``):
 in ``image[B, T, C, H, W]`` the non-target data types are concatenated along C
 in the order of ``--data-types``, each taking ``cfg.n_channel_steps`` channels.
 The first data type is the main stream, the others are the fusion stream.
+With ``--time-encoding``, ``cfg.n_time_channels`` time-of-year channels follow
+after all input variables; pass ``n_time_channels`` to test them as the
+pseudo-input ``"time"``.
 """
 import torch
 import torch.nn.functional as F
@@ -68,7 +71,8 @@ def _score(model, images, masks, gts, metric, batch_size, device):
 
 @torch.no_grad()
 def permutation_importance(model, batches, input_names, n_channel_steps, metric=mse_metric,
-                           groups=None, n_repeats=3, device="cpu", seed=0, verbose=True):
+                           groups=None, n_repeats=3, device="cpu", seed=0, verbose=True,
+                           n_time_channels=0):
     """Increase in error when one input (or a group of inputs) is shuffled across samples.
 
     Args:
@@ -83,6 +87,8 @@ def permutation_importance(model, batches, input_names, n_channel_steps, metric=
         groups: optional ``{group name: [input names]}`` to shuffle correlated
             inputs together (with the same permutation).
         n_repeats: number of random permutations averaged per input.
+        n_time_channels: ``cfg.n_time_channels`` (``--time-encoding``); the
+            trailing time-of-year channels are then tested as input ``"time"``.
 
     Returns:
         (baseline error, {name: {"delta": mean increase, "std": spread over repeats,
@@ -92,11 +98,16 @@ def permutation_importance(model, batches, input_names, n_channel_steps, metric=
     images, masks, gts = _stack_batches(batches)
     batch_size = batches[0][0].shape[0]
     slices = input_channel_slices(input_names, n_channel_steps)
-    if images.shape[2] != len(input_names) * n_channel_steps:
+    n_var_channels = len(input_names) * n_channel_steps
+    if images.shape[2] != n_var_channels + n_time_channels:
         raise ValueError(
             f"image has {images.shape[2]} channels, expected {len(input_names)} inputs x "
-            f"{n_channel_steps} channel steps; check input_names"
+            f"{n_channel_steps} channel steps + {n_time_channels} time channels; "
+            "check input_names / n_time_channels"
         )
+    if n_time_channels:
+        input_names = list(input_names) + ["time"]
+        slices["time"] = slice(n_var_channels, n_var_channels + n_time_channels)
 
     to_test = {name: [name] for name in input_names}
     if groups:
