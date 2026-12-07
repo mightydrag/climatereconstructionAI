@@ -69,3 +69,49 @@ def test_continue_training_rejects_resume_iter(tmp_path):
     )
     with pytest.raises(AssertionError):
         cfg.set_train_args(str(arg_file))
+
+
+def test_time_encoding_sets_n_time_channels(tmp_path):
+    arg_file = tmp_path / "timeenc.inp"
+    write_arg_file(
+        arg_file, tmp_path / "snap4", tmp_path / "logs4", "--time-encoding"
+    )
+    cfg.set_train_args(str(arg_file))
+    assert cfg.time_encoding is True
+    # appended once after all inputs: the per-variable channel count is unchanged
+    assert cfg.n_channel_steps == 1
+    assert cfg.n_time_channels == 2
+
+
+def test_time_encoding_harmonics_set_n_time_channels(tmp_path):
+    arg_file = tmp_path / "timeenc2.inp"
+    write_arg_file(
+        arg_file,
+        tmp_path / "snap5",
+        tmp_path / "logs5",
+        "--time-encoding --time-encoding-harmonics 2",
+    )
+    cfg.set_train_args(str(arg_file))
+    assert cfg.n_channel_steps == 1
+    assert cfg.n_time_channels == 4
+
+
+def test_time_encoding_rejects_channel_steps(tmp_path):
+    arg_file = tmp_path / "timeenc_cs.inp"
+    write_arg_file(
+        arg_file,
+        tmp_path / "snap6",
+        tmp_path / "logs6",
+        "--time-encoding --channel-steps 1,1",
+    )
+    with pytest.raises(AssertionError):
+        cfg.set_train_args(str(arg_file))
+
+
+def test_time_encoding_default_off(tmp_path):
+    arg_file = tmp_path / "notimeenc.inp"
+    write_arg_file(arg_file, tmp_path / "snap7", tmp_path / "logs7")
+    cfg.set_train_args(str(arg_file))
+    assert cfg.time_encoding is False
+    assert cfg.n_channel_steps == 1
+    assert cfg.n_time_channels == 0

@@ -96,6 +96,39 @@ def input_month_mask(time_coord, input_months, basename):
     return mask
 
 
+def time_of_year(time_coord, basename):
+    try:
+        doy = np.asarray(time_coord.dt.dayofyear, dtype=float)
+        year = np.asarray(time_coord.dt.year)
+        values = time_coord.values
+    except (AttributeError, TypeError, ValueError):
+        try:
+            decoded = xr.decode_cf(time_coord.to_dataset(name="time"))["time"]
+            doy = np.asarray(decoded.dt.dayofyear, dtype=float)
+            year = np.asarray(decoded.dt.year)
+            values = decoded.values
+        except Exception:
+            raise ValueError(
+                "--time-encoding requires a decodable calendar 'time' coordinate "
+                "in {}, but its values could not be decoded.".format(basename)
+            )
+    fixed_year_lengths = {
+        "DatetimeNoLeap": 365.0,
+        "Datetime360Day": 360.0,
+        "DatetimeAllLeap": 366.0,
+    }
+    if values.size and hasattr(values[0], "daysinyear"):
+        days_in_year = np.array([v.daysinyear for v in values], dtype=float)
+    elif values.size and type(values[0]).__name__ in fixed_year_lengths:
+        days_in_year = np.full(
+            values.shape, fixed_year_lengths[type(values[0]).__name__]
+        )
+    else:
+        leap = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
+        days_in_year = np.where(leap, 366.0, 365.0)
+    return doy, days_in_year
+
+
 def nc_loadchecker(filename, data_type):
     basename = filename.split("/")[-1]
 
@@ -129,6 +162,14 @@ def nc_loadchecker(filename, data_type):
             )
         ds1 = ds1.isel(time=input_month_mask(ds1["time"], input_months, basename))
 
+    time_of_year_vals = None
+    if getattr(cfg, "time_encoding", False):
+        if "time" not in ds1.dims:
+            raise ValueError(
+                "--time-encoding requires a 'time' dimension in {}".format(basename)
+            )
+        time_of_year_vals = time_of_year(ds1["time"], basename)
+
     ds = ds.drop_vars(data_type)
 
     if cfg.lazy_load:
@@ -145,7 +186,7 @@ def nc_loadchecker(filename, data_type):
     ds1 = ds1.drop_vars(ds1.keys())
     ds1 = ds1.drop_dims("time")
 
-    return [ds, ds1, dims, coords], data, data.shape[0], data.shape[1:]
+    return [ds, ds1, dims, coords], data, data.shape[0], data.shape[1:], time_of_year_vals
 
 
 def load_netcdf(path, data_names, data_types, keep_dss=False):
@@ -171,9 +212,9 @@ def load_netcdf(path, data_names, data_types, keep_dss=False):
                 'Unsupported filetype. All data names must uniformly contain ".nc", ".h5" or ".json".'
             )
 
-        dss, data, lengths, sizes = [], [], [], []
+        dss, data, lengths, sizes, times = [], [], [], [], []
         for i in range(len(data_paths)):
-            dss_list, data_list, length, size = zip(
+            dss_list, data_list, length, size, time_list = zip(
                 *[
                     nc_loadchecker(data_paths[i][j], data_types[i])
                     for j in range(len(data_paths[i]))
@@ -183,6 +224,7 @@ def load_netcdf(path, data_names, data_types, keep_dss=False):
             data.append(data_list)
             lengths.append(length)
             sizes.append(size[0])
+            times.append(time_list)
 
     agg_active = getattr(cfg, "target_aggregation", "none") != "none" and cfg.n_target_data > 0
     if agg_active and len(data_names) > cfg.n_target_data:
@@ -203,9 +245,9 @@ def load_netcdf(path, data_names, data_types, keep_dss=False):
         assert len(set(lengths)) == 1
 
     if keep_dss:
-        return dss, data, lengths, sizes
+        return dss, data, lengths, sizes, times
     else:
-        return data, lengths, sizes
+        return data, lengths, sizes, times
 
 
 class NetCDFLoader(Dataset):
@@ -233,9 +275,13 @@ class NetCDFLoader(Dataset):
         mask_path = mask_root
         if split == "infill":
             data_path = os.path.join(data_root, "test/")
-            self.xr_dss, self.img_data, img_all_lengths, self.img_sizes = load_netcdf(
-                data_path, img_names, data_types, keep_dss=True
-            )
+            (
+                self.xr_dss,
+                self.img_data,
+                img_all_lengths,
+                self.img_sizes,
+                self.img_times,
+            ) = load_netcdf(data_path, img_names, data_types, keep_dss=True)
         else:
             if split == "train":
                 data_path = os.path.join(data_root, "train/")
@@ -243,11 +289,14 @@ class NetCDFLoader(Dataset):
                 data_path = "{:s}/val/".format(data_root)
                 if not cfg.shuffle_masks:
                     mask_path = "{:s}/val/".format(mask_root)
-            self.img_data, img_all_lengths, self.img_sizes = load_netcdf(
-                data_path, img_names, data_types
-            )
+            (
+                self.img_data,
+                img_all_lengths,
+                self.img_sizes,
+                self.img_times,
+            ) = load_netcdf(data_path, img_names, data_types)
 
-        self.mask_data, mask_all_lengths, _ = load_netcdf(
+        self.mask_data, mask_all_lengths, _, _ = load_netcdf(
             mask_path, mask_names, data_types
         )
 
@@ -465,7 +514,27 @@ class NetCDFLoader(Dataset):
         images = torch.stack([images], dim=1)
         masks = torch.stack([masks], dim=1)
 
-        return images, masks, mask_indices, mask_ds_index
+        return images, masks, mask_indices, mask_ds_index, (ds_index, img_indices)
+
+    def time_features(self, ind_data, ds_index, img_indices, like):
+        """sin/cos time-of-year channels for one input entry's window.
+
+        Returns a (time, 2 * harmonics, H, W) tensor with the dtype and
+        spatial shape of ``like``, constant over the grid.
+        """
+        doy, days_in_year = self.img_times[ind_data][ds_index]
+        angle = 2.0 * np.pi * (doy[img_indices] - 1.0) / days_in_year[img_indices]
+        harmonics = getattr(cfg, "time_encoding_harmonics", 1)
+        feats = []
+        for h in range(1, harmonics + 1):
+            feats.append(np.sin(h * angle))
+            feats.append(np.cos(h * angle))
+        time_feat = torch.from_numpy(
+            np.ascontiguousarray(np.stack(feats, axis=1)[:, :, None, None])
+        )
+        return time_feat.to(like.dtype).expand(
+            like.shape[0], -1, like.shape[2], like.shape[3]
+        )
 
     def __getitem__(self, index):
 
@@ -479,9 +548,10 @@ class NetCDFLoader(Dataset):
         if self.target_aggregation != "none" and cfg.shuffle_masks:
             mask_sample = self.random.randint(0, len(self) - 1)
 
+        time_feat = None
         for i in range(ndata):
 
-            image, mask, mask_indices, mask_ds_index = self.get_single_item(
+            image, mask, mask_indices, mask_ds_index, window = self.get_single_item(
                 i, index, cfg.shuffle_masks, mask_indices, mask_ds_index, mask_sample
             )
 
@@ -492,6 +562,16 @@ class NetCDFLoader(Dataset):
                     images.append(image)
                 masks.append(mask)
                 masked.append(image * mask)
+                if i == 0 and getattr(cfg, "time_encoding", False):
+                    # the time of year of the first input's window (its time
+                    # axis defines the input steps), appended once after all
+                    # input variables so the variable channels keep their
+                    # indices; never added to the ground truth
+                    time_feat = self.time_features(0, window[0], window[1], image)
+
+        if time_feat is not None:
+            masked.append(time_feat)
+            masks.append(torch.ones_like(time_feat))
 
         if cfg.channel_steps:
             return (

@@ -256,6 +256,16 @@ def global_args(parser, arg_file=None, prog_func=None):
         )
         input_months = sorted(set(input_months))
 
+    if time_encoding:
+        assert time_encoding_harmonics >= 1, (
+            "--time-encoding-harmonics must be >= 1, got {}".format(
+                time_encoding_harmonics
+            )
+        )
+        assert not channel_steps, (
+            "--time-encoding cannot be combined with --channel-steps"
+        )
+
     if time_pooling != "none":
         assert target_aggregation != "none", (
             "--time-pooling requires --target-aggregation (daily target indexing)"
@@ -289,6 +299,12 @@ def global_args(parser, arg_file=None, prog_func=None):
         for i in range(out_channels):
             gt_channels[i] = (i + 1) * channel_steps[0] + i * (channel_steps[1] + 1)
             print("gt channels", gt_channels)
+
+    # time-of-year channels are appended once after all input variables
+    # (not per variable), so the variable channels keep their indices and
+    # n_channel_steps stays the per-variable channel count
+    global n_time_channels
+    n_time_channels = 2 * time_encoding_harmonics if time_encoding else 0
 
     assert len(time_steps) == 2
 
@@ -529,6 +545,24 @@ def set_common_args():
         "are kept when the netCDF files are loaded, e.g. '5,6,7,8,9' for "
         "May-September. Applies to input and mask files of all splits. "
         "Default: keep all time steps",
+    )
+    arg_parser.add_argument(
+        "--time-encoding",
+        action="store_true",
+        help="Append cyclic time-of-year channels (sin/cos harmonics of the "
+        "day-of-year) once after all input variables, so the model knows the "
+        "season of each time step. They go into the fusion stream (or the "
+        "primary input with a single input variable) and are never part of "
+        "the ground truth. Requires a decodable calendar 'time' coordinate "
+        "in all input files. Cannot be combined with --channel-steps",
+    )
+    arg_parser.add_argument(
+        "--time-encoding-harmonics",
+        type=int,
+        default=1,
+        help="Number of sin/cos harmonic pairs appended per time step and "
+        "input variable with --time-encoding (default: 1, i.e. 2 channels "
+        "encoding the annual cycle)",
     )
     arg_parser.add_argument(
         "--gnn-layers",
