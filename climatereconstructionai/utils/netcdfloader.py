@@ -257,18 +257,51 @@ def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
         return data, lengths, sizes, times
 
 
+def n_highres_inputs(n_inputs=None):
+    """Number of leading input entries that form the primary stream.
+
+    The first --n-highres-inputs (default 1) --data-types entries are on the
+    high-resolution (output) grid and enter the U-Net at level 0; the
+    remaining inputs form the fusion stream. If n_inputs (number of input
+    entries, without targets) is given, the value is validated against it.
+    """
+    k = getattr(cfg, "n_highres_inputs", None)
+    k = 1 if k is None else int(k)
+    if k < 1:
+        raise ValueError("--n-highres-inputs must be >= 1, got {}".format(k))
+    if n_inputs is not None and k > n_inputs:
+        raise ValueError(
+            "--n-highres-inputs ({}) exceeds the number of input entries ({})".format(
+                k, n_inputs
+            )
+        )
+    return k
+
+
 def check_input_grids(img_sizes, data_types):
     """Validate the grids of the data entries and detect coarse fusion inputs.
 
-    The first entry is the primary input and defines the (high-resolution)
-    grid; the targets must be on that grid. The remaining inputs (the fusion
-    stream) are either all on the primary grid (classic setup) or all on one
-    coarser grid, e.g. native 2 deg predictors next to 0.1 deg orography.
-    Returns the (H, W) of that coarser grid, or None.
+    The first --n-highres-inputs entries (primary stream, default 1) define
+    the high-resolution grid; they and the targets must all be on that grid.
+    The remaining inputs (the fusion stream) are either all on the primary
+    grid (classic setup) or all on one coarser grid, e.g. native 2 deg
+    predictors next to 0.1 deg orography. Returns the (H, W) of that coarser
+    grid, or None.
     """
     n_target = getattr(cfg, "n_target_data", 0)
     n_inputs = len(img_sizes) - n_target
+    n_highres = n_highres_inputs(n_inputs)
     primary = tuple(img_sizes[0][-2:])
+    for i in range(1, n_highres):
+        if tuple(img_sizes[i][-2:]) != primary:
+            raise ValueError(
+                "High-resolution input '{}' is on a {} grid, but '{}' is on a {} "
+                "grid; the first --n-highres-inputs ({}) entries must share the "
+                "high-resolution grid".format(
+                    data_types[i], tuple(img_sizes[i][-2:]), data_types[0], primary,
+                    n_highres,
+                )
+            )
     for i in range(n_inputs, len(img_sizes)):
         if tuple(img_sizes[i][-2:]) != primary:
             raise ValueError(
@@ -278,24 +311,29 @@ def check_input_grids(img_sizes, data_types):
                     data_types[i], tuple(img_sizes[i][-2:]), data_types[0], primary
                 )
             )
-    fusion_sizes = {tuple(img_sizes[i][-2:]) for i in range(1, n_inputs)}
+    fusion_sizes = {tuple(img_sizes[i][-2:]) for i in range(n_highres, n_inputs)}
     if not fusion_sizes or fusion_sizes == {primary}:
         return None
     if len(fusion_sizes) > 1:
         raise ValueError(
-            "All inputs after the primary input '{}' must share one grid, got "
-            "{}: {}".format(
-                data_types[0],
+            "All inputs after the first {} (high-resolution) input(s) must share "
+            "one grid, got {}: {}".format(
+                n_highres,
                 sorted(fusion_sizes),
-                {data_types[i]: tuple(img_sizes[i][-2:]) for i in range(1, n_inputs)},
+                {
+                    data_types[i]: tuple(img_sizes[i][-2:])
+                    for i in range(n_highres, n_inputs)
+                },
             )
         )
     fusion = fusion_sizes.pop()
     if fusion[0] > primary[0] or fusion[1] > primary[1]:
         raise ValueError(
             "The fusion inputs ({}) must be on a coarser grid than the primary "
-            "input '{}' ({}); list the high-resolution input first in "
-            "--data-types".format(fusion, data_types[0], primary)
+            "input '{}' ({}); list the high-resolution input(s) first in "
+            "--data-types and set --n-highres-inputs".format(
+                fusion, data_types[0], primary
+            )
         )
     if n_target == 0:
         raise ValueError(
@@ -474,6 +512,7 @@ class NetCDFLoader(Dataset):
 
         self.fusion_size = check_input_grids(self.img_sizes, data_types)
         self.primary_size = tuple(self.img_sizes[0][-2:])
+        self.n_highres = n_highres_inputs()
 
     def load_data(self, ind_data, img_indices, ds_index, mask_indices, mask_ds_index):
 
@@ -639,7 +678,10 @@ class NetCDFLoader(Dataset):
                 i, index, cfg.shuffle_masks, mask_indices, mask_ds_index, mask_sample
             )
 
-            if self.fusion_size is not None and 0 < i < ndata - cfg.n_target_data:
+            if (
+                self.fusion_size is not None
+                and self.n_highres <= i < ndata - cfg.n_target_data
+            ):
                 # coarse fusion input: zero-pad (mask: valid) to the primary
                 # grid so all inputs share one tensor; CRAINet crops it back
                 image = pad_to_grid(image, self.primary_size)

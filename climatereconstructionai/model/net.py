@@ -430,7 +430,9 @@ class CRAINet(nn.Module):
     def forward(self, input, input_mask, coarse_up=None):
         # create lists for skip connections
         # We split the inputs in case we use the attention module with different image dimension
-        h_index = cfg.n_channel_steps
+        # primary stream: the first --n-highres-inputs variables
+        n_highres = getattr(cfg, "n_highres_inputs", None) or 1
+        h_index = n_highres * cfg.n_channel_steps
         if not self.has_fusion_input:
             h_index += getattr(cfg, "n_time_channels", 0)
         hs = [input[:, :, :h_index, :, :]]

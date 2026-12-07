@@ -590,6 +590,15 @@ def set_common_args():
         "from the checkpoint (nearest if it has no decoder up_conv keys)",
     )
     arg_parser.add_argument(
+        "--n-highres-inputs",
+        type=int,
+        default=1,
+        help="Number of leading --data-types input entries on the high-resolution "
+        "(output) grid that form the primary stream and enter the U-Net at level "
+        "0 (e.g. orography, land-sea mask). The remaining inputs form the fusion "
+        "stream and may be stored on one common coarser grid. Default: 1",
+    )
+    arg_parser.add_argument(
         "--fusion-level",
         type=int,
         default=None,

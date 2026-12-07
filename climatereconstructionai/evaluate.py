@@ -10,7 +10,7 @@ from .utils.evaluation import (
 )
 from .utils.io import load_ckpt, load_model
 from torch.utils.data import DataLoader
-from .utils.netcdfloader import NetCDFLoader, FiniteSampler
+from .utils.netcdfloader import NetCDFLoader, FiniteSampler, n_highres_inputs
 from .evaluate_pp_skill import evaluate_pp_skill
 from .spei_calculation.spei_calc import compute_spei_from_surplus
 import xarray as xr
@@ -112,17 +112,21 @@ def evaluate(arg_file=None, prog_func=None):
             cfg.conv_factor = max(image_sizes[0])
 
         print(cfg.n_channel_steps)
-        if len(image_sizes) - cfg.n_target_data > 1:
+        # the first --n-highres-inputs entries form the primary stream (level 0),
+        # the remaining inputs the fusion stream (possibly on a coarser grid)
+        n_highres = n_highres_inputs()
+        n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
+        if n_fusion > 0:
             model = CRAINet(
                 img_size=image_sizes[0],
                 enc_dec_layers=cfg.encoding_layers[0],
                 pool_layers=cfg.pooling_layers[0],
-                in_channels=cfg.n_channel_steps,
+                in_channels=n_highres * cfg.n_channel_steps,
                 out_channels=cfg.out_channels,
-                fusion_img_size=image_sizes[1],
+                fusion_img_size=image_sizes[n_highres],
                 fusion_enc_layers=cfg.encoding_layers[1],
                 fusion_pool_layers=cfg.pooling_layers[1],
-                fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
+                fusion_in_channels=n_fusion
                 * cfg.n_channel_steps
                 + getattr(cfg, "n_time_channels", 0),  # time-of-year channels
                 bounds=dataset_val.bounds,
@@ -133,7 +137,8 @@ def evaluate(arg_file=None, prog_func=None):
                 img_size=image_sizes[0],
                 enc_dec_layers=cfg.encoding_layers[0],
                 pool_layers=cfg.pooling_layers[0],
-                in_channels=cfg.n_channel_steps + getattr(cfg, "n_time_channels", 0),
+                in_channels=n_highres * cfg.n_channel_steps
+                    + getattr(cfg, "n_time_channels", 0),
                 out_channels=cfg.out_channels,
                 bounds=dataset_val.bounds,
                 target_stats=data_stats,
