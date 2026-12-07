@@ -71,6 +71,11 @@ The missing values can be defined separately as masks containing zeros (for the 
 
 A PyTorch model is required for the evaluation.
 
+### Inputs on different grids (multi-resolution inputs)
+With `--n-target-data > 0` the inputs do not all have to be on the output grid. The first `--data-types` entry (the *primary* input, e.g. 0.1° orography) and the targets define the high-resolution grid; all further inputs (the *fusion* stream, e.g. native 2° predictors) may be stored on one common coarser grid instead of being regridded/painted onto the high-resolution grid. Their masks must be on the same coarse grid.
+
+The coarse fields are concatenated to the input of the encoder level whose grid matches: by default the deepest level that is still at least as large as the coarse grid, so no information is lost (each encoder level halves the grid, e.g. 160 → 80 → 40 → 20 → 10 cells). If the sizes are not an exact power-of-two ratio (e.g. 0.1° → 2°, factor 20), the coarse fields are resized to that level with `--fusion-resize nearest` (default, keeps the coarse cell values) or `bilinear`. `--fusion-level N` selects the encoder level explicitly. This works with channel fusion only (not with `--attention`); all inputs after the first must share one grid.
+
 ### Bias-correcting driving inputs with quantile delta mapping (QDM)
 If a model trained on a reference dataset (e.g. CERRA) should be driven with another dataset (e.g. MPI-GE), the driving fields can first be mapped into the reference space with quantile delta mapping (QDM; Cannon, Sobie & Murdock 2015, *Journal of Climate* 28(17), 6938-6959, https://doi.org/10.1175/JCLI-D-14-00754.1). QDM corrects the distributional bias of the driving data against the reference over a calibration period while preserving the driving data's own changes (e.g. a scenario signal). Precipitation-like variables are corrected multiplicatively, other variables additively; optionally per calendar month.
 

@@ -4,6 +4,7 @@ import random
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import xarray as xr
 from torch.utils.data import Dataset, Sampler
 
@@ -256,6 +257,63 @@ def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
         return data, lengths, sizes, times
 
 
+def check_input_grids(img_sizes, data_types):
+    """Validate the grids of the data entries and detect coarse fusion inputs.
+
+    The first entry is the primary input and defines the (high-resolution)
+    grid; the targets must be on that grid. The remaining inputs (the fusion
+    stream) are either all on the primary grid (classic setup) or all on one
+    coarser grid, e.g. native 2 deg predictors next to 0.1 deg orography.
+    Returns the (H, W) of that coarser grid, or None.
+    """
+    n_target = getattr(cfg, "n_target_data", 0)
+    n_inputs = len(img_sizes) - n_target
+    primary = tuple(img_sizes[0][-2:])
+    for i in range(n_inputs, len(img_sizes)):
+        if tuple(img_sizes[i][-2:]) != primary:
+            raise ValueError(
+                "Target '{}' is on a {} grid, but the primary input '{}' (first "
+                "--data-types entry) is on a {} grid; targets must be on the "
+                "primary grid".format(
+                    data_types[i], tuple(img_sizes[i][-2:]), data_types[0], primary
+                )
+            )
+    fusion_sizes = {tuple(img_sizes[i][-2:]) for i in range(1, n_inputs)}
+    if not fusion_sizes or fusion_sizes == {primary}:
+        return None
+    if len(fusion_sizes) > 1:
+        raise ValueError(
+            "All inputs after the primary input '{}' must share one grid, got "
+            "{}: {}".format(
+                data_types[0],
+                sorted(fusion_sizes),
+                {data_types[i]: tuple(img_sizes[i][-2:]) for i in range(1, n_inputs)},
+            )
+        )
+    fusion = fusion_sizes.pop()
+    if fusion[0] > primary[0] or fusion[1] > primary[1]:
+        raise ValueError(
+            "The fusion inputs ({}) must be on a coarser grid than the primary "
+            "input '{}' ({}); list the high-resolution input first in "
+            "--data-types".format(fusion, data_types[0], primary)
+        )
+    if n_target == 0:
+        raise ValueError(
+            "Inputs on different grids require --n-target-data > 0 (the "
+            "targets define the output grid)"
+        )
+    return fusion
+
+
+def pad_to_grid(tensor, size, value=0.0):
+    """Pad the last two dims of tensor at the bottom/right to size (H, W)."""
+    dh = size[0] - tensor.shape[-2]
+    dw = size[1] - tensor.shape[-1]
+    if dh == 0 and dw == 0:
+        return tensor
+    return F.pad(tensor, (0, dw, 0, dh), value=value)
+
+
 class NetCDFLoader(Dataset):
     def __init__(
         self,
@@ -308,9 +366,20 @@ class NetCDFLoader(Dataset):
                 self.img_times,
             ) = load_netcdf(data_path, img_names, data_types, time_entries=time_entries)
 
-        self.mask_data, mask_all_lengths, _, _ = load_netcdf(
+        self.mask_data, mask_all_lengths, mask_sizes, _ = load_netcdf(
             mask_path, mask_names, data_types
         )
+        if mask_sizes is not None:
+            for i in range(len(mask_sizes)):
+                if tuple(mask_sizes[i][-2:]) != tuple(self.img_sizes[i][-2:]):
+                    raise ValueError(
+                        "The mask of '{}' is on a {} grid, but its data is on a {} "
+                        "grid".format(
+                            data_types[i],
+                            tuple(mask_sizes[i][-2:]),
+                            tuple(self.img_sizes[i][-2:]),
+                        )
+                    )
 
         self.all_lengths = img_all_lengths
         self.img_length = img_all_lengths[0]
@@ -402,6 +471,9 @@ class NetCDFLoader(Dataset):
         )
 
         self.bounds = bnd_normalization(self.img_mean, self.img_std)
+
+        self.fusion_size = check_input_grids(self.img_sizes, data_types)
+        self.primary_size = tuple(self.img_sizes[0][-2:])
 
     def load_data(self, ind_data, img_indices, ds_index, mask_indices, mask_ds_index):
 
@@ -566,6 +638,12 @@ class NetCDFLoader(Dataset):
             image, mask, mask_indices, mask_ds_index, window = self.get_single_item(
                 i, index, cfg.shuffle_masks, mask_indices, mask_ds_index, mask_sample
             )
+
+            if self.fusion_size is not None and 0 < i < ndata - cfg.n_target_data:
+                # coarse fusion input: zero-pad (mask: valid) to the primary
+                # grid so all inputs share one tensor; CRAINet crops it back
+                image = pad_to_grid(image, self.primary_size)
+                mask = pad_to_grid(mask, self.primary_size, value=1.0)
 
             if i >= ndata - cfg.n_target_data:
                 images.append(image)

@@ -590,6 +590,24 @@ def set_common_args():
         "from the checkpoint (nearest if it has no decoder up_conv keys)",
     )
     arg_parser.add_argument(
+        "--fusion-level",
+        type=int,
+        default=None,
+        help="Encoder level at which input variables on a coarser grid than the "
+        "first (primary) input join the U-Net (0 = with the primary input). "
+        "Default: the deepest level whose grid is at least as large as the "
+        "coarse grid. Only used when the fusion inputs (all --data-types "
+        "inputs after the first) are stored on their native coarse grid",
+    )
+    arg_parser.add_argument(
+        "--fusion-resize",
+        choices=("nearest", "bilinear"),
+        default="nearest",
+        help="How coarse fusion inputs are brought to the grid of the encoder "
+        "level they join when the sizes differ: 'nearest' (default) keeps the "
+        "coarse cell values, 'bilinear' interpolates them",
+    )
+    arg_parser.add_argument(
         "--precip-log-transform",
         action="store_true",
         help="Apply log1p to precipitation data types before normalization "

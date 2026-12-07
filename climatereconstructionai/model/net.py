@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .attention_module import AttentionEncoderBlock
 from .conv_configs import (
@@ -22,6 +23,62 @@ from .time_pooling import TimePooling
 from .. import config as cfg
 
 
+def encoder_level_size(img_size, level):
+    # spatial size of the encoder input at `level` (each encoder block halves
+    # the grid with stride 2 and padding kernel // 2, i.e. ceil(size / 2))
+    return tuple(-(-int(s) // (2 ** level)) for s in img_size[-2:])
+
+
+def resolve_fusion_level(img_size, fusion_img_size, net_depth, requested=None):
+    """Encoder level at which the channel-fusion stream joins the U-Net.
+
+    Returns (level, crop, level_size):
+      level      -- encoder level whose input the fusion channels are
+                    concatenated to (0 = together with the primary input)
+      crop       -- native (H, W) of the fusion grid if it is coarser than the
+                    primary grid (the loader zero-pads it to the primary grid,
+                    the model crops it back), else None
+      level_size -- (H, W) of that encoder level; a coarse fusion grid that
+                    does not match it exactly is resized to it
+                    (--fusion-resize)
+
+    Without --fusion-level the deepest level that is at least as large as the
+    fusion grid in both dimensions is used, so the coarse fields are never
+    downsampled (e.g. 0.1 deg primary, 0.8 deg fusion -> level 3, exact match).
+    """
+    primary = tuple(int(s) for s in img_size[-2:])
+    fusion = tuple(int(s) for s in fusion_img_size[-2:])
+    if fusion == primary:
+        if requested not in (None, 0):
+            raise ValueError(
+                "--fusion-level {} requires fusion inputs on a coarser grid than "
+                "the primary input; all inputs are on the {} grid".format(
+                    requested, primary
+                )
+            )
+        return 0, None, primary
+    if fusion[0] > primary[0] or fusion[1] > primary[1]:
+        raise ValueError(
+            "Fusion inputs ({}) must not be larger than the primary input ({}). "
+            "The first --data-types entry defines the (high-resolution) primary "
+            "grid".format(fusion, primary)
+        )
+    if requested is None:
+        level = 0
+        for i in range(net_depth):
+            size = encoder_level_size(primary, i)
+            if size[0] >= fusion[0] and size[1] >= fusion[1]:
+                level = i
+    else:
+        if not 0 <= requested < net_depth:
+            raise ValueError(
+                "--fusion-level must be in [0, {}) for a network depth of {}, "
+                "got {}".format(net_depth, net_depth, requested)
+            )
+        level = requested
+    return level, fusion, encoder_level_size(primary, level)
+
+
 class CRAINet(nn.Module):
     def __init__(
         self,
@@ -42,6 +99,22 @@ class CRAINet(nn.Module):
 
         self.freeze_enc_bn = False
         self.net_depth = enc_dec_layers + pool_layers
+        # channel fusion (no attention): encoder level that receives the
+        # fusion stream; fusion_crop is the native (coarse) fusion grid when it
+        # differs from the primary grid, None otherwise
+        self.fusion_level = None
+        self.fusion_crop = None
+        self.fusion_level_size = None
+        if (
+            cfg.attention
+            and fusion_img_size is not None
+            and tuple(fusion_img_size[-2:]) != tuple(img_size[-2:])
+        ):
+            raise ValueError(
+                "Fusion inputs on a coarser grid ({}) than the primary input ({}) "
+                "are only supported with channel fusion, not with "
+                "--attention".format(tuple(fusion_img_size[-2:]), tuple(img_size[-2:]))
+            )
         # without a fusion stream the time-of-year channels (appended after
         # all input variables) belong to the primary input
         self.has_fusion_input = fusion_in_channels > 0
@@ -110,7 +183,19 @@ class CRAINet(nn.Module):
             self.attention_module = nn.ModuleList(attention_layers)
 
         elif fusion_img_size is not None:
-            self.channel_fusion_depth = fusion_enc_layers + fusion_pool_layers
+            # the fusion stream is concatenated to the encoder input of level
+            # fusion_level; a coarser fusion grid joins at a deeper level (see
+            # resolve_fusion_level), a fusion grid equal to the primary grid
+            # joins at level 0 as before
+            self.fusion_level, self.fusion_crop, self.fusion_level_size = (
+                resolve_fusion_level(
+                    img_size,
+                    fusion_img_size,
+                    self.net_depth,
+                    getattr(cfg, "fusion_level", None),
+                )
+            )
+            self.channel_fusion_depth = self.net_depth - self.fusion_level
             print(
                 "in channels 1: ",
                 enc_conv_configs[self.net_depth - self.channel_fusion_depth][
@@ -324,6 +409,24 @@ class CRAINet(nn.Module):
                 j += 1
         return out
 
+    @staticmethod
+    def _resize_fusion(fusion_input, fusion_input_mask, size):
+        # bring the (native, coarse) fusion stream to the grid of the encoder
+        # level it joins; --fusion-resize nearest (default) keeps the coarse
+        # cell values, bilinear interpolates them; masks stay binary
+        batch_size = fusion_input.shape[0]
+        mode = getattr(cfg, "fusion_resize", None) or "nearest"
+        kwargs = {"align_corners": False} if mode == "bilinear" else {}
+        fusion_input = batch_to_sequence(
+            F.interpolate(sequence_to_batch(fusion_input), size=size, mode=mode, **kwargs),
+            batch_size,
+        )
+        fusion_input_mask = batch_to_sequence(
+            F.interpolate(sequence_to_batch(fusion_input_mask), size=size, mode="nearest"),
+            batch_size,
+        )
+        return fusion_input, fusion_input_mask
+
     def forward(self, input, input_mask, coarse_up=None):
         # create lists for skip connections
         # We split the inputs in case we use the attention module with different image dimension
@@ -336,6 +439,12 @@ class CRAINet(nn.Module):
 
         fusion_input = input[:, :, h_index:, :, :]
         fusion_input_mask = input_mask[:, :, h_index:, :, :]
+        if self.fusion_crop is not None and fusion_input.shape[2] != 0:
+            # coarse fusion stream: the loader zero-pads it to the primary
+            # grid so all inputs share one tensor; crop back to the native grid
+            hc, wc = self.fusion_crop
+            fusion_input = fusion_input[..., :hc, :wc]
+            fusion_input_mask = fusion_input_mask[..., :hc, :wc]
         h_fusion = fusion_input
         h_fusion_mask = fusion_input_mask
         hs_fusion = []
@@ -344,8 +453,12 @@ class CRAINet(nn.Module):
 
         # forward pass encoding layers
         for i in range(self.net_depth):
-            if h_fusion.size()[1] != 0 and hs[i].shape[3] == h_fusion.shape[3]:
+            if h_fusion.size()[2] != 0 and i == self.fusion_level:
                 if not cfg.attention:
+                    if h_fusion.shape[-2:] != hs[i].shape[-2:]:
+                        h_fusion, h_fusion_mask = self._resize_fusion(
+                            h_fusion, h_fusion_mask, tuple(hs[i].shape[-2:])
+                        )
                     hs[i] = torch.cat([hs[i], h_fusion], dim=2)
                     hs_mask[i] = torch.cat([hs_mask[i], h_fusion_mask], dim=2)
 
