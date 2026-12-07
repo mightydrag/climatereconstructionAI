@@ -129,7 +129,7 @@ def time_of_year(time_coord, basename):
     return doy, days_in_year
 
 
-def nc_loadchecker(filename, data_type):
+def nc_loadchecker(filename, data_type, with_time=False):
     basename = filename.split("/")[-1]
 
     if not os.path.isfile(filename):
@@ -162,8 +162,10 @@ def nc_loadchecker(filename, data_type):
             )
         ds1 = ds1.isel(time=input_month_mask(ds1["time"], input_months, basename))
 
+    # only the entry that defines the input time steps needs a calendar;
+    # masks, steady masks and static fields may lack a decodable time axis
     time_of_year_vals = None
-    if getattr(cfg, "time_encoding", False):
+    if with_time:
         if "time" not in ds1.dims:
             raise ValueError(
                 "--time-encoding requires a 'time' dimension in {}".format(basename)
@@ -189,9 +191,11 @@ def nc_loadchecker(filename, data_type):
     return [ds, ds1, dims, coords], data, data.shape[0], data.shape[1:], time_of_year_vals
 
 
-def load_netcdf(path, data_names, data_types, keep_dss=False):
+def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
+    # time_entries: indices of data entries whose calendar time is decoded
+    # (returned as day-of-year / days-in-year per file, None for the others)
     if data_names is None:
-        return None, None, None
+        return (None, None, None, None, None) if keep_dss else (None, None, None, None)
     else:
         assert len(data_names) == len(data_types), (
                 f"Number of data names ({len(data_names)}) does not match number of "
@@ -216,7 +220,9 @@ def load_netcdf(path, data_names, data_types, keep_dss=False):
         for i in range(len(data_paths)):
             dss_list, data_list, length, size, time_list = zip(
                 *[
-                    nc_loadchecker(data_paths[i][j], data_types[i])
+                    nc_loadchecker(
+                        data_paths[i][j], data_types[i], with_time=i in time_entries
+                    )
                     for j in range(len(data_paths[i]))
                 ]
             )
@@ -272,6 +278,10 @@ class NetCDFLoader(Dataset):
 
         self.n_time_steps = sum(time_steps) + 1
 
+        # with --time-encoding the first input entry's calendar defines the
+        # time-of-year channels (see __getitem__)
+        time_entries = (0,) if getattr(cfg, "time_encoding", False) else ()
+
         mask_path = mask_root
         if split == "infill":
             data_path = os.path.join(data_root, "test/")
@@ -281,7 +291,9 @@ class NetCDFLoader(Dataset):
                 img_all_lengths,
                 self.img_sizes,
                 self.img_times,
-            ) = load_netcdf(data_path, img_names, data_types, keep_dss=True)
+            ) = load_netcdf(
+                data_path, img_names, data_types, keep_dss=True, time_entries=time_entries
+            )
         else:
             if split == "train":
                 data_path = os.path.join(data_root, "train/")
@@ -294,7 +306,7 @@ class NetCDFLoader(Dataset):
                 img_all_lengths,
                 self.img_sizes,
                 self.img_times,
-            ) = load_netcdf(data_path, img_names, data_types)
+            ) = load_netcdf(data_path, img_names, data_types, time_entries=time_entries)
 
         self.mask_data, mask_all_lengths, _, _ = load_netcdf(
             mask_path, mask_names, data_types

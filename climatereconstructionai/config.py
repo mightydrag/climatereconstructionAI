@@ -560,9 +560,9 @@ def set_common_args():
         "--time-encoding-harmonics",
         type=int,
         default=1,
-        help="Number of sin/cos harmonic pairs appended per time step and "
-        "input variable with --time-encoding (default: 1, i.e. 2 channels "
-        "encoding the annual cycle)",
+        help="Number of sin/cos harmonic pairs appended (once, after all input "
+        "variables) per time step with --time-encoding (default: 1, i.e. 2 "
+        "channels encoding the annual cycle)",
     )
     arg_parser.add_argument(
         "--gnn-layers",

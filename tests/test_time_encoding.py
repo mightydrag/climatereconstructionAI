@@ -388,3 +388,35 @@ def test_time_encoding_model_forward_with_fusion(tmp_path):
     out = model(image, mask)
     assert out.shape == (2, 1, 1, 16, 16)
     assert torch.isfinite(out).all()
+
+
+def test_time_encoding_only_first_input_needs_calendar(tmp_path):
+    # masks, steady masks and static fields may lack a decodable calendar;
+    # only the first input entry defines the time-of-year channels
+    from climatereconstructionai.utils.netcdfloader import NetCDFLoader
+
+    train_dir = tmp_path / "train"
+    mask_dir = tmp_path / "masks"
+    train_dir.mkdir()
+    mask_dir.mkdir()
+    write_daily_nc(train_dir / "tas.nc", "tas", np.arange(24))
+    write_numeric_nc(train_dir / "orog.nc", "orog", 24)
+    write_numeric_nc(mask_dir / "tas_mask.nc", "tas", 24)
+    write_numeric_nc(mask_dir / "orog_mask.nc", "orog", 24)
+
+    setup_cfg(time_encoding=True, data_types=["tas", "orog"])
+    loader = NetCDFLoader(
+        str(tmp_path),
+        ["tas.nc", "orog.nc"],
+        str(mask_dir),
+        ["tas_mask.nc", "orog_mask.nc"],
+        "train",
+        ["tas", "orog"],
+        [0, 0],
+    )
+    masked, masks, _, _ = loader[10]
+    # tas, orog, then sin/cos of 2000-01-11 (day-of-year 11)
+    assert masked.shape == (1, 4, 2, 3)
+    angle = expected_angle(11, 366)
+    assert np.isclose(masked[0, 2, 0, 0].item(), np.sin(angle), atol=1e-6)
+    assert np.isclose(masked[0, 3, 0, 0].item(), np.cos(angle), atol=1e-6)
