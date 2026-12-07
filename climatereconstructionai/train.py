@@ -14,7 +14,7 @@ import logging
 from . import config as cfg
 from .loss import get_loss
 from .metrics.get_metrics import get_metrics
-from .model.net import CRAINet
+from .model.build import build_model
 from .utils import twriter, early_stopping
 from .utils.evaluation import create_snapshot_image
 from .utils.io import load_ckpt, load_model, save_ckpt
@@ -116,33 +116,8 @@ def train(arg_file=None):
 
     train_stats = {"mean": dataset_train.img_mean, "std": dataset_train.img_std}
 
-    # define network model
-    # Temporarily disabled fusion channels for input streams with depth channels
-    if len(image_sizes) - cfg.n_target_data > 1:
-        model = CRAINet(
-            img_size=image_sizes[0],
-            enc_dec_layers=cfg.encoding_layers[0],
-            pool_layers=cfg.pooling_layers[0],
-            in_channels=cfg.n_channel_steps,
-            out_channels=cfg.out_channels,
-            fusion_img_size=image_sizes[1],
-            fusion_enc_layers=cfg.encoding_layers[0],
-            fusion_pool_layers=cfg.pooling_layers[0],
-            fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
-            * cfg.n_channel_steps,
-            bounds=dataset_train.bounds,
-            target_stats=train_stats,
-        ).to(cfg.device)
-    else:
-        model = CRAINet(
-            img_size=image_sizes[0],
-            enc_dec_layers=cfg.encoding_layers[0],
-            pool_layers=cfg.pooling_layers[0],
-            in_channels=cfg.n_channel_steps,
-            out_channels=cfg.out_channels,
-            bounds=dataset_train.bounds,
-            target_stats=train_stats,
-        ).to(cfg.device)
+    # define network model (CRAINet or, with --coarse-to-fine, CoarseToFineNet)
+    model = build_model(image_sizes, dataset_train.bounds, target_stats=train_stats)
 
     # define learning rate
     if cfg.finetune:

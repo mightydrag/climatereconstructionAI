@@ -387,6 +387,27 @@ crai-train --data-names tas_3h.nc,pr_day.nc --data-types tas,pr \
   --gnn-layers 2 --gnn-neighbors 8
 ```
 
+## Coarse-to-fine downscaling network
+
+CRAINet's output grid always equals its input grid, so the coarse drivers have to be interpolated (or block-filled) onto the target grid first and the whole U-Net runs at target resolution. `--coarse-to-fine` builds a different network (`CoarseToFineNet`, `climatereconstructionai/model/coarse_to_fine.py`) that works on the coarse grid and creates the target resolution itself:
+
+1. The dynamic inputs are area-averaged (masked) to the coarse grid by `--coarse-factor` (e.g. `20` for 2° → 0.1°). The input window of `--lstm-steps`/`--gru-steps`/`--channel-steps` is stacked as input channels (no recurrent layers).
+2. A small U-Net (`--c2f-depth` poolings, `--c2f-width` channels in the first level) processes the coarse fields.
+3. Resize-convolution stages (bilinear upsampling + 3x3 convolution) with the factors `--c2f-upsample-factors` (default: the prime factors of `--coarse-factor`, e.g. `2,2,5`) bring the features to the target grid. The static high-resolution fields — the last `--n-static-data` input data-names before the targets, e.g. orography and land-sea mask — are area-averaged to the resolution of every stage and concatenated there, so real fine-scale information reaches each stage (without them all fine-scale structure would have to be generated from the coarse fields).
+4. A 1x1 convolution gives one channel per target, followed by the usual bounds scaling, hurdle-gamma head and physical constraints. The output is on the target grid and is compared with the high-resolution target by the usual losses; evaluation writes it like a CRAINet output.
+
+Input files can be on the coarse grid itself (e.g. 2° CERRA or MPI-GE fields): they are block-replicated onto the target grid when loaded, and the network averages them back exactly. Files that already hold the coarse values on the target grid (e.g. `*_lowres_values_2deg_filled_highres_grid*`) work unchanged. In both cases the target grid must be an exact multiple of the coarse grid with aligned cell edges (e.g. 42–58N, 0–24E: 8 x 12 cells at 2°, 160 x 240 at 0.1°), and the coarse grid must be large enough for `--c2f-depth` poolings. `--attention`, `--gnn-layers`, `--n-filters` and `--encoding-layers`/`--pooling-layers` only apply to CRAINet; `--time-pooling` is not supported (use `--target-aggregation`, which then predicts the aggregated field directly). Pass the same flags to `crai-evaluate`.
+
+Example (2° drivers + 0.1° orography and land-sea mask → 0.1° daily maximum temperature):
+
+```bash
+crai-train --data-names t2m_2deg.json,d2m_2deg.json,msl_2deg.json,orog_01deg.json,lsm_01deg.json,t2max_01deg.json \
+  --data-types 2t,dewpoint,msl,orog,lsm,2tmax \
+  --n-target-data 1 --out-channels 1 --normalize-data \
+  --coarse-to-fine --coarse-factor 20 --n-static-data 2 --c2f-width 64 --c2f-depth 2 \
+  --lstm-steps 1,1 --loss-criterion 3
+```
+
 ## Example
 
 An example can be found in the directory `demo`.

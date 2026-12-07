@@ -268,6 +268,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
         model.setdefault("out_channels", len(targets))
+    if model.get("coarse_to_fine"):   # static fields sit directly before the target(s)
+        model.setdefault("n_static_data", len(static))
     # None = "no flag": keep it only where it has to switch off a MODEL_DEFAULTS entry
     cfg["model"] = {k: v for k, v in model.items() if v is not None or k in MODEL_DEFAULTS}
  
@@ -296,6 +298,10 @@ EXPERIMENTS = {
     "t2max-ceu-daily-boxland":  exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(1, 1),
                                     steady_region="boxland"),
     "t2max-ceu-daily-w0":       exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(0, 0)),
+    # coarse-to-fine network: U-Net on the 2 deg grid, learned upsampling to
+    # 0.1 deg with orography injected at every stage (compare with t2max-ceu-daily)
+    "t2max-ceu-daily-c2f":      exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(1, 1),
+                                    coarse_to_fine=True, coarse_factor=20, attention=None),
  
     # Model B: precipitation, hurdle-gamma with ensemble sampling
     "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),

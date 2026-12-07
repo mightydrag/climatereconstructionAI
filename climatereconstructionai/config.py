@@ -193,6 +193,52 @@ def eval_args(parser, arg_file=None, prog_func=None):
     return args
 
 
+def check_coarse_to_fine_args():
+    # consistency of the --coarse-to-fine options; no-op when it is disabled
+    if not globals().get("coarse_to_fine", False):
+        return
+    assert n_target_data > 0, (
+        "--coarse-to-fine needs a high-resolution target (--n-target-data > 0)"
+    )
+    assert coarse_factor is not None and coarse_factor >= 1, (
+        "--coarse-to-fine needs --coarse-factor (e.g. 20 for 2 deg -> 0.1 deg)"
+    )
+    assert n_static_data >= 0, "--n-static-data must be >= 0"
+    if c2f_upsample_factors is not None:
+        product = 1
+        for factor in c2f_upsample_factors:
+            assert factor >= 1, "--c2f-upsample-factors must be positive"
+            product *= factor
+        assert product == coarse_factor, (
+            "the product of --c2f-upsample-factors {} must equal --coarse-factor "
+            "{}".format(c2f_upsample_factors, coarse_factor)
+        )
+    assert time_pooling == "none", (
+        "--time-pooling is a CRAINet option; with --coarse-to-fine the input "
+        "window is folded into the channels and --target-aggregation predicts "
+        "the aggregated field directly"
+    )
+    ignored = [
+        flag
+        for flag, active in (
+            ("--attention", attention),
+            ("--gnn-layers", gnn_layers),
+            ("--n-filters", n_filters is not None),
+        )
+        if active
+    ]
+    if ignored:
+        print(
+            "Warning: CRAINet-only option(s) {} ignored with "
+            "--coarse-to-fine".format(", ".join(ignored))
+        )
+    if lstm_steps or gru_steps:
+        print(
+            "Note: with --coarse-to-fine the --lstm-steps/--gru-steps window is "
+            "stacked as input channels (no recurrent layers)"
+        )
+
+
 def global_args(parser, arg_file=None, prog_func=None):
     import torch
 
@@ -273,6 +319,8 @@ def global_args(parser, arg_file=None, prog_func=None):
         assert len(temperature_range) == 2, (
             "--temperature-range needs 'tmax,tmin', got {}".format(temperature_range)
         )
+
+    check_coarse_to_fine_args()
 
     global n_channel_steps
     global gt_channels
@@ -654,6 +702,58 @@ def set_common_args():
         default="K",
         help="Unit of the temperature/dewpoint targets, used to compute the "
         "vapour pressure deficit (FAO-56 formulas use degrees Celsius)",
+    )
+    arg_parser.add_argument(
+        "--coarse-to-fine",
+        action="store_true",
+        help="Use the coarse-to-fine network (CoarseToFineNet) instead of CRAINet: "
+        "the dynamic inputs are area-averaged to the coarse grid (--coarse-factor), "
+        "processed by a small U-Net there and brought to the target grid by "
+        "resize-convolution stages that receive the static high-resolution fields "
+        "(--n-static-data) at every stage. The output is compared with the "
+        "high-resolution target. Input files may be on the coarse grid (they are "
+        "block-replicated onto the target grid when loaded) or already on the "
+        "target grid. Requires --n-target-data > 0",
+    )
+    arg_parser.add_argument(
+        "--coarse-factor",
+        type=int,
+        default=None,
+        help="Ratio of the coarse input and the target grid spacing used with "
+        "--coarse-to-fine, e.g. 20 for 2 deg inputs and a 0.1 deg target. The "
+        "target grid must be an exact multiple of the coarse grid",
+    )
+    arg_parser.add_argument(
+        "--n-static-data",
+        type=int,
+        default=0,
+        help="Number of input data-names directly before the targets that are "
+        "static high-resolution fields (e.g. orography, land-sea mask). With "
+        "--coarse-to-fine they are injected at full resolution into every "
+        "upsampling stage instead of being pooled to the coarse grid only",
+    )
+    arg_parser.add_argument(
+        "--c2f-width",
+        type=int,
+        default=64,
+        help="Number of channels of the first level of the coarse U-Net "
+        "(--coarse-to-fine); it doubles per level and halves per upsampling stage "
+        "(at least 16)",
+    )
+    arg_parser.add_argument(
+        "--c2f-depth",
+        type=int,
+        default=2,
+        help="Number of 2x2 poolings of the coarse U-Net (--coarse-to-fine). A "
+        "2 deg grid is small, so only a few levels fit",
+    )
+    arg_parser.add_argument(
+        "--c2f-upsample-factors",
+        type=int_list,
+        default=None,
+        help="Comma separated upsampling factor per stage (--coarse-to-fine); "
+        "their product must equal --coarse-factor. Default: the prime factors of "
+        "--coarse-factor, e.g. 2,2,5 for 20",
     )
     arg_parser.add_argument(
         "--snapshot-dir",

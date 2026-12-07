@@ -31,6 +31,23 @@ def load_steadymask(path, mask_names, data_types, device):
         ).squeeze()
 
 
+def block_upsample(tensor, size):
+    # replicate every cell of a coarse field onto the f x f cells of a grid that
+    # refines it by an integer factor f per dimension; tensor (..., h, w)
+    h, w = tensor.shape[-2:]
+    size = tuple(int(s) for s in size)
+    if (h, w) == size:
+        return tensor
+    if size[0] % h or size[1] % w:
+        raise ValueError(
+            "Input grid {} does not divide the target grid {}: with --coarse-to-fine "
+            "the coarse cells must tile the target domain exactly".format((h, w), size)
+        )
+    return tensor.repeat_interleave(size[0] // h, dim=-2).repeat_interleave(
+        size[1] // w, dim=-1
+    )
+
+
 class InfiniteSampler(Sampler):
     def __init__(self, num_samples, data_source=None):
         super().__init__()
@@ -342,6 +359,12 @@ class NetCDFLoader(Dataset):
 
         self.bounds = bnd_normalization(self.img_mean, self.img_std)
 
+        # --coarse-to-fine: input streams on a coarser grid than the target are
+        # brought to the target grid in __getitem__ so they can be stacked
+        self.fine_size = None
+        if getattr(cfg, "coarse_to_fine", False) and cfg.n_target_data > 0:
+            self.fine_size = tuple(int(s) for s in self.img_sizes[-1])
+
     def load_data(self, ind_data, img_indices, ds_index, mask_indices, mask_ds_index):
 
         if self.mask_data is None:
@@ -488,6 +511,11 @@ class NetCDFLoader(Dataset):
             if i >= ndata - cfg.n_target_data:
                 images.append(image)
             else:
+                if self.fine_size is not None:
+                    # coarse input (e.g. 2 deg) on the target grid; the
+                    # network area-averages it back to the coarse grid
+                    image = block_upsample(image, self.fine_size)
+                    mask = block_upsample(mask, self.fine_size)
                 if cfg.n_target_data == 0:
                     images.append(image)
                 masks.append(mask)

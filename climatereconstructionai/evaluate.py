@@ -1,6 +1,6 @@
 import os
 
-from .model.net import CRAINet
+from .model.build import build_model
 from .utils.evaluation import (
     infill,
     get_batch_size,
@@ -112,31 +112,9 @@ def evaluate(arg_file=None, prog_func=None):
             cfg.conv_factor = max(image_sizes[0])
 
         print(cfg.n_channel_steps)
-        if len(image_sizes) - cfg.n_target_data > 1:
-            model = CRAINet(
-                img_size=image_sizes[0],
-                enc_dec_layers=cfg.encoding_layers[0],
-                pool_layers=cfg.pooling_layers[0],
-                in_channels=cfg.n_channel_steps,
-                out_channels=cfg.out_channels,
-                fusion_img_size=image_sizes[1],
-                fusion_enc_layers=cfg.encoding_layers[1],
-                fusion_pool_layers=cfg.pooling_layers[1],
-                fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
-                * cfg.n_channel_steps,
-                bounds=dataset_val.bounds,
-                target_stats=data_stats,
-            ).to(cfg.device)
-        else:
-            model = CRAINet(
-                img_size=image_sizes[0],
-                enc_dec_layers=cfg.encoding_layers[0],
-                pool_layers=cfg.pooling_layers[0],
-                in_channels=cfg.n_channel_steps,
-                out_channels=cfg.out_channels,
-                bounds=dataset_val.bounds,
-                target_stats=data_stats,
-            ).to(cfg.device)
+        # same construction as in training (CRAINet or, with --coarse-to-fine,
+        # CoarseToFineNet), so the checkpoint matches the rebuilt network
+        model = build_model(image_sizes, dataset_val.bounds, target_stats=data_stats)
 
         for k in range(len(ckpt_dict["labels"])):
             count += 1
