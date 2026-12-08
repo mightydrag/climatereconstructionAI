@@ -1014,6 +1014,13 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         default=None,
         help="Leadyear used for hindcast postprocessing infilling",
     )
+    arg_parser.add_argument(
+        "--cordex-metrics",
+        action="store_true",
+        help="Compute CORDEX-ML-Bench evaluation metrics (RMSE, Clim, SDII, "
+        "Rx1day, TXx, IAV, RALSD, PSS, LHD, climate-change signal error) on "
+        "the merged evaluation outputs; off by default",
+    )
 
     arg_parser.add_argument(
         "--eval-format",

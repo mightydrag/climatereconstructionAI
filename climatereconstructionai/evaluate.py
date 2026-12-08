@@ -12,6 +12,7 @@ from .utils.io import load_ckpt, load_model
 from torch.utils.data import DataLoader
 from .utils.netcdfloader import NetCDFLoader, FiniteSampler
 from .evaluate_pp_skill import evaluate_pp_skill
+from .metrics.cordex_metrics import evaluate_cordex_metrics_from_files
 from .spei_calculation.spei_calc import compute_spei_from_surplus
 import xarray as xr
 import numpy as np
@@ -215,6 +216,11 @@ def evaluate(arg_file=None, prog_func=None):
             out_ds = spei_da.to_dataset(name="spei")
             out_ds.to_netcdf(f"{name}_spei.nc")
             ds.close()
+
+    if getattr(cfg, "cordex_metrics", False):
+        evaluate_cordex_metrics_from_files(
+            cfg.evaluation_dirs[0], cfg.eval_names, cfg.data_types, cfg.n_target_data
+        )
 
     if cfg.hindcast_eval == True:
         evaluate_pp_skill()
