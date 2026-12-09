@@ -14,6 +14,16 @@ and writes
 
     {out}/{key}/{key}_day_{model}_{experiment}_{member}_{first}-{last}.nc
 
+Rolling (multi-day) input variables (tp_10dsum, tp_30dsum, t2m_10dmean,
+relative_humidity_10dmean; table ROLLING) are computed from the RAW daily
+field on one continuous series per member -- historical and scenario joined,
+plus one spin-up year before the first requested year, so the first days of a
+year have a full window -- with a trailing window by default
+(--rolling-align centered for a window around day t), then split into the
+same per-experiment files. They are QDM-corrected like any other variable
+(sums multiplicatively, see --ratio-vars of the fit). Window position and
+year-start handling must match how the CERRA rolling variables were computed.
+
 e.g. .../t2m/t2m_day_MPI-ESM1-2-LR_historical_r1i1p1f1_1985-2014.nc holding
 variable "2t" in K. The folder key and variable name match the CERRA layout
 (cerra_data/t2m/... holding "2t"), so the pooled QDM can be fitted with
@@ -26,7 +36,8 @@ variable "2t" in K. The folder key and variable name match the CERRA layout
         --period 1985-2014 --fut-period 2015-2100 --time-floor D \\
         --precip-trace 0.1 --out qdm_mpige_ssp585.npz
 
-(the line printed at the end of a run contains the matching --vars/--keys).
+(the line printed at the end of a run contains the matching --vars/--keys and,
+for rolling sums, --ratio-vars).
 
 Needs only the Python standard library and cdo >= 2.0 (module load cdo on
 Levante). Run --dry-run first; for all members submit it as a batch job.
@@ -96,14 +107,34 @@ VARIABLES = {
                                    "/(17.67-ln(_e/611.2))"],
                               units="K", renamed_by_ops=True),
 }
+
+# ---------------------------------------------------------------------------
+# Rolling (multi-day) variables, computed from the RAW (not yet QDM-corrected)
+# daily MPI field and then QDM-corrected against the CERRA rolling variable
+# (sums multiplicatively: pass them to the fit with --ratio-vars).
+# Computed on a continuous series per member (historical + scenario joined,
+# plus one spin-up year before the first requested year), with a trailing
+# window by default (--rolling-align). This MUST match how the CERRA rolling
+# variables were computed (window position, handling of the start of a year).
+# ---------------------------------------------------------------------------
+ROLLING = {
+    "tp_10dsum":                 dict(short="tp_10dsum", base="tp", stat="sum", days=10),
+    "tp_30dsum":                 dict(short="tp_30dsum", base="tp", stat="sum", days=30),
+    "t2m_10dmean":               dict(short="2t_10dmean", base="t2m", stat="mean", days=10),
+    "relative_humidity_10dmean": dict(short="relative_humidity_10dmean",
+                                      base="relative_humidity", stat="mean", days=10),
+}
+ROLLING_SUMS = [k for k, v in ROLLING.items() if v["stat"] == "sum"]
+
 # Not here on purpose:
 #   tciwv             no daily prw in day/Eday
 #   surface_pressure  no daily ps in day/Eday
 #   wind_direction    circular: correct u/v, derive the direction afterwards
-#   vpd, tp_*dsum     derive from the corrected tas/tdps and pr
-#   rzwc              Eday rzwc is kg m-2, CERRA vsw is m3 m-3 with a different
-#                     root-zone depth: only a target in the current experiments
-DEFAULT_VARS = list(VARIABLES)
+#   vpd               only a target in the current experiments
+#   rzwc              Eday rzwc is the water mass (kg m-2) down to JSBACH's
+#                     per-cell rooting depth; how it relates to the CERRA field
+#                     depends on how that was built. Only a target so far.
+DEFAULT_VARS = list(VARIABLES) + list(ROLLING)
 
 ACTIVITY = {"historical": "CMIP", "piControl": "CMIP", "amip": "CMIP"}  # else ScenarioMIP
 FILE_DATES = re.compile(r"_(\d{4})\d{4}-(\d{4})\d{4}\.nc$")
@@ -199,6 +230,49 @@ def build_cmd(spec, files, first, last, grid, weights, out_file, cdo, threads, s
     return cmd
 
 
+def build_rolling_cmds(roll, base, files, spin, last, splits, grid, weights, cont,
+                       cdo, threads, settime, align):
+    """Commands for one rolling variable of one member.
+
+    1. continuous series spin..last from the raw daily files (all experiments
+       of the chain), remapped and unit-converted like the base variable, then
+       run<stat>,<days> with the time stamp at the window end (trailing) or
+       middle (centered); the first days-1 steps of the spin-up year drop out.
+    2. one selyear per experiment: splits = [(first, last, tmp_out), ...]
+    """
+    stamp = {"trailing": "last", "centered": "middle"}[align]
+    cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads),
+           "--timestat_date", stamp]
+    cmd.append("-setname,{}".format(roll["short"]))
+    if base.get("units"):
+        cmd.append("-setattribute,{}@units={}".format(roll["short"], base["units"]))
+    if settime:
+        cmd.append("-settime,{}".format(settime))
+    cmd.append("-run{},{}".format(roll["stat"], roll["days"]))
+    cmd += list(base.get("ops", []))
+    cmd.append("-remap,{},{}".format(grid, weights))
+    if base.get("level") is not None:
+        cmd.append("-sellevel,{}".format(base["level"]))
+    cmd.append("-selyear,{}/{}".format(spin, last))
+    cmd.append("-mergetime")
+    cmd += files
+    cmd.append(cont)
+    cmds = [cmd]
+    for a, b, tmp in splits:
+        cmds.append([cdo, "-O", "-f", "nc4", "-z", "zip_4",
+                     "-selyear,{}/{}".format(a, b), cont, tmp])
+    return cmds
+
+
+def rolling_chains(experiments):
+    """Experiments joined into continuous series: historical + each scenario."""
+    hist = [e for e in experiments if ACTIVITY.get(e[0]) == "CMIP"]
+    scen = [e for e in experiments if ACTIVITY.get(e[0]) != "CMIP"]
+    if not scen:
+        return [hist]
+    return [hist + [s] for s in scen]
+
+
 def run(cmd, dry_run):
     if dry_run:
         return 0, ""
@@ -219,7 +293,12 @@ def main(argv=None):
                     help="NAME:YYYY-YYYY, e.g. historical:1985-2014 ssp585:2015-2100")
     ap.add_argument("--vars", default=",".join(DEFAULT_VARS),
                     help="comma separated keys (default: all), available: "
-                         + ", ".join(VARIABLES))
+                         + ", ".join(list(VARIABLES) + list(ROLLING)))
+    ap.add_argument("--rolling-align", default="trailing",
+                    choices=["trailing", "centered"],
+                    help="window position of the rolling variables: trailing = "
+                         "day t and the days before it (default), centered = "
+                         "window around day t. Must match the CERRA files")
     ap.add_argument("--members", default="all",
                     help="'all', realization numbers '1-10,15' or variant labels")
     ap.add_argument("--pool", default="/pool/data/CMIP6/data", help="CMIP6 data root")
@@ -237,10 +316,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     keys = [k.strip() for k in args.vars.split(",") if k.strip()]
-    unknown = [k for k in keys if k not in VARIABLES]
+    unknown = [k for k in keys if k not in VARIABLES and k not in ROLLING]
     if unknown:
         raise SystemExit("unknown --vars {}; available: {}".format(
-            unknown, ", ".join(VARIABLES)))
+            unknown, ", ".join(list(VARIABLES) + list(ROLLING))))
     experiments = parse_experiments(args.experiments)
     if not args.dry_run and shutil.which(args.cdo) is None:
         raise SystemExit("cdo not found (module load cdo)")
@@ -251,46 +330,123 @@ def main(argv=None):
     grid = os.path.join(args.out, "target_grid.txt")
     weights = os.path.join(args.out, "remapcon_weights_{}.nc".format(args.model))
 
-    # ---- collect the jobs ----
-    jobs, missing, notes = [], [], []
+    def exp_dir(exp):
+        return os.path.join(args.pool, ACTIVITY.get(exp, "ScenarioMIP"),
+                            args.institution, args.model, exp)
+
+    def wanted(out_file):
+        return args.overwrite or not os.path.exists(out_file)
+
+    # A job: label, cdo commands run in order, (tmp, final) outputs renamed when
+    # all commands succeeded, files removed afterwards, and a sample input file
+    # (+ its variable) used once for the remapping weights.
+    jobs, missing, notes, planned = [], [], [], set()
+
+    def note_files(exp, mem, spec, n_versions, version, covered, first, last):
+        if n_versions > 1:
+            notes.append("{} {} {}: {} versions, using {}".format(
+                exp, mem, spec["mpi"], n_versions, version))
+        if covered != (first, last):
+            notes.append("{} {} {}: files cover only {}-{}".format(
+                exp, mem, spec["mpi"], *covered))
+
+    # ---- daily variables ----
+    daily = [k for k in keys if k in VARIABLES]
     for exp, first, last in experiments:
-        exp_dir = os.path.join(args.pool, ACTIVITY.get(exp, "ScenarioMIP"),
-                               args.institution, args.model, exp)
-        members = parse_members(args.members, list_members(exp_dir))
+        members = parse_members(args.members, list_members(exp_dir(exp)))
         print("{}: {} members, {}-{}".format(exp, len(members), first, last))
-        for key in keys:
+        for key in daily:
             spec = VARIABLES[key]
             for mem in members:
                 files, version, n_versions, covered = find_files(
-                    exp_dir, mem, spec["table"], spec["mpi"], first, last)
+                    exp_dir(exp), mem, spec["table"], spec["mpi"], first, last)
                 if files is None:
                     missing.append("{} {} {} ({}/{})".format(
                         exp, mem, key, spec["table"], spec["mpi"]))
                     continue
-                if n_versions > 1:
-                    notes.append("{} {} {}: {} versions, using {}".format(
-                        exp, mem, spec["mpi"], n_versions, version))
-                if covered != (first, last):
-                    notes.append("{} {} {}: files cover only {}-{}".format(
-                        exp, mem, spec["mpi"], *covered))
+                note_files(exp, mem, spec, n_versions, version, covered, first, last)
                 out_file = out_path(args.out, key, args.model, exp, mem, first, last)
-                if os.path.exists(out_file) and not args.overwrite:
+                if not wanted(out_file):
                     continue
-                jobs.append((exp, mem, key, spec, files, first, last, out_file))
+                tmp = out_file + ".tmp"
+                cmd = build_cmd(spec, files, first, last, grid, weights, tmp, args.cdo,
+                                args.cdo_threads, args.settime)
+                jobs.append(dict(label=(exp, mem, key), cmds=[cmd],
+                                 outputs=[(tmp, out_file)], cleanup=[],
+                                 sample=(files[0], spec["mpi"])))
+
+    # ---- rolling variables: continuous series per member and chain ----
+    rolling = [k for k in keys if k in ROLLING]
+    hist_dir = exp_dir("historical")
+    for chain_i, chain in enumerate(rolling_chains(experiments) if rolling else []):
+        spin = min(a for _, a, _ in chain) - 1
+        last = max(b for _, _, b in chain)
+        scen = [e for e in chain if ACTIVITY.get(e[0]) != "CMIP"]
+        dirs = [hist_dir] + [exp_dir(e[0]) for e in scen]
+        avail = None
+        for d in dirs:
+            ms = set(list_members(d))
+            avail = ms if avail is None else avail & ms
+        members = parse_members(args.members, sorted(
+            avail, key=lambda m: tuple(int(x) for x in MEMBER_DIR.match(m).groups())))
+        print("rolling {}: spin-up {}, continuous {}-{}, {} members".format(
+            "+".join(e[0] for e in chain), spin, spin + 1, last, len(members)))
+        for key in rolling:
+            roll = ROLLING[key]
+            base = VARIABLES[roll["base"]]
+            for mem in members:
+                files, spans, ok = [], [], True
+                for d in dirs:
+                    f, version, n_versions, covered = find_files(
+                        d, mem, base["table"], base["mpi"], spin, last)
+                    if f is None:  # every part of the chain is needed
+                        missing.append("{} {} {} ({}/{})".format(
+                            os.path.basename(d), mem, key, base["table"], base["mpi"]))
+                        ok = False
+                        continue
+                    if n_versions > 1:
+                        notes.append("{} {} {}: {} versions, using {}".format(
+                            os.path.basename(d), mem, base["mpi"], n_versions, version))
+                    files += f
+                    spans.append(covered)
+                if not ok:
+                    continue
+                if min(a for a, _ in spans) > spin or max(b for _, b in spans) < last:
+                    notes.append("rolling {} {}: raw files cover only {}-{} of {}-{} "
+                                 "(the first window(s) will be short or missing)".format(
+                                     key, mem, min(a for a, _ in spans),
+                                     max(b for _, b in spans), spin, last))
+                splits, outputs = [], []
+                for exp, a, b in chain:
+                    out_file = out_path(args.out, key, args.model, exp, mem, a, b)
+                    if out_file in planned or not wanted(out_file):
+                        continue
+                    planned.add(out_file)
+                    splits.append((a, b, out_file + ".tmp"))
+                    outputs.append((out_file + ".tmp", out_file))
+                if not splits:
+                    continue
+                cont = os.path.join(args.out, key, ".{}_{}_chain{}_continuous.nc.tmp"
+                                    .format(key, mem, chain_i))
+                cmds = build_rolling_cmds(roll, base, files, spin, last, splits, grid,
+                                          weights, cont, args.cdo, args.cdo_threads,
+                                          args.settime, args.rolling_align)
+                jobs.append(dict(label=("rolling", mem, key), cmds=cmds,
+                                 outputs=outputs, cleanup=[cont],
+                                 sample=(files[0], base["mpi"])))
 
     # ---- remapping target and weights (once) ----
     if jobs:
-        sample = jobs[0][4][0]
+        sample, sample_var = jobs[0]["sample"]
         prep = [
             ([args.cdo, "griddes", args.grid_from], grid),
             ([args.cdo, "-O", "gencon,{}".format(grid),
-              "-selname,{}".format(jobs[0][3]["mpi"]), "-seltimestep,1", sample,
+              "-selname,{}".format(sample_var), "-seltimestep,1", sample,
               weights], None),
         ]
         for cmd, stdout_file in prep:
-            if stdout_file and os.path.exists(stdout_file) and not args.overwrite:
-                continue
-            if stdout_file is None and os.path.exists(weights) and not args.overwrite:
+            target = stdout_file or weights
+            if os.path.exists(target) and not args.overwrite:
                 continue
             print("$ " + " ".join(shlex.quote(c) for c in cmd)
                   + (" > " + stdout_file if stdout_file else ""))
@@ -305,35 +461,44 @@ def main(argv=None):
                 raise SystemExit("failed: {}".format(" ".join(cmd)))
 
     # ---- run ----
-    print("{} file(s) to write, {} job(s) in parallel{}".format(
-        len(jobs), args.jobs, " (dry run)" if args.dry_run else ""))
+    n_files = sum(len(j["outputs"]) for j in jobs)
+    print("{} job(s), {} file(s) to write, {} in parallel{}".format(
+        len(jobs), n_files, args.jobs, " (dry run)" if args.dry_run else ""))
     failed = []
 
     def work(job):
-        exp, mem, key, spec, files, first, last, out_file = job
-        os.makedirs(os.path.dirname(out_file), exist_ok=True)
-        tmp = out_file + ".tmp"
-        cmd = build_cmd(spec, files, first, last, grid, weights, tmp, args.cdo,
-                        args.cdo_threads, args.settime)
-        rc, log = run(cmd, args.dry_run)
-        if rc == 0 and not args.dry_run:
-            os.replace(tmp, out_file)
-        elif rc and os.path.exists(tmp):
-            os.remove(tmp)
-        return job, cmd, rc, log
+        for _, final in job["outputs"]:
+            os.makedirs(os.path.dirname(final), exist_ok=True)
+        rc, log = 0, ""
+        for cmd in job["cmds"]:
+            rc, log = run(cmd, args.dry_run)
+            if rc:
+                break
+        if not args.dry_run:
+            for tmp, final in job["outputs"]:
+                if rc == 0:
+                    os.replace(tmp, final)
+                elif os.path.exists(tmp):
+                    os.remove(tmp)
+            for f in job["cleanup"]:
+                if os.path.exists(f):
+                    os.remove(f)
+        return job, rc, log
+
+    def show(cmd):
+        return " ".join(shlex.quote(c) for c in cmd)
 
     if args.dry_run:
         for job in jobs:
-            _, cmd, _, _ = work(job)
-            print("$ " + " ".join(shlex.quote(c) for c in cmd[:-1])
-                  + " " + cmd[-1][:-4])
+            for cmd in job["cmds"]:
+                print("$ " + show(cmd))
     else:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = [pool.submit(work, j) for j in jobs]
             for i, fut in enumerate(as_completed(futures), 1):
-                job, cmd, rc, log = fut.result()
+                job, rc, log = fut.result()
                 status = "ok" if rc == 0 else "FAILED"
-                print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job[:3]))
+                print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]))
                 if rc:
                     failed.append((job, log))
 
@@ -343,15 +508,26 @@ def main(argv=None):
     for m in missing:
         print("MISSING: " + m)
     for job, log in failed:
-        print("FAILED: {} {} {}\n{}".format(job[0], job[1], job[2], log))
+        print("FAILED: {} {} {}\n{}".format(*job["label"], log))
 
-    shorts = [VARIABLES[k]["short"] for k in keys]
-    key_map = ",".join("{}={}".format(VARIABLES[k]["short"], k) for k in keys
-                       if VARIABLES[k]["short"] != k)
-    print("\nfor the QDM fit:  --vars {}{}".format(
-        ",".join(shorts), "  --keys " + key_map if key_map else ""))
+    print("\n" + fit_hint(keys))
     return 1 if failed else 0
 
+
+def fit_hint(keys):
+    """The --vars / --keys / --ratio-vars options matching the written files."""
+    def short(k):
+        return (VARIABLES.get(k) or ROLLING[k])["short"]
+
+    shorts = [short(k) for k in keys]
+    key_map = ",".join("{}={}".format(short(k), k) for k in keys if short(k) != k)
+    ratio = [short(k) for k in keys if k in ROLLING_SUMS]
+    hint = "for the QDM fit:  --vars {}".format(",".join(shorts))
+    if key_map:
+        hint += "  --keys " + key_map
+    if ratio:
+        hint += "  --ratio-vars " + ",".join(ratio)
+    return hint
 
 if __name__ == "__main__":
     sys.exit(main())

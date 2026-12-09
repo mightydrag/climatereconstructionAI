@@ -311,11 +311,20 @@ def _load_window(members, years, grid):
     return np.concatenate(vals, axis=0), np.concatenate(times)
 
 
+def parse_ratio_vars(spec):
+    """'tp_10dsum,tp_30dsum' -> {'tp_10dsum': True, 'tp_30dsum': True}"""
+    return {v.strip(): True for v in (spec or "").split(",") if v.strip()}
+
+
 def _new_qdm(args, var_map):
+    ratio = parse_ratio_vars(getattr(args, "ratio_vars", None))
+    unknown = sorted(set(ratio) - set(var_map))
+    if unknown:
+        raise SystemExit("--ratio-vars {} not in --vars".format(unknown))
     return QuantileDeltaMapping(
         list(var_map), n_quantiles=args.n_quantiles,
         group_by_month=args.group_by_month, precip_names=DEFAULT_PRECIP_NAMES,
-        trace=args.precip_trace)
+        trace=args.precip_trace, ratio=ratio)
 
 
 def cmd_fit(args):
@@ -494,9 +503,13 @@ def main(argv=None):
     sf.add_argument("--group-by-month", action="store_true",
                     help="12 transfer functions per cell (pre-apply with 'apply'; "
                          "the training loader rejects monthly fits)")
+    sf.add_argument("--ratio-vars", default=None,
+                    help="comma separated variables corrected multiplicatively in "
+                         "addition to precipitation (tp, pr, precip, prate), e.g. "
+                         "the rolling sums tp_10dsum,tp_30dsum")
     sf.add_argument("--precip-trace", type=float, default=None,
-                    help="dry-day threshold for precipitation in data units, e.g. "
-                         "0.05 for mm/day (recommended)")
+                    help="dry-day threshold of the multiplicative variables in "
+                         "data units, e.g. 0.05 for mm/day (recommended)")
     sf.add_argument("--time-floor", default=None,
                     help="floor time stamps before matching, e.g. D")
     sf.add_argument("--out", required=True,

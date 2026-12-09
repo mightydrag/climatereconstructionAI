@@ -8,6 +8,7 @@ from climatereconstructionai.quantile_mapping.ensemble import (
     group_by_member,
     make_windows,
     parse_keys,
+    parse_ratio_vars,
     parse_vars,
     parse_years,
     pool_members,
@@ -114,3 +115,20 @@ def test_expand_multiple_patterns(tmp_path):
     assert [len(v) for v in groups.values()] == [2, 2]  # hist + ssp per member
     with pytest.raises(FileNotFoundError):
         expand(pat.replace("ssp585", "ssp126"), "2t", "t2m")
+
+
+def test_ratio_vars_make_rolling_sums_multiplicative():
+    import argparse
+
+    from climatereconstructionai.quantile_mapping.ensemble import _new_qdm
+
+    args = argparse.Namespace(n_quantiles=11, group_by_month=False,
+                              precip_trace=0.1, ratio_vars="tp_10dsum,tp_30dsum")
+    var_map = parse_vars("2t,tp,tp_10dsum,tp_30dsum")
+    qdm = _new_qdm(args, var_map)
+    assert qdm.ratio == {"2t": False, "tp": True, "tp_10dsum": True,
+                         "tp_30dsum": True}
+    assert parse_ratio_vars(None) == {}
+    args.ratio_vars = "tp_60dsum"
+    with pytest.raises(SystemExit):
+        _new_qdm(args, var_map)
