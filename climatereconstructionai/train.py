@@ -19,7 +19,12 @@ from .utils import twriter, early_stopping
 from .utils.evaluation import create_snapshot_image
 from .utils.io import load_ckpt, load_model, save_ckpt
 from .utils.save_input_params import save_input_params
-from .utils.netcdfloader import NetCDFLoader, InfiniteSampler, load_steadymask
+from .utils.netcdfloader import (
+    NetCDFLoader,
+    InfiniteSampler,
+    load_steadymask,
+    n_highres_inputs,
+)
 from .utils.profiler import load_profiler
 
 # TODOS: Implement run_name und depth_level configs for argument filss
@@ -118,17 +123,21 @@ def train(arg_file=None):
 
     # define network model
     # Temporarily disabled fusion channels for input streams with depth channels
-    if len(image_sizes) - cfg.n_target_data > 1:
+    # the first --n-highres-inputs entries form the primary stream (level 0),
+    # the remaining inputs the fusion stream (possibly on a coarser grid)
+    n_highres = n_highres_inputs()
+    n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
+    if n_fusion > 0:
         model = CRAINet(
             img_size=image_sizes[0],
             enc_dec_layers=cfg.encoding_layers[0],
             pool_layers=cfg.pooling_layers[0],
-            in_channels=cfg.n_channel_steps,
+            in_channels=n_highres * cfg.n_channel_steps,
             out_channels=cfg.out_channels,
-            fusion_img_size=image_sizes[1],
+            fusion_img_size=image_sizes[n_highres],
             fusion_enc_layers=cfg.encoding_layers[0],
             fusion_pool_layers=cfg.pooling_layers[0],
-            fusion_in_channels=(len(image_sizes) - 1 - cfg.n_target_data)
+            fusion_in_channels=n_fusion
             * cfg.n_channel_steps
             + getattr(cfg, "n_time_channels", 0),  # time-of-year channels
             bounds=dataset_train.bounds,
@@ -139,7 +148,8 @@ def train(arg_file=None):
             img_size=image_sizes[0],
             enc_dec_layers=cfg.encoding_layers[0],
             pool_layers=cfg.pooling_layers[0],
-            in_channels=cfg.n_channel_steps + getattr(cfg, "n_time_channels", 0),
+            in_channels=n_highres * cfg.n_channel_steps
+                + getattr(cfg, "n_time_channels", 0),
             out_channels=cfg.out_channels,
             bounds=dataset_train.bounds,
             target_stats=train_stats,
