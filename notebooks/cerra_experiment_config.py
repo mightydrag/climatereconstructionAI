@@ -107,8 +107,10 @@ VARIABLES = {
     "t2m":               dict(short="2t"),
     "t2max":             dict(short="2tmax"),
     "t2min":             dict(short="2tmin"),
+    "t2m_10dmean":      dict(short="2t_10dmean"),
     "dewpoint":          dict(short="dewpoint"),
     "relative_humidity": dict(short="2r"),
+    "relative_humidity_10dmean": dict(short="relative_humidity_10dmean"),
     "vpd":               dict(short="vpd"),
     # precipitation, soil
     "tp":                dict(short="tp",
@@ -313,10 +315,16 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
-    "vpd-ger-daily-joint-upper-atmo": exp(["t2max", "t2min", "dewpoint"], ["t2m","dewpoint"] + UPPER_ATMO_850, box="ger", window=(1, 1),
+    "vpd-ger-daily-joint-upper-atmo": 
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    "vpd-ger-daily-joint-upper-atmo-atten": 
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"], box="ger", window=(1, 1),
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",attention=True),
  
  
     # ---------------- Germany box ----------------
@@ -326,9 +334,18 @@ EXPERIMENTS = {
     #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
     "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
-    "rzwc-all_var_wo_rzwc-daily-sums":     exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean", "u","v","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
-    "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+    "rzwc-all_var-daily-sums":     
+        exp("rzwc", ["rzwc","tp_30dsum","tp_10dsum","t2m_10dmean", "relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
+    "rzwc-all_var_wo_rzwc-daily-sums":     
+        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
+    "rzwc-all_var_wo_rzwc-daily-sums":     
+        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
+    "tp-ger-daily-hurdle":      
+        exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-with-tp-upper-atmo":      
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-upper-atmo":      
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),
