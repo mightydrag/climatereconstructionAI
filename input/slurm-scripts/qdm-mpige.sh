@@ -18,6 +18,7 @@
 #                                           shared table climatereconstructionai/variables.py)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
+# Start it with bash or sbatch, not sh (the script uses bash arrays and shopt).
 
 #SBATCH -J qdm-mpige
 #SBATCH -p compute
@@ -71,9 +72,28 @@ HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
 SCEN="$MPI/{key}/{key}_day_${MODEL}_${SSP}_*.nc"
 
 # ---- environment -----------------------------------------------------------
+# /etc/bashrc, ~/.bashrc and the conda/mamba hooks read unset variables
+# (e.g. BASHRCSOURCED), which "set -u" turns into errors: relax it while loading
+set +u
 module load cdo
 source ~/.bashrc
-mamba activate crai
+ENV_NAME="${ENV_NAME:-crai}"
+if ! mamba activate "$ENV_NAME" 2>/dev/null; then
+    # ~/.bashrc returns early in non-interactive shells: initialise mamba here
+    MAMBA_ROOT="${MAMBA_ROOT:-$HOME/miniforge3}"
+    if [ -f "$MAMBA_ROOT/etc/profile.d/conda.sh" ]; then
+        source "$MAMBA_ROOT/etc/profile.d/conda.sh"
+        conda activate "$ENV_NAME"
+    else
+        eval "$(mamba shell hook --shell bash)"
+        mamba activate "$ENV_NAME"
+    fi
+fi
+set -u
+# the env's libstdc++ first: the system one in /lib64 lacks GLIBCXX_3.4.29
+# (needed by libLerc, loaded via Pillow/torchvision)
+export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONUNBUFFERED=1       # progress lines appear in the log as they happen
 cd "$REPO"
 echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
 VARTAB=climatereconstructionai/variables.py
