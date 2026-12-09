@@ -1,0 +1,239 @@
+"""One table of all variables: CERRA names, training defaults, MPI-GE source, QDM.
+
+This is the single place to add or rename a variable. It is read by
+  * notebooks/cerra_experiment_config.py   (CERRA names, target defaults)
+  * notebooks/mpige_preprocess.py          (MPI-ESM1-2-LR source, rolling variables)
+  * climatereconstructionai.quantile_mapping.ensemble[_xsdba]
+                                           (--keys auto, --ratio-vars auto)
+
+The module uses only the standard library and can be loaded by its file path
+(see load_by_path), so scripts that must not import torch can read it too.
+
+Fields per key (the key is the folder name of the files, e.g. cerra_data/t2m/):
+  short      variable name in the CERRA files and in --data-types (required)
+  other      processing suffix of the target files if it differs from the
+             experiment default (cerra_experiment_config "other")
+  as_target  training flags used whenever the variable is the target
+  mpi        MPI-ESM1-2-LR daily source, or None:
+               var    CMIP6 variable          table   CMIP6 table (day, Eday)
+               level  pressure level [Pa]     ops     cdo operators after remapping
+               units  units after conversion  renamed_by_ops  ops already name it
+  rolling    multi-day variable built from another key's RAW MPI field:
+               base (key), stat (sum | mean), days
+  qdm        "add" | "mul" (multiplicative, e.g. precipitation and its sums)
+             | None (static field, or not taken from MPI)
+  note       why a variable has no MPI source
+
+Command line (no package import, prints for shell scripts):
+  python3 climatereconstructionai/variables.py shorts t2m,tp_30dsum   -> 2t,tp_30dsum
+  python3 climatereconstructionai/variables.py keys   2t,tp_30dsum    -> t2m,tp_30dsum
+  python3 climatereconstructionai/variables.py ratio  2t,tp,tp_30dsum -> tp,tp_30dsum
+  python3 climatereconstructionai/variables.py table                  -> overview
+"""
+
+import importlib.util
+import os
+import sys
+
+G = 9.80665  # m s-2
+
+_NO_DAILY = "not available daily from MPI-ESM1-2-LR (day/Eday)"
+
+VARIABLES = {
+    # ---- temperature / humidity ------------------------------------------------
+    "t2m": dict(short="2t", qdm="add", mpi=dict(var="tas", table="day")),
+    "t2max": dict(short="2tmax", qdm="add", mpi=dict(var="tasmax", table="day")),
+    "t2min": dict(short="2tmin", qdm="add", mpi=dict(var="tasmin", table="day")),
+    "t2m_10dmean": dict(short="2t_10dmean", qdm="add",
+                        rolling=dict(base="t2m", stat="mean", days=10)),
+    "dewpoint": dict(short="dewpoint", qdm="add", mpi=dict(var="tdps", table="Eday")),
+    "relative_humidity": dict(short="2r", qdm="add", mpi=dict(var="hurs", table="day")),
+    "relative_humidity_10dmean": dict(short="relative_humidity_10dmean", qdm="add",
+                                      rolling=dict(base="relative_humidity", stat="mean",
+                                                   days=10)),
+    "vpd": dict(short="vpd", qdm=None, mpi=None,
+                note="derive from the corrected 2t and dewpoint (only a target so far)"),
+    # ---- precipitation, soil ---------------------------------------------------
+    "tp": dict(short="tp", qdm="mul",
+               as_target=dict(lr=5e-5, conv_factor=512, min_bounds=[0]),
+               mpi=dict(var="pr", table="day", ops=["-mulc,86400"],  # kg m-2 s-1 -> mm/day
+                        units="kg m-2")),
+    "tp_30dsum": dict(short="tp_30dsum", qdm="mul",
+                      rolling=dict(base="tp", stat="sum", days=30)),
+    "tp_10dsum": dict(short="tp_10dsum", qdm="mul",
+                      rolling=dict(base="tp", stat="sum", days=10)),
+    "rzwc": dict(short="vsw", other="remapcon_s1bil_land_thr0.5",
+                 as_target=dict(min_bounds=[0]), qdm=None, mpi=None,
+                 note="Eday rzwc is kg m-2 down to JSBACH's per-cell rooting depth; "
+                      "build a matching quantity from mrsol if needed (only a target)"),
+    "tciwv": dict(short="tciwv", qdm=None, mpi=None,
+                  note=_NO_DAILY + " (no prw); could be integrated from hus on 8 levels"),
+    # ---- pressure, wind ----------------------------------------------------------
+    "surface_pressure": dict(short="sp", qdm=None, mpi=None,
+                             note=_NO_DAILY + " (no ps); psl QDM'd against sp is an option"),
+    "mslp": dict(short="msl", qdm="add", mpi=dict(var="psl", table="day")),
+    "u": dict(short="u", qdm="add", mpi=dict(var="uas", table="day")),
+    "v": dict(short="v", qdm="add", mpi=dict(var="vas", table="day")),
+    "wind_speed": dict(short="10si", qdm="add", mpi=dict(var="sfcWind", table="day")),
+    "wind_direction": dict(short="10wdir", qdm=None, mpi=None,
+                           note="circular: derive from the corrected u and v"),
+    # ---- upper atmosphere (day table: 1000, 850, 700, 500, 250, 100, 50, 10 hPa) --
+    "rh850": dict(short="rh850", qdm="add", mpi=dict(var="hur", table="day", level=85000)),
+    "v850": dict(short="v850", qdm="add", mpi=dict(var="va", table="day", level=85000)),
+    "u850": dict(short="u850", qdm="add", mpi=dict(var="ua", table="day", level=85000)),
+    "t850": dict(short="t850", qdm="add", mpi=dict(var="ta", table="day", level=85000)),
+    # dew point at 850 hPa from specific humidity (Bolton 1980):
+    #   e = q p / (0.622 + 0.378 q),  Td = 243.5 ln(e/611.2) / (17.67 - ln(e/611.2))
+    "dewpoint850": dict(short="dewpoint850", other="remapcon_d01", qdm="add",
+                        mpi=dict(var="hus", table="day", level=85000,
+                                 ops=["-expr,_e=hus*85000/(0.622+0.378*hus);"
+                                      "dewpoint850=273.15+243.5*ln(_e/611.2)"
+                                      "/(17.67-ln(_e/611.2))"],
+                                 units="K", renamed_by_ops=True)),
+    "rh700": dict(short="rh700", other="remapcon_d01", qdm="add",
+                  mpi=dict(var="hur", table="day", level=70000)),
+    "v700": dict(short="v700", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="va", table="day", level=70000)),
+    "u700": dict(short="u700", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="ua", table="day", level=70000)),
+    "t700": dict(short="t700", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="ta", table="day", level=70000)),
+    # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
+    "geopot700": dict(short="z700", qdm="add",
+                      mpi=dict(var="zg", table="day", level=70000,
+                               ops=["-mulc,{}".format(G)], units="m2 s-2")),
+    "geopot500": dict(short="z", qdm="add",
+                      mpi=dict(var="zg", table="day", level=50000,
+                               ops=["-mulc,{}".format(G)], units="m2 s-2")),
+    # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
+    "orography": dict(short="orog", qdm=None, mpi=None, note="static, from CERRA"),
+    "land_sea_mask": dict(short="lsm", qdm=None, mpi=None, note="static, from CERRA"),
+    "vwp": dict(short="vwiltm", qdm=None, mpi=None, note="static, from CERRA"),
+    "vtso": dict(short="voltso", qdm=None, mpi=None, note="static, from CERRA"),
+}
+
+
+# ------------------------------------------------------------------ helpers ---
+def cerra_config():
+    """{key: dict(short, [other], [as_target])} -- cerra_experiment_config.VARIABLES."""
+    out = {}
+    for key, v in VARIABLES.items():
+        out[key] = {f: v[f] for f in ("short", "other", "as_target") if f in v}
+    return out
+
+
+def mpi_daily():
+    """Daily MPI sources in the layout of mpige_preprocess.VARIABLES."""
+    out = {}
+    for key, v in VARIABLES.items():
+        m = v.get("mpi")
+        if not m:
+            continue
+        d = dict(short=v["short"], mpi=m["var"], table=m["table"])
+        for f in ("level", "ops", "units", "renamed_by_ops"):
+            if f in m:
+                d[f] = m[f]
+        out[key] = d
+    return out
+
+
+def mpi_rolling():
+    """Rolling variables in the layout of mpige_preprocess.ROLLING."""
+    return {key: dict(short=v["short"], **v["rolling"])
+            for key, v in VARIABLES.items() if v.get("rolling")}
+
+
+def short_to_key():
+    return {v["short"]: key for key, v in VARIABLES.items()}
+
+
+def key_of(name):
+    """Folder key of a CERRA short name (or a key); unknown names map to themselves."""
+    if name in VARIABLES:
+        return name
+    return short_to_key().get(name, name)
+
+
+def short_of(key):
+    if key not in VARIABLES:
+        raise KeyError("unknown variable key {!r}".format(key))
+    return VARIABLES[key]["short"]
+
+
+def is_multiplicative(name):
+    v = VARIABLES.get(key_of(name))
+    return bool(v and v.get("qdm") == "mul")
+
+
+def check():
+    """Consistency of the table; raises ValueError."""
+    shorts = [v["short"] for v in VARIABLES.values()]
+    dup = sorted({s for s in shorts if shorts.count(s) > 1})
+    if dup:
+        raise ValueError("duplicate short names: {}".format(dup))
+    clash = sorted(s for s, k in short_to_key().items() if s in VARIABLES and s != k)
+    if clash:
+        raise ValueError("short names that are other variables' keys: {}".format(clash))
+    for key, v in VARIABLES.items():
+        if v.get("qdm") not in ("add", "mul", None):
+            raise ValueError("{}: qdm must be add, mul or None".format(key))
+        r = v.get("rolling")
+        if r:
+            if r["base"] not in VARIABLES or not VARIABLES[r["base"]].get("mpi"):
+                raise ValueError("{}: rolling base {!r} has no MPI source".format(
+                    key, r["base"]))
+            if r["stat"] not in ("sum", "mean"):
+                raise ValueError("{}: rolling stat must be sum or mean".format(key))
+        if v.get("qdm") and not (v.get("mpi") or r):
+            raise ValueError("{}: qdm set but no MPI source".format(key))
+
+
+def load_by_path(path=None):
+    """Load this module from its file, without importing the package (torch)."""
+    path = path or os.path.abspath(__file__)
+    spec = importlib.util.spec_from_file_location("crai_variables", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _table():
+    rows = ["{:<26s} {:<26s} {:<5s} {}".format("key", "CERRA short", "QDM", "MPI source")]
+    for key, v in VARIABLES.items():
+        if v.get("mpi"):
+            m = v["mpi"]
+            src = "{}/{}".format(m["table"], m["var"])
+            if "level" in m:
+                src += " @{} hPa".format(m["level"] // 100)
+        elif v.get("rolling"):
+            r = v["rolling"]
+            src = "{}-day {} of raw {}".format(r["days"], r["stat"], r["base"])
+        else:
+            src = "-- " + v.get("note", "")
+        rows.append("{:<26s} {:<26s} {:<5s} {}".format(key, v["short"], v.get("qdm") or "-",
+                                                         src))
+    return "\n".join(rows)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] not in ("shorts", "keys", "ratio", "table", "check"):
+        print(__doc__.split("Command line")[1] if "Command line" in __doc__ else __doc__)
+        return 2
+    check()
+    cmd, items = argv[0], [x for x in (argv[1] if len(argv) > 1 else "").split(",") if x]
+    if cmd == "shorts":
+        print(",".join(short_of(k) for k in items))
+    elif cmd == "keys":
+        print(",".join(key_of(s) for s in items))
+    elif cmd == "ratio":
+        print(",".join(s for s in items if is_multiplicative(s)))
+    elif cmd == "table":
+        print(_table())
+    else:
+        print("ok: {} variables".format(len(VARIABLES)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
