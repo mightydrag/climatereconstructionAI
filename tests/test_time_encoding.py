@@ -30,6 +30,7 @@ def setup_cfg(**overrides):
     cfg.input_months = None
     cfg.time_encoding = False
     cfg.time_encoding_harmonics = 1
+    cfg.n_static_data = 0
     cfg.depth = None
     cfg.device = torch.device("cpu")
     cfg.weights = None
@@ -420,3 +421,42 @@ def test_time_encoding_only_first_input_needs_calendar(tmp_path):
     angle = expected_angle(11, 366)
     assert np.isclose(masked[0, 2, 0, 0].item(), np.sin(angle), atol=1e-6)
     assert np.isclose(masked[0, 3, 0, 0].item(), np.cos(angle), atol=1e-6)
+
+
+def test_static_entries_first_use_next_entry_as_reference(tmp_path):
+    """--n-static-data: a leading static field (non-decodable time axis of a
+    different length) must neither define the sample length nor the
+    time-of-year channels."""
+    from climatereconstructionai.utils.netcdfloader import NetCDFLoader
+
+    n = 366
+    train_dir = tmp_path / "train"
+    mask_dir = tmp_path / "masks"
+    train_dir.mkdir()
+    mask_dir.mkdir()
+    write_numeric_nc(train_dir / "orog.nc", "orog", 2 * n)
+    write_numeric_nc(mask_dir / "orog_mask.nc", "orog", 2 * n)
+    write_daily_nc(train_dir / "tas.nc", "tas", np.arange(n))
+    write_daily_nc(mask_dir / "tas_mask.nc", "tas", np.ones(n))
+
+    setup_cfg(time_encoding=True, n_static_data=1)
+    try:
+        loader = NetCDFLoader(
+            str(tmp_path),
+            ["orog.nc", "tas.nc"],
+            str(mask_dir),
+            ["orog_mask.nc", "tas_mask.nc"],
+            "train",
+            ["orog", "tas"],
+            [0, 0],
+        )
+        assert len(loader) == n
+        masked, masks, images, _ = loader[100]
+        # orog, tas, sin, cos
+        assert masked.shape == (1, 4, 2, 3)
+        assert masked[0, 1, 0, 0].item() == 100.0
+        angle = expected_angle(101, 366)
+        assert np.isclose(masked[0, 2, 0, 0].item(), np.sin(angle), atol=1e-6)
+        assert np.isclose(masked[0, 3, 0, 0].item(), np.cos(angle), atol=1e-6)
+    finally:
+        cfg.n_static_data = 0

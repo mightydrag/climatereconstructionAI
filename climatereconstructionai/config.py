@@ -397,6 +397,14 @@ def set_common_args():
         help="Number of data-names (from last) to be used as target data",
     )
     arg_parser.add_argument(
+        "--n-static-data",
+        type=int,
+        default=0,
+        help="Number of data-names (from first) that are static fields "
+        "(e.g. orography). The first entry after them defines the sample time "
+        "axis and, with --time-encoding, the time-of-year channels",
+    )
+    arg_parser.add_argument(
         "--device",
         type=str,
         default="cuda",
