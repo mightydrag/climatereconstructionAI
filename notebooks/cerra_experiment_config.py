@@ -109,10 +109,12 @@ VARIABLES = {
     "t2min":             dict(short="2tmin"),
     "dewpoint":          dict(short="dewpoint"),
     "relative_humidity": dict(short="2r"),
+    "vpd":               dict(short="vpd"),
     # precipitation, soil
     "tp":                dict(short="tp",
-                              as_target=dict(lr=5e-5, conv_factor=512,
-                                             precip_log_transform=True, min_bounds=[0])),
+                              as_target=dict(lr=5e-5, conv_factor=512,min_bounds=[0])),
+    "tp_30dsum":          dict(short="tp_30dsum"),
+    "tp_10dsum":          dict(short="tp_10dsum"),
     "rzwc":              dict(short="vsw", other="remapcon_s1bil_land_thr0.5",
                               as_target=dict(min_bounds=[0])),
     "tciwv":             dict(short="tciwv"),
@@ -123,34 +125,33 @@ VARIABLES = {
     "v":                 dict(short="v"),
     "wind_speed":        dict(short="10si"),
     "wind_direction":    dict(short="10wdir"),
+    # upper atmosphere
+    "rh850":             dict(short="rh850"),
+    "v850":              dict(short="v850"),
+    "u850":              dict(short="u850"),
+    "t850":              dict(short="t850"),
+    "dewpoint850":       dict(short="dewpoint850",other="remapcon_d01"),
+    "rh700":             dict(short="rh700",other="remapcon_d01"),
+    "v700":              dict(short="v700",other="remapcon_d01"),
+    "u700":              dict(short="u700",other="remapcon_d01"),
+    "t700":              dict(short="t700",other="remapcon_d01"),
+    "geopot700":         dict(short="z700"),
+    "geopot500":         dict(short="z"),
     # static fields
     "orography":         dict(short="orog"),
     "land_sea_mask":     dict(short="lsm"),
     "vwp":               dict(short="vwiltm"),
     "vtso":              dict(short="voltso"),
-    "rh850":             dict(short="rh850"),
-    "v850":              dict(short="v850"),
-    "u850":              dict(short="u850"),
-    "t850":              dict(short="t850"),
-    "rh700":             dict(short="r700"),
-    "v700":              dict(short="v700"),
-    "u700":              dict(short="u700"),
-    "t700":              dict(short="t700"),
-    "geopot700":         dict(short="z700"),
-    "geopot500":         dict(short="z"),
-    "vpd":               dict(short="vpd"),
-    # seasonal inputs (365-day year, from 2a_grid_change_cerra_europe.ipynb)
-    "doysin":            dict(short="doysin"),
-    "doycos":            dict(short="doycos"),
 }
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
-UPPER_ATMO = ["rh850","v850","u850","t850","geopot700", "mslp"]
+UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
+UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
 SOIL_STATIC = ["orography","vwp","vtso"]
 THERMO = ["t2max", "t2min", "dewpoint",
           "mslp", "u", "v", "tp"]
-SEASON = ["doysin", "doycos"]
+
 OLD_DRIVERS = ["t2m", "relative_humidity", "surface_pressure", "wind_speed", "wind_direction"]
  
 # ---- 2b. BOXES (domains) -----------------------------------------------------
@@ -215,11 +216,11 @@ MODEL_DEFAULTS = {
     "batch_size": 128,
     "loss_criterion": 7,
     "lambda_loss": "style,10.0",
-    "save_model_interval": 500,
-    "log_interval": 500,
+    "save_model_interval": 200,
+    "log_interval": 200,
     "eval_timesteps": "0,100",
     "max_iter": 100000,
-    "attention": True,
+    "attention": False,
     "precip_log_transform": False,
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
@@ -288,22 +289,22 @@ EXPERIMENTS = {
     # ---------------- Central Europe box, loss on Germany ----------------
     # Model A: Tmax, Tmin, Td separately; VPD afterwards with
     #   python -m climatereconstructionai.utils.humidity (FAO-56)
-    "t2max-ceu-daily":         exp("t2max",    THERMO + SEASON, box="ceu", method="l1", window=(1, 1)),
-    "t2min-ceu-daily":         exp("t2min",    THERMO + SEASON, box="ceu", method="l1", window=(1, 1)),
-    "dewpoint-ceu-daily":      exp("dewpoint", THERMO + SEASON, box="ceu", method="l1", window=(1, 1)),
+    "t2max-ceu-daily":         exp("t2max",    THERMO, box="ceu", method="l1", window=(1, 1)),
+    "t2min-ceu-daily":         exp("t2min",    THERMO, box="ceu", method="l1", window=(1, 1)),
+    "dewpoint-ceu-daily":      exp("dewpoint", THERMO, box="ceu", method="l1", window=(1, 1)),
     # ablations of t2max-ceu-daily
     "t2max-ceu-daily-noseason": exp("t2max", THERMO,          box="ceu", method="l1", window=(1, 1)),
-    "t2max-ceu-daily-boxland":  exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(1, 1),
+    "t2max-ceu-daily-boxland":  exp("t2max", THERMO, box="ceu", method="l1", window=(1, 1),
                                     steady_region="boxland"),
-    "t2max-ceu-daily-w0":       exp("t2max", THERMO + SEASON, box="ceu", method="l1", window=(0, 0)),
+    "t2max-ceu-daily-w0":       exp("t2max", THERMO, box="ceu", method="l1", window=(0, 0)),
  
     # Model B: precipitation, hurdle-gamma with ensemble sampling
     "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS + SEASON,          box="ceu", method="hurdle", window=(1, 1)),
+    "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS,          box="ceu", method="hurdle", window=(1, 1)),
  
     # Model C: root-zone soil moisture, causal window (past week)
-    "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"] + SEASON,
+    "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"],
                           box="ceu", method="l1", window=(6, 0), static=()),
  
     # Joint, physically constrained Tmax/Tmin/Td as one multi-target run
@@ -312,6 +313,11 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    "vpd-ger-daily-joint-upper-atmo": exp(["t2max", "t2min", "dewpoint"], ["t2m","dewpoint"] + UPPER_ATMO_850, box="ger", window=(1, 1),
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+ 
  
     # ---------------- Germany box ----------------
     "t2m-all_var-daily":      exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
@@ -320,9 +326,9 @@ EXPERIMENTS = {
     #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
     "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
-    "rzwc-all_var_wo_rzwc-daily-":     exp("rzwc", ["vpd","tp","mslp","u","v"],static=SOIL_STATIC, method="l1_style",        window=(7, 0)),
+    "rzwc-all_var_wo_rzwc-daily-sums":     exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean", "u","v","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
     "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + UPPER_ATMO, box="ger", method="hurdle", window=(1, 1)),
+    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),
@@ -625,7 +631,7 @@ def experiment_fingerprint(key, cfg):
     """Hash over everything that defines the experiment (same -> same run name)."""
     spec = {
         "config_key": key,
-        "targets": cfg["target_vars"],
+        "target": cfg.get("target", key),
         "input_vars": cfg["input_vars"],
         "static_vars": cfg.get("static_vars", []),
         "model": model_params(cfg),
