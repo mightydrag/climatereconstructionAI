@@ -117,6 +117,21 @@ def test_expand_multiple_patterns(tmp_path):
         expand(pat.replace("ssp585", "ssp126"), "2t", "t2m")
 
 
+def test_expand_prefers_d01_variant(tmp_path):
+    for sub, variant, years in (("t2m", "remapcon_d01", range(1989, 1993)),
+                                ("other", "remapcon_land_thr0.5", range(1989, 1992))):
+        (tmp_path / sub).mkdir()
+        for y in years:
+            (tmp_path / sub / "cerra_dm_t2m_{}_{}_ger_2deg.nc".format(y, variant)).touch()
+    pat = str(tmp_path) + "/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
+    files = expand(pat, "2t", "t2m")
+    assert [f.rsplit("/", 1)[1] for f in files] == [
+        "cerra_dm_t2m_{}_remapcon_d01_ger_2deg.nc".format(y) for y in range(1989, 1993)]
+    # without a d01 file for a year, all variants of that year are kept
+    assert len(expand(pat, "2t", "t2m", prefer=None)) == 7
+    assert len(expand(pat, "2t", "t2m", prefer="d02")) == 7
+
+
 def test_ratio_vars_make_rolling_sums_multiplicative():
     import argparse
 

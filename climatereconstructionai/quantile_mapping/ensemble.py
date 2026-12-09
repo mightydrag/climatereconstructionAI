@@ -182,12 +182,47 @@ def parse_keys(spec):
     return out
 
 
-def expand(pattern, var, key=None):
+PREFERRED_VARIANT = "d01"
+_YEAR_VARIANT = re.compile(r"^(.*_)((?:1|2)\d{3})_(.+)\.nc$")
+
+
+def prefer_variant(files, prefer=PREFERRED_VARIANT):
+    """Keep one processing variant per year.
+
+    If the same year exists in several variants, e.g.
+    cerra_dm_t2m_1989_remapcon_d01_ger_2deg.nc and
+    cerra_dm_t2m_1989_remapcon_land_thr0.5_ger_2deg.nc, only the file whose
+    variant contains `prefer` is kept. Years with a single file and file names
+    without a _YYYY_ part are left unchanged.
+    """
+    if not prefer:
+        return files
+    groups = OrderedDict()
+    for f in files:
+        m = _YEAR_VARIANT.match(os.path.basename(f))
+        groups.setdefault((m.group(1), m.group(2)) if m else f, []).append(f)
+    out, dropped = [], []
+    for fs in groups.values():
+        pref = [f for f in fs if len(fs) > 1
+                and prefer in _YEAR_VARIANT.match(os.path.basename(f)).group(3)]
+        if pref:
+            out.extend(pref)
+            dropped.extend(f for f in fs if f not in pref)
+        else:
+            out.extend(fs)
+    if dropped:
+        print("  using the '{}' variant, ignoring {} other file(s), e.g. {}".format(
+            prefer, len(dropped), os.path.basename(dropped[0])))
+    return out
+
+
+def expand(pattern, var, key=None, prefer=PREFERRED_VARIANT):
     """Glob pattern(s) with {var} (variable name) and {key} (folder key).
 
     Several patterns can be given separated by commas, e.g. the historical and
     the SSP files of the same members to extend a calibration period past 2014;
-    files of one member are then joined along time.
+    files of one member are then joined along time. If a year matches several
+    processing variants, the one containing `prefer` (default 'd01') is used.
     """
     files, empty = [], []
     for part in pattern.split(","):
@@ -202,7 +237,7 @@ def expand(pattern, var, key=None):
     if empty:
         raise FileNotFoundError("No files match {}".format(
             ", ".join(repr(p) for p in empty)))
-    return sorted(set(files))
+    return prefer_variant(sorted(set(files)), prefer)
 
 
 def to_datetime_index(da, time_floor=None):
