@@ -61,6 +61,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+from .. import variables as variable_table
 from .quantile_mapping import (
     DEFAULT_N_QUANTILES,
     DEFAULT_PRECIP_NAMES,
@@ -161,8 +162,18 @@ def pool_members(ref, members):
 
 
 # ------------------------------------------------------------- I/O helpers ---
+class _AutoKeys(dict):
+    """--keys auto: folder key of each variable from climatereconstructionai/variables.py."""
+
+    def get(self, name, default=None):
+        return variable_table.key_of(name)
+
+
 def parse_keys(spec):
-    """'2t=t2m,z=geopot500' -> {'2t': 't2m', 'z': 'geopot500'}"""
+    """'2t=t2m,z=geopot500' -> {'2t': 't2m', 'z': 'geopot500'}; 'auto' -> from the
+    variable table (2t -> t2m, msl -> mslp, ...; unknown names stay as they are)."""
+    if spec is not None and spec.strip() == "auto":
+        return _AutoKeys()
     out = {}
     for item in (spec or "").split(","):
         if item.strip():
@@ -311,13 +322,20 @@ def _load_window(members, years, grid):
     return np.concatenate(vals, axis=0), np.concatenate(times)
 
 
-def parse_ratio_vars(spec):
-    """'tp_10dsum,tp_30dsum' -> {'tp_10dsum': True, 'tp_30dsum': True}"""
-    return {v.strip(): True for v in (spec or "").split(",") if v.strip()}
+def parse_ratio_vars(spec, names=()):
+    """'tp_10dsum,tp_30dsum' -> {'tp_10dsum': True, 'tp_30dsum': True};
+    'auto' -> the variables of `names` marked multiplicative in the variable
+    table (precipitation and its rolling sums); 'none' or empty -> {}."""
+    spec = (spec or "").strip()
+    if spec == "auto":
+        return {v: True for v in names if variable_table.is_multiplicative(v)}
+    if spec == "none":
+        return {}
+    return {v.strip(): True for v in spec.split(",") if v.strip()}
 
 
 def _new_qdm(args, var_map):
-    ratio = parse_ratio_vars(getattr(args, "ratio_vars", None))
+    ratio = parse_ratio_vars(getattr(args, "ratio_vars", None), list(var_map))
     unknown = sorted(set(ratio) - set(var_map))
     if unknown:
         raise SystemExit("--ratio-vars {} not in --vars".format(unknown))
@@ -475,10 +493,12 @@ def main(argv=None):
                         help="glob of the driving files, several separated by commas "
                              "(e.g. historical,ssp); {var} -> variable name, "
                              "{key} -> folder key (see --keys)")
-        sp.add_argument("--keys", default=None,
-                        help="VAR=KEY pairs for the {key} placeholder when folders "
-                             "are named differently from the variables, e.g. "
-                             "2t=t2m,z=geopot500 (default: key = variable name)")
+        sp.add_argument("--keys", default="auto",
+                        help="folder key per variable for the {key} placeholder: "
+                             "'auto' (default) takes it from "
+                             "climatereconstructionai/variables.py (2t -> t2m, "
+                             "msl -> mslp, ...; other names stay as they are), or "
+                             "explicit VAR=KEY pairs, e.g. 2t=t2m,z=geopot500")
         sp.add_argument("--vars", required=vars_required,
                         help="comma separated MOD_NAME[:REF_NAME]")
         sp.add_argument("--member-regex", default=DEFAULT_MEMBER_REGEX,
@@ -503,10 +523,12 @@ def main(argv=None):
     sf.add_argument("--group-by-month", action="store_true",
                     help="12 transfer functions per cell (pre-apply with 'apply'; "
                          "the training loader rejects monthly fits)")
-    sf.add_argument("--ratio-vars", default=None,
-                    help="comma separated variables corrected multiplicatively in "
-                         "addition to precipitation (tp, pr, precip, prate), e.g. "
-                         "the rolling sums tp_10dsum,tp_30dsum")
+    sf.add_argument("--ratio-vars", default="auto",
+                    help="variables corrected multiplicatively in addition to "
+                         "precipitation (tp, pr, precip, prate): 'auto' (default) "
+                         "= those marked qdm='mul' in climatereconstructionai/"
+                         "variables.py (e.g. tp_10dsum, tp_30dsum), 'none', or a "
+                         "comma separated list")
     sf.add_argument("--precip-trace", type=float, default=None,
                     help="dry-day threshold of the multiplicative variables in "
                          "data units, e.g. 0.05 for mm/day (recommended)")

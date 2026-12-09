@@ -51,7 +51,8 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
  Priority (later wins): MODEL_DEFAULTS < box < target-variable defaults < method
                         < window < **flags
  
- New variable -> VARIABLES (2a)   New box -> BOXES (2b)   New method -> METHODS (2c)
+ New variable -> climatereconstructionai/variables.py (shared with the MPI-GE
+                 preprocessing and QDM)   New box -> BOXES (2b)   New method -> METHODS (2c)
  
 =============================================================================
  WHAT THE SCRIPT DOES
@@ -102,6 +103,7 @@ splits = {
 #   short      = CERRA short name (`cdo showname`), goes into --data-types
 #   other      = (optional) file processing suffix if it differs from `other`
 #   as_target  = (optional) flags used whenever this variable is the TARGET
+<<<<<<< HEAD
 VARIABLES = {
     # temperature / humidity
     "t2m":               dict(short="2t"),
@@ -145,6 +147,26 @@ VARIABLES = {
     "vwp":               dict(short="vwiltm"),
     "vtso":              dict(short="voltso"),
 }
+=======
+def _load_variables_table():
+    """climatereconstructionai/variables.py, loaded by path (no torch import);
+    from the notebook (no __file__) via ml_path."""
+    import importlib.util
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    except NameError:
+        root = ml_path
+    path = os.path.join(root, "climatereconstructionai", "variables.py")
+    spec = importlib.util.spec_from_file_location("crai_variables", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.check()
+    return mod
+
+
+# key -> dict(short, [other], [as_target]); edit climatereconstructionai/variables.py
+VARIABLES = _load_variables_table().cerra_config()
+>>>>>>> ae90beb947a029cb1f1c2632373355c60f1c9385
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]

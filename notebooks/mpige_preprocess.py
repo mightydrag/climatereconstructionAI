@@ -65,75 +65,38 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-G = 9.80665  # m s-2
+# ---------------------------------------------------------------------------
+# Variable table: climatereconstructionai/variables.py (shared with the
+# experiment config and the QDM), loaded by path so this script needs only the
+# standard library.
+#   VARIABLES  key -> CERRA short name, MPI variable, CMIP6 table, pressure
+#              level [Pa], cdo conversion operators (after remapping), units
+#   ROLLING    rolling (multi-day) variables, computed from the RAW daily MPI
+#              field and then QDM-corrected against the CERRA rolling variable
+#              (sums multiplicatively). Computed on a continuous series per
+#              member (historical + scenario joined, plus one spin-up year),
+#              trailing window by default (--rolling-align). This MUST match
+#              how the CERRA rolling variables were computed.
+# ---------------------------------------------------------------------------
+def _load_variables_table():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                        "climatereconstructionai", "variables.py")
+    spec = importlib.util.spec_from_file_location("crai_variables", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.check()
+    return mod
 
-# ---------------------------------------------------------------------------
-# key (folder name, as in cerra_experiment_config.VARIABLES)
-#   -> CERRA short name, MPI variable, CMIP6 table, pressure level [Pa],
-#      cdo conversion operators (applied after remapping), units
-# ---------------------------------------------------------------------------
-VARIABLES = {
-    # surface
-    "t2m":               dict(short="2t",       mpi="tas",     table="day"),
-    "t2max":             dict(short="2tmax",    mpi="tasmax",  table="day"),
-    "t2min":             dict(short="2tmin",    mpi="tasmin",  table="day"),
-    "dewpoint":          dict(short="dewpoint", mpi="tdps",    table="Eday"),
-    "relative_humidity": dict(short="2r",       mpi="hurs",    table="day"),
-    "tp":                dict(short="tp",       mpi="pr",      table="day",
-                              ops=["-mulc,86400"], units="kg m-2"),   # kg m-2 s-1 -> mm/day
-    "mslp":              dict(short="msl",      mpi="psl",     table="day"),
-    "u":                 dict(short="u",        mpi="uas",     table="day"),
-    "v":                 dict(short="v",        mpi="vas",     table="day"),
-    "wind_speed":        dict(short="10si",     mpi="sfcWind", table="day"),
-    # pressure levels (day table: 1000, 850, 700, 500, 250, 100, 50, 10 hPa)
-    "t850":              dict(short="t850",     mpi="ta",  table="day", level=85000),
-    "u850":              dict(short="u850",     mpi="ua",  table="day", level=85000),
-    "v850":              dict(short="v850",     mpi="va",  table="day", level=85000),
-    "rh850":             dict(short="rh850",    mpi="hur", table="day", level=85000),
-    "t700":              dict(short="t700",     mpi="ta",  table="day", level=70000),
-    "u700":              dict(short="u700",     mpi="ua",  table="day", level=70000),
-    "v700":              dict(short="v700",     mpi="va",  table="day", level=70000),
-    "rh700":             dict(short="rh700",    mpi="hur", table="day", level=70000),
-    # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
-    "geopot700":         dict(short="z700", mpi="zg", table="day", level=70000,
-                              ops=["-mulc,{}".format(G)], units="m2 s-2"),
-    "geopot500":         dict(short="z",    mpi="zg", table="day", level=50000,
-                              ops=["-mulc,{}".format(G)], units="m2 s-2"),
-    # derived: dew point at 850 hPa from specific humidity (Bolton 1980)
-    #   e = q p / (0.622 + 0.378 q),  Td = 243.5 ln(e/611.2) / (17.67 - ln(e/611.2))
-    "dewpoint850":       dict(short="dewpoint850", mpi="hus", table="day", level=85000,
-                              ops=["-expr,_e=hus*85000/(0.622+0.378*hus);"
-                                   "dewpoint850=273.15+243.5*ln(_e/611.2)"
-                                   "/(17.67-ln(_e/611.2))"],
-                              units="K", renamed_by_ops=True),
-}
 
-# ---------------------------------------------------------------------------
-# Rolling (multi-day) variables, computed from the RAW (not yet QDM-corrected)
-# daily MPI field and then QDM-corrected against the CERRA rolling variable
-# (sums multiplicatively: pass them to the fit with --ratio-vars).
-# Computed on a continuous series per member (historical + scenario joined,
-# plus one spin-up year before the first requested year), with a trailing
-# window by default (--rolling-align). This MUST match how the CERRA rolling
-# variables were computed (window position, handling of the start of a year).
-# ---------------------------------------------------------------------------
-ROLLING = {
-    "tp_10dsum":                 dict(short="tp_10dsum", base="tp", stat="sum", days=10),
-    "tp_30dsum":                 dict(short="tp_30dsum", base="tp", stat="sum", days=30),
-    "t2m_10dmean":               dict(short="2t_10dmean", base="t2m", stat="mean", days=10),
-    "relative_humidity_10dmean": dict(short="relative_humidity_10dmean",
-                                      base="relative_humidity", stat="mean", days=10),
-}
+VARIABLE_TABLE = _load_variables_table()
+G = VARIABLE_TABLE.G
+VARIABLES = VARIABLE_TABLE.mpi_daily()
+ROLLING = VARIABLE_TABLE.mpi_rolling()
 ROLLING_SUMS = [k for k, v in ROLLING.items() if v["stat"] == "sum"]
 
-# Not here on purpose:
-#   tciwv             no daily prw in day/Eday
-#   surface_pressure  no daily ps in day/Eday
-#   wind_direction    circular: correct u/v, derive the direction afterwards
-#   vpd               only a target in the current experiments
-#   rzwc              Eday rzwc is the water mass (kg m-2) down to JSBACH's
-#                     per-cell rooting depth; how it relates to the CERRA field
-#                     depends on how that was built. Only a target so far.
+# Variables without an MPI source (tciwv, surface_pressure, wind_direction, vpd,
+# rzwc, static fields): see the "note" of each entry in the variable table.
 DEFAULT_VARS = list(VARIABLES) + list(ROLLING)
 
 ACTIVITY = {"historical": "CMIP", "piControl": "CMIP", "amip": "CMIP"}  # else ScenarioMIP
@@ -527,7 +490,8 @@ def fit_hint(keys):
         hint += "  --keys " + key_map
     if ratio:
         hint += "  --ratio-vars " + ",".join(ratio)
-    return hint
+    return hint + ("\n(--keys and --ratio-vars are also the defaults of the fit, "
+                   "'auto', taken from climatereconstructionai/variables.py)")
 
 if __name__ == "__main__":
     sys.exit(main())

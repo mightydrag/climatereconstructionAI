@@ -60,6 +60,7 @@ from .ensemble import (
     open_members,
     open_var,
     parse_keys,
+    parse_ratio_vars,
     parse_vars,
     parse_years,
     to_datetime_index,
@@ -83,7 +84,7 @@ def _stem(path):
 
 
 def _is_ratio(var, args):
-    ratio = set(DEFAULT_PRECIP_NAMES) | set(parse_keys(args.ratio_vars))
+    ratio = set(DEFAULT_PRECIP_NAMES) | set(parse_ratio_vars(args.ratio_vars, [var]))
     return var in ratio
 
 
@@ -270,7 +271,9 @@ def main(argv=None):
         sp.add_argument("--mod", required=True,
                         help="glob of the driving files; {var}/{key} placeholders")
         sp.add_argument("--vars", required=True, help="MOD_NAME[:REF_NAME],...")
-        sp.add_argument("--keys", default=None, help="VAR=KEY pairs for {key}")
+        sp.add_argument("--keys", default="auto",
+                        help="'auto' (from climatereconstructionai/variables.py, "
+                             "default) or VAR=KEY pairs for {key}")
         sp.add_argument("--member-regex", default=DEFAULT_MEMBER_REGEX)
         sp.add_argument("--time-floor", default=None, help="e.g. D")
         sp.add_argument("--use-xclim", action="store_true",
@@ -283,8 +286,9 @@ def main(argv=None):
     sf.add_argument("--group", default="month", choices=["month", "season", "none"],
                     help="separate transfer functions per (default: %(default)s)")
     sf.add_argument("--n-quantiles", type=int, default=100)
-    sf.add_argument("--ratio-vars", default="",
-                    help="extra multiplicative variables besides precipitation")
+    sf.add_argument("--ratio-vars", default="auto",
+                    help="extra multiplicative variables besides precipitation: "
+                         "'auto' (from the variable table, default), 'none' or a list")
     sf.add_argument("--precip-trace", type=float, default=None,
                     help="dry-day threshold in data units (jitter + zero below)")
     sf.add_argument("--adapt-freq", action="store_true",
