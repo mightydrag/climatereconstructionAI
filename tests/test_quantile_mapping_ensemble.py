@@ -4,6 +4,7 @@ import pytest
 from climatereconstructionai.quantile_mapping import QuantileDeltaMapping
 from climatereconstructionai.quantile_mapping.ensemble import (
     assign_years,
+    expand,
     group_by_member,
     make_windows,
     parse_keys,
@@ -97,3 +98,19 @@ def test_pooled_fit_keeps_member_spread():
     means = [qdm.apply("tas", m).mean() for m in members]
     np.testing.assert_allclose(np.diff(means), 0.3, atol=0.08)
     assert abs(np.mean(means)) < 0.1
+
+
+def test_expand_multiple_patterns(tmp_path):
+    d = tmp_path / "t2m"
+    d.mkdir()
+    for exp, years in (("historical", "1985-2014"), ("ssp585", "2015-2025")):
+        for m in ("r1i1p1f1", "r2i1p1f1"):
+            (d / "t2m_day_M_{}_{}_{}.nc".format(exp, m, years)).touch()
+    pat = (str(tmp_path) + "/{key}/{key}_day_M_historical_*.nc,"
+           + str(tmp_path) + "/{key}/{key}_day_M_ssp585_*.nc")
+    files = expand(pat, "2t", "t2m")
+    assert len(files) == 4
+    groups, _ = group_by_member(files)
+    assert [len(v) for v in groups.values()] == [2, 2]  # hist + ssp per member
+    with pytest.raises(FileNotFoundError):
+        expand(pat.replace("ssp585", "ssp126"), "2t", "t2m")

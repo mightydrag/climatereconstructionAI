@@ -172,12 +172,26 @@ def parse_keys(spec):
 
 
 def expand(pattern, var, key=None):
-    """Glob pattern with {var} (variable name) and {key} (folder key)."""
-    pat = pattern.format(var=var, key=key or var)
-    files = sorted(glob.glob(pat))
-    if not files:
-        raise FileNotFoundError("No files match {!r}".format(pat))
-    return files
+    """Glob pattern(s) with {var} (variable name) and {key} (folder key).
+
+    Several patterns can be given separated by commas, e.g. the historical and
+    the SSP files of the same members to extend a calibration period past 2014;
+    files of one member are then joined along time.
+    """
+    files, empty = [], []
+    for part in pattern.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        pat = part.format(var=var, key=key or var)
+        found = glob.glob(pat)
+        if not found:
+            empty.append(pat)
+        files.extend(found)
+    if empty:
+        raise FileNotFoundError("No files match {}".format(
+            ", ".join(repr(p) for p in empty)))
+    return sorted(set(files))
 
 
 def to_datetime_index(da, time_floor=None):
@@ -449,7 +463,8 @@ def main(argv=None):
 
     def common(sp, vars_required=True):
         sp.add_argument("--mod", required=True,
-                        help="glob of the driving files; {var} -> variable name, "
+                        help="glob of the driving files, several separated by commas "
+                             "(e.g. historical,ssp); {var} -> variable name, "
                              "{key} -> folder key (see --keys)")
         sp.add_argument("--keys", default=None,
                         help="VAR=KEY pairs for the {key} placeholder when folders "
