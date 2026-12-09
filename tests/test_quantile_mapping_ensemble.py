@@ -1,0 +1,82 @@
+import numpy as np
+import pytest
+
+from climatereconstructionai.quantile_mapping import QuantileDeltaMapping
+from climatereconstructionai.quantile_mapping.ensemble import (
+    assign_years,
+    group_by_member,
+    make_windows,
+    parse_vars,
+    parse_years,
+    pool_members,
+)
+
+
+def test_parse_helpers():
+    assert dict(parse_vars("tas:t2m,pr")) == {"tas": "t2m", "pr": "pr"}
+    assert parse_years("1985-2005") == (1985, 2005)
+    assert parse_years("1990") == (1990, 1990)
+
+
+def test_group_by_member():
+    files = [
+        "/d/tas_day_MPI-ESM_historical_r002i1850p3_19850101-19851231.nc",
+        "/d/tas_day_MPI-ESM_historical_r001i1850p3_19860101-19861231.nc",
+        "/d/tas_day_MPI-ESM_historical_r001i1850p3_19850101-19851231.nc",
+        "/d/tas_fx.nc",
+    ]
+    groups, unmatched = group_by_member(sorted(files))
+    assert list(groups) == ["r001i1850p3", "r002i1850p3"]
+    assert len(groups["r001i1850p3"]) == 2
+    assert unmatched == ["/d/tas_fx.nc"]
+
+
+def test_make_windows():
+    assert make_windows(2006, 2100, 30, 10)[0] == (2006, 2035)
+    assert make_windows(2006, 2100, 30, 10)[-1] == (2071, 2100)
+    assert make_windows(2071, 2100, 30, 10) == [(2071, 2100)]
+    assert make_windows(2000, 2010, 30, 10) == [(2000, 2010)]
+
+
+def test_assign_years_covers_each_year_once():
+    windows = make_windows(2006, 2100, 30, 10)
+    runs = assign_years(windows, 2006, 2100)
+    years = [y for _, (a, b) in runs for y in range(a, b + 1)]
+    assert years == list(range(2006, 2101))
+    # every year is inside its window and as central as possible
+    for i, (a, b) in runs:
+        wa, wb = windows[i]
+        assert wa <= a and b <= wb
+    assert runs[0] == (0, (2006, 2025))  # start of the period: first window
+    assert runs[-1][1][1] == 2100
+
+
+def test_pool_members_keeps_reference_quantiles():
+    rng = np.random.default_rng(0)
+    ref = rng.normal(size=(500, 2, 3))
+    members = [rng.normal(1.0, size=(500, 2, 3)) for _ in range(4)]
+    ref_p, mod_p = pool_members(ref, members)
+    assert ref_p.shape == mod_p.shape == (2000, 2, 3)
+    np.testing.assert_allclose(
+        np.quantile(ref_p, [0.1, 0.5, 0.9], axis=0),
+        np.quantile(ref, [0.1, 0.5, 0.9], axis=0),
+        atol=1e-2,
+    )
+    with pytest.raises(ValueError):
+        pool_members(ref, [members[0][:10]])
+
+
+def test_pooled_fit_keeps_member_spread():
+    # members with different (internal-variability) offsets: one pooled EQM
+    # moves them together and keeps their differences, a per-member fit would
+    # map every member onto the reference and remove the spread
+    rng = np.random.default_rng(1)
+    ref = rng.normal(0.0, 1.0, (5000, 1, 1))
+    offsets = [-0.3, 0.0, 0.3]
+    members = [rng.normal(2.0 + o, 1.0, (5000, 1, 1)) for o in offsets]
+    ref_p, mod_p = pool_members(ref, members)
+    qdm = QuantileDeltaMapping(["tas"])
+    qdm.fit("tas", ref_p, mod_p)
+    means = [qdm.apply("tas", m).mean() for m in members]
+    np.testing.assert_allclose(np.diff(means), 0.3, atol=0.08)
+    assert abs(np.mean(means)) < 0.1
