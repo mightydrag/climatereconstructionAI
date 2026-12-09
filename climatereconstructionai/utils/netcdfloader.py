@@ -278,9 +278,19 @@ class NetCDFLoader(Dataset):
 
         self.n_time_steps = sum(time_steps) + 1
 
-        # with --time-encoding the first input entry's calendar defines the
+        # leading static entries (--n-static-data, e.g. orography) carry no
+        # meaningful time axis: the first entry after them is the reference
+        # that defines the sample length and, with --time-encoding, the
         # time-of-year channels (see __getitem__)
-        time_entries = (0,) if getattr(cfg, "time_encoding", False) else ()
+        self.ref_entry = getattr(cfg, "n_static_data", 0) or 0
+        n_inputs = len(data_types) - (cfg.n_target_data or 0)
+        assert 0 <= self.ref_entry < max(n_inputs, 1), (
+            "--n-static-data ({}) must leave at least one non-static input "
+            "({} data types, {} targets)".format(
+                self.ref_entry, len(data_types), cfg.n_target_data
+            )
+        )
+        time_entries = (self.ref_entry,) if getattr(cfg, "time_encoding", False) else ()
 
         mask_path = mask_root
         if split == "infill":
@@ -313,12 +323,12 @@ class NetCDFLoader(Dataset):
         )
 
         self.all_lengths = img_all_lengths
-        self.img_length = img_all_lengths[0]
+        self.img_length = img_all_lengths[self.ref_entry]
         if self.mask_data is None:
             self.mask_length = self.img_length
             mask_all_lengths = img_all_lengths
         else:
-            self.mask_length = mask_all_lengths[0]
+            self.mask_length = mask_all_lengths[self.ref_entry]
             if not cfg.shuffle_masks:
                 print(self.mask_length, self.img_length)
                 assert self.img_length == self.mask_length
@@ -574,12 +584,15 @@ class NetCDFLoader(Dataset):
                     images.append(image)
                 masks.append(mask)
                 masked.append(image * mask)
-                if i == 0 and getattr(cfg, "time_encoding", False):
-                    # the time of year of the first input's window (its time
-                    # axis defines the input steps), appended once after all
-                    # input variables so the variable channels keep their
-                    # indices; never added to the ground truth
-                    time_feat = self.time_features(0, window[0], window[1], image)
+                if i == self.ref_entry and getattr(cfg, "time_encoding", False):
+                    # the time of year of the reference input's window (the
+                    # first non-static input; its time axis defines the input
+                    # steps), appended once after all input variables so the
+                    # variable channels keep their indices; never added to
+                    # the ground truth
+                    time_feat = self.time_features(
+                        self.ref_entry, window[0], window[1], image
+                    )
 
         if time_feat is not None:
             masked.append(time_feat)

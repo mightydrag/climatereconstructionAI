@@ -43,7 +43,8 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    INPUTS   list of VARIABLES keys
     box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
     window         (days before, days after) -> --lstm-steps; None = no temporal window
-    static         static fields, default ["orography"]
+    static         static fields, default ["orography"]; they become the FIRST
+                   --data-types entries (sets --n-static-data)
     steady_region  steady mask region; default = the box's one; "" = plain steady mask
     **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
                    overrides everything else; value None removes the flag
@@ -266,6 +267,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     if window is not None:
         model["lstm_steps"] = list(window)
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if static:   # statics are the FIRST --data-types entries (loader reference = next one)
+        model.setdefault("n_static_data", len(static))
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
         model.setdefault("out_channels", len(targets))
@@ -489,9 +492,9 @@ def model_params(cfg):
  
  
 def data_types(key, cfg):
-    """--data-types: inputs, statics, targets (LAST, one entry per target)."""
-    return ([var_names[v] for v in cfg["input_vars"]]
-            + [var_names[v] for v in cfg.get("static_vars", [])]
+    """--data-types: statics (FIRST), inputs, targets (LAST, one entry per target)."""
+    return ([var_names[v] for v in cfg.get("static_vars", [])]
+            + [var_names[v] for v in cfg["input_vars"]]
             + [var_names[t] for t in cfg_targets(cfg, key)])
  
  
@@ -580,14 +583,15 @@ def write_json_lists(key, cfg):
     for split in splits:
         years = _years(split)
         flags[split] = []
+        # order = --data-types: statics FIRST, then inputs, targets LAST
+        for var in static_vars:   # one file, repeated so all lists have equal length
+            name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
+            _dump([split], var, name, [fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)] * len(years))
+            flags[split].append(f"{var}/{name}")
         for var in input_vars:
             name = fmt_tpl(JSON_TPL["input"], ctx, cfg, var=var, split=split)
             files = [fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=y) for y in years]
             _dump([split], var, name, files)
-            flags[split].append(f"{var}/{name}")
-        for var in static_vars:   # one file, repeated so all lists have equal length
-            name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
-            _dump([split], var, name, [fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)] * len(years))
             flags[split].append(f"{var}/{name}")
         for t in targets:   # targets always LAST, one list per target variable
             name = fmt_tpl(JSON_TPL["target"], ctx, cfg, var=t, split=split)
@@ -602,9 +606,9 @@ def write_json_lists(key, cfg):
             ("mask", ["masks"], "mask", _years("train", "val")),
             ("mask_test", ["test", "masks"], "mask_test", _years("test"))):
         flags[flag] = []
-        # one entry per data channel, aligned with --data-names (target LAST,
-        # even if it is also an input)
-        for var in [*input_vars, *static_vars, *targets]:
+        # one entry per data channel, aligned with --data-names (statics FIRST,
+        # target LAST, even if it is also an input)
+        for var in [*static_vars, *input_vars, *targets]:
             name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
             if var in static_vars:
                 files = [fmt_tpl(NC_TPL["mask_static"], ctx, cfg, var=var)] * len(years)

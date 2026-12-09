@@ -97,10 +97,15 @@ echo "=============================================="
 
 processed=0; failed=0; skipped=0
 for ((year=START_YEAR; year<=END_YEAR; year++)); do
-    DATA_NAMES=""; skip=0
+    DATA_NAMES=""; XRDSS=""; skip=0
     for v in $INPUT_VARS; do
         if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_TPL" "" "$v")
-        else f=$(subst "$DATA_TPL" "$year" "$v"); fi
+        else
+            f=$(subst "$DATA_TPL" "$year" "$v")
+            # output grid/time axis from the first NON-static input (statics
+            # come first in --data-types and carry the static year's time axis)
+            [ -z "$XRDSS" ] && XRDSS="$f"
+        fi
         if [ ! -f "$f" ]; then echo "=== SKIP $year: missing $f ==="; skip=1; break; fi
         DATA_NAMES+="${f},"
     done
@@ -135,7 +140,7 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         --data-names "$DATA_NAMES" \
         --mask-names "$MASK_NAMES" \
         --steady-masks "$STEADY_MASK" \
-        --xrdss-paths "$(echo "$DATA_NAMES" | cut -d',' -f1)" \
+        --xrdss-paths "${XRDSS:-$(echo "$DATA_NAMES" | cut -d',' -f1)}" \
         --eval-names "cerra_dm_${TARGET_VAR}_${REG}_${year}_crai" \
         --model-names "$MODEL_NAMES"
     then
