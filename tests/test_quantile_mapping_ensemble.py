@@ -132,3 +132,31 @@ def test_ratio_vars_make_rolling_sums_multiplicative():
     args.ratio_vars = "tp_60dsum"
     with pytest.raises(SystemExit):
         _new_qdm(args, var_map)
+
+
+def test_keys_and_ratio_auto_from_variable_table():
+    import argparse
+
+    from climatereconstructionai.quantile_mapping.ensemble import _new_qdm
+
+    keys = parse_keys("auto")
+    assert keys.get("2t") == "t2m" and keys.get("msl") == "mslp"
+    assert keys.get("u") == "u" and keys.get("not_in_table") == "not_in_table"
+    names = ["2t", "tp", "tp_10dsum", "tp_30dsum", "2t_10dmean"]
+    assert parse_ratio_vars("auto", names) == {"tp": True, "tp_10dsum": True,
+                                               "tp_30dsum": True}
+    assert parse_ratio_vars("none", names) == {}
+    args = argparse.Namespace(n_quantiles=11, group_by_month=False, precip_trace=0.1,
+                              ratio_vars="auto")
+    qdm = _new_qdm(args, parse_vars(",".join(names)))
+    assert [k for k, v in qdm.ratio.items() if v] == ["tp", "tp_10dsum", "tp_30dsum"]
+
+
+def test_cli_defaults_are_auto(monkeypatch):
+    from climatereconstructionai.quantile_mapping import ensemble
+
+    seen = {}
+    monkeypatch.setattr(ensemble, "cmd_fit", lambda a: seen.setdefault("fit", a))
+    ensemble.main(["fit", "--ref", "r", "--mod", "m", "--vars", "2t,tp_30dsum",
+                   "--period", "1996-2025", "--out", "x.npz"])
+    assert seen["fit"].keys == "auto" and seen["fit"].ratio_vars == "auto"

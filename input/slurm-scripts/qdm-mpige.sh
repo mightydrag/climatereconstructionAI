@@ -14,6 +14,8 @@
 #
 # Settings can be overridden per submission, e.g.
 #   SSP=ssp245 MEMBERS=1-10 sbatch input/slurm-scripts/qdm-mpige.sh preprocess
+#   PRE_VARS=t2m,tp,tp_30dsum sbatch ...   (config keys; names come from the
+#                                           shared table climatereconstructionai/variables.py)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
 
@@ -57,15 +59,12 @@ fi
 # keeps t2m from matching t2m_10dmean
 REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
 
-# config keys for the preprocessing ...
-PRE_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp"
-PRE_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
-# ... and the matching options of the fit (printed by the preprocessing)
-FIT_VARS="2t,2tmax,2tmin,dewpoint,2r,msl,u,v,tp"
-FIT_VARS+=",tp_10dsum,tp_30dsum,2t_10dmean,relative_humidity_10dmean"
-FIT_KEYS="2t=t2m,2tmax=t2max,2tmin=t2min,2r=relative_humidity,msl=mslp"
-FIT_KEYS+=",2t_10dmean=t2m_10dmean"
-RATIO_VARS="tp_10dsum,tp_30dsum"
+# config keys (folder names) to process. Everything else -- CERRA names, folder
+# keys, which variables are corrected multiplicatively -- comes from the shared
+# table climatereconstructionai/variables.py
+DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp"
+DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
 
 HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
@@ -77,6 +76,8 @@ source ~/.bashrc
 mamba activate crai
 cd "$REPO"
 echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
+VARTAB=climatereconstructionai/variables.py
+FIT_VARS="$(python3 $VARTAB shorts "$PRE_VARS")"   # e.g. t2m -> 2t, mslp -> msl
 
 case "$STAGE" in
 preprocess)
@@ -90,8 +91,8 @@ preprocess)
 
 fit)
     mkdir -p "$QDM"
-    common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys "$FIT_KEYS"
-            --ratio-vars "$RATIO_VARS" --period "$CAL" --group-by-month
+    common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
+            --ratio-vars auto --period "$CAL" --group-by-month
             --precip-trace "$TRACE" --time-floor D)
     # historical members: EQM on the calibration climate
     python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
@@ -104,20 +105,18 @@ fit)
 
 apply)
     IFS=, read -ra vars <<< "$FIT_VARS"
-    IFS=, read -ra keymap <<< "$FIT_KEYS"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
-        key="$v"                    # output folder = config key, as for CERRA
-        for kv in "${keymap[@]}"; do [ "${kv%%=*}" = "$v" ] && key="${kv#*=}"; done
+        key="$(python3 $VARTAB keys "$v")"   # output folder = config key, as for CERRA
         mkdir -p "$MPI_QDM/$key"
         (
           set -e
           python3 -m climatereconstructionai.quantile_mapping.ensemble apply \
               --qdm "$QDM/qdm_hist.npz" --mod "$HIST" --vars "$v" \
-              --keys "$FIT_KEYS" --out-dir "$MPI_QDM/$key"
+              --keys auto --out-dir "$MPI_QDM/$key"
           python3 -m climatereconstructionai.quantile_mapping.ensemble apply \
               --qdm "$QDM/qdm_${SSP}_windows.json" --mod "$SCEN" --vars "$v" \
-              --keys "$FIT_KEYS" --out-dir "$MPI_QDM/$key"
+              --keys auto --out-dir "$MPI_QDM/$key"
         ) > "qdm-mpige_apply_${v}_${SLURM_JOB_ID:-local}.log" 2>&1 &
         pids+=("$!:$v")
     done

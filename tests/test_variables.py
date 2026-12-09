@@ -1,0 +1,82 @@
+"""Tests of the shared variable table climatereconstructionai/variables.py."""
+import json
+import os
+import runpy
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "..")
+sys.path.insert(0, os.path.join(ROOT, "climatereconstructionai"))
+import variables as V  # noqa: E402  (loaded without the package / torch)
+
+# cerra_experiment_config.VARIABLES as it was before the shared table: entries
+# must not change, or run names (hash of the config) of existing experiments do
+CONFIG_BEFORE = json.loads("""{"dewpoint": {"short": "dewpoint"}, "dewpoint850": {"other": "remapcon_d01", "short": "dewpoint850"}, "geopot500": {"short": "z"}, "geopot700": {"short": "z700"}, "land_sea_mask": {"short": "lsm"}, "mslp": {"short": "msl"}, "orography": {"short": "orog"}, "relative_humidity": {"short": "2r"}, "rh700": {"other": "remapcon_d01", "short": "rh700"}, "rh850": {"short": "rh850"}, "rzwc": {"as_target": {"min_bounds": [0]}, "other": "remapcon_s1bil_land_thr0.5", "short": "vsw"}, "surface_pressure": {"short": "sp"}, "t2m": {"short": "2t"}, "t2max": {"short": "2tmax"}, "t2min": {"short": "2tmin"}, "t700": {"other": "remapcon_d01", "short": "t700"}, "t850": {"short": "t850"}, "tciwv": {"short": "tciwv"}, "tp": {"as_target": {"conv_factor": 512, "lr": 5e-05, "min_bounds": [0]}, "short": "tp"}, "tp_10dsum": {"short": "tp_10dsum"}, "tp_30dsum": {"short": "tp_30dsum"}, "u": {"short": "u"}, "u700": {"other": "remapcon_d01", "short": "u700"}, "u850": {"short": "u850"}, "v": {"short": "v"}, "v700": {"other": "remapcon_d01", "short": "v700"}, "v850": {"short": "v850"}, "vpd": {"short": "vpd"}, "vtso": {"short": "voltso"}, "vwp": {"short": "vwiltm"}, "wind_direction": {"short": "10wdir"}, "wind_speed": {"short": "10si"}}""")
+# notebooks/mpige_preprocess.py tables before the shared table
+PREPROCESS_BEFORE = json.loads("""{"ROLLING": {"relative_humidity_10dmean": {"base": "relative_humidity", "days": 10, "short": "relative_humidity_10dmean", "stat": "mean"}, "t2m_10dmean": {"base": "t2m", "days": 10, "short": "2t_10dmean", "stat": "mean"}, "tp_10dsum": {"base": "tp", "days": 10, "short": "tp_10dsum", "stat": "sum"}, "tp_30dsum": {"base": "tp", "days": 30, "short": "tp_30dsum", "stat": "sum"}}, "VARIABLES": {"dewpoint": {"mpi": "tdps", "short": "dewpoint", "table": "Eday"}, "dewpoint850": {"level": 85000, "mpi": "hus", "ops": ["-expr,_e=hus*85000/(0.622+0.378*hus);dewpoint850=273.15+243.5*ln(_e/611.2)/(17.67-ln(_e/611.2))"], "renamed_by_ops": true, "short": "dewpoint850", "table": "day", "units": "K"}, "geopot500": {"level": 50000, "mpi": "zg", "ops": ["-mulc,9.80665"], "short": "z", "table": "day", "units": "m2 s-2"}, "geopot700": {"level": 70000, "mpi": "zg", "ops": ["-mulc,9.80665"], "short": "z700", "table": "day", "units": "m2 s-2"}, "mslp": {"mpi": "psl", "short": "msl", "table": "day"}, "relative_humidity": {"mpi": "hurs", "short": "2r", "table": "day"}, "rh700": {"level": 70000, "mpi": "hur", "short": "rh700", "table": "day"}, "rh850": {"level": 85000, "mpi": "hur", "short": "rh850", "table": "day"}, "t2m": {"mpi": "tas", "short": "2t", "table": "day"}, "t2max": {"mpi": "tasmax", "short": "2tmax", "table": "day"}, "t2min": {"mpi": "tasmin", "short": "2tmin", "table": "day"}, "t700": {"level": 70000, "mpi": "ta", "short": "t700", "table": "day"}, "t850": {"level": 85000, "mpi": "ta", "short": "t850", "table": "day"}, "tp": {"mpi": "pr", "ops": ["-mulc,86400"], "short": "tp", "table": "day", "units": "kg m-2"}, "u": {"mpi": "uas", "short": "u", "table": "day"}, "u700": {"level": 70000, "mpi": "ua", "short": "u700", "table": "day"}, "u850": {"level": 85000, "mpi": "ua", "short": "u850", "table": "day"}, "v": {"mpi": "vas", "short": "v", "table": "day"}, "v700": {"level": 70000, "mpi": "va", "short": "v700", "table": "day"}, "v850": {"level": 85000, "mpi": "va", "short": "v850", "table": "day"}, "wind_speed": {"mpi": "sfcWind", "short": "10si", "table": "day"}}}""")
+
+
+def _plain(x):
+    return json.loads(json.dumps(x))
+
+
+def test_table_consistent():
+    V.check()
+
+
+def test_config_entries_unchanged():
+    now = _plain(V.cerra_config())
+    for key, entry in CONFIG_BEFORE.items():
+        assert now[key] == entry, key
+    # the two rolling means used by an experiment but missing before
+    assert now["t2m_10dmean"] == {"short": "2t_10dmean"}
+    assert now["relative_humidity_10dmean"] == {"short": "relative_humidity_10dmean"}
+
+
+def test_preprocessing_tables_unchanged():
+    assert _plain(V.mpi_daily()) == PREPROCESS_BEFORE["VARIABLES"]
+    assert _plain(V.mpi_rolling()) == PREPROCESS_BEFORE["ROLLING"]
+
+
+def test_lookups():
+    assert V.short_of("t2m") == "2t" and V.short_of("geopot500") == "z"
+    assert V.key_of("2t") == "t2m" and V.key_of("msl") == "mslp"
+    assert V.key_of("t2m") == "t2m"          # keys map to themselves
+    assert V.key_of("u") == "u" and V.key_of("foo") == "foo"
+    assert V.key_of("2t_10dmean") == "t2m_10dmean"
+    assert [s for s in ("2t", "tp", "tp_10dsum", "tp_30dsum", "msl")
+            if V.is_multiplicative(s)] == ["tp", "tp_10dsum", "tp_30dsum"]
+    with pytest.raises(KeyError):
+        V.short_of("2t")
+
+
+def test_command_line(capsys):
+    assert V.main(["shorts", "t2m,mslp,tp_30dsum"]) == 0
+    assert V.main(["keys", "2t,msl,u"]) == 0
+    assert V.main(["ratio", "2t,tp,tp_10dsum"]) == 0
+    out = capsys.readouterr().out.split()
+    assert out == ["2t,msl,tp_30dsum", "t2m,mslp,u", "tp,tp_10dsum"]
+    assert V.main(["table"]) == 0
+    assert "tp_30dsum" in capsys.readouterr().out
+
+
+def test_check_catches_errors(monkeypatch):
+    bad = dict(V.VARIABLES, t2m_copy=dict(short="2t", qdm="add",
+                                          mpi=dict(var="tas", table="day")))
+    monkeypatch.setattr(V, "VARIABLES", bad)
+    with pytest.raises(ValueError):
+        V.check()
+
+
+def test_experiment_config_loads_with_shared_table(monkeypatch, capsys):
+    """All experiments of notebooks/cerra_experiment_config.py are valid."""
+    monkeypatch.setattr(sys, "argv", ["cerra_experiment_config.py", "all"])
+    monkeypatch.delenv("CERRA_SELECTED", raising=False)
+    ns = runpy.run_path(os.path.join(ROOT, "notebooks", "cerra_experiment_config.py"),
+                        run_name="cerra_experiment_config")
+    assert _plain(ns["VARIABLES"]) == _plain(V.cerra_config())
+    for key, cfg in ns["EXPERIMENTS"].items():
+        for v in list(cfg["input_vars"]) + list(cfg.get("static_vars", [])):
+            assert v in V.VARIABLES, (key, v)
