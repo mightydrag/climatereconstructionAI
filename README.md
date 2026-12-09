@@ -72,21 +72,56 @@ The missing values can be defined separately as masks containing zeros (for the 
 A PyTorch model is required for the evaluation.
 
 ### Bias-correcting driving inputs with quantile delta mapping (QDM)
-If a model trained on a reference dataset (e.g. CERRA) should be driven with another dataset (e.g. MPI-GE), the driving fields can first be mapped into the reference space with quantile delta mapping (QDM; Cannon, Sobie & Murdock 2015, *Journal of Climate* 28(17), 6938-6959, https://doi.org/10.1175/JCLI-D-14-00754.1). QDM corrects the distributional bias of the driving data against the reference over a calibration period while preserving the driving data's own changes (e.g. a scenario signal). Precipitation-like variables are corrected multiplicatively, other variables additively; optionally per calendar month.
+If a model trained on a reference dataset (e.g. CERRA) should be driven with another dataset (e.g. MPI-GE), the driving fields can first be mapped into the reference space with quantile delta mapping (QDM; Cannon, Sobie & Murdock 2015, *Journal of Climate* 28(17), 6938-6959, https://doi.org/10.1175/JCLI-D-14-00754.1). Fit on the same grid the model gets as input (e.g. the 2° fields before they are filled onto the 0.1° grid), with the reference processed exactly like the training inputs.
 
-Fit the transfer functions on the overlap period of reference and driving data (here: CERRA and the MPI-GE historical run, 1985-2014):
+How it works, per grid cell: a value `x` of the application period is ranked within that period's own distribution, `tau = F_fut(x)`; the model's change at that quantile is then put on top of the reference quantile:
+- additive variables (temperature, ...): `F_ref^-1(tau) + (x - F_hist^-1(tau))`
+- multiplicative variables (precipitation: `tp`, `precip`, `pr`, `prate`): `F_ref^-1(tau) * x / F_hist^-1(tau)`
+
+So the reference fixes the baseline and the driving model's own change is kept at every quantile, also beyond the calibration range. Without a scenario period (`mod_fut = mod_hist`) this is empirical quantile mapping (EQM), the right choice for historical data. For precipitation set a dry-day threshold, e.g. `--precip-trace 0.05` (data units; mm/day here): values below it are jittered before fitting/applying and set to 0 afterwards, which corrects the dry-day frequency and keeps the ratio well defined.
+
+A QDM fitted with a scenario period must only be applied to data of that period. For a whole scenario use sliding windows (below).
+
+Single driving dataset:
 ```bash
+# historical EQM (overlap of CERRA and MPI-GE historical)
+python -m climatereconstructionai.quantile_mapping fit \
+  --ref cerra.nc --mod mpi-ge-historical.nc --vars tas,pr --hist-period 1985-2005 \
+  --precip-trace 0.05 --out qdm_hist.npz
+
+# QDM for one scenario window
 python -m climatereconstructionai.quantile_mapping fit \
   --ref cerra.nc --mod mpi-ge-historical.nc --mod-fut mpi-ge-scenario.nc \
-  --vars tas,pr --hist-period 1985-2014 --fut-period 2071-2100 \
-  --group-by-month --out qdm_cerra_mpige.npz
-```
-Then either pre-correct whole files:
-```bash
+  --vars tas,pr --hist-period 1985-2005 --fut-period 2071-2100 \
+  --precip-trace 0.05 --out qdm_2071-2100.npz
+
 python -m climatereconstructionai.quantile_mapping apply \
-  --in mpi-ge-scenario.nc --out mpi-ge-scenario-qdm.nc --qdm qdm_cerra_mpige.npz
+  --in mpi-ge-scenario-2071-2100.nc --out mpi-ge-scenario-2071-2100-qdm.nc --qdm qdm_2071-2100.npz
 ```
-or let the data loader apply an (annually fitted) QDM on the fly when loading inputs, by passing `--qdm-input-file qdm_cerra_mpige.npz` to `crai-train`/`crai-evaluate`.
+
+Ensembles (e.g. MPI-GE members): `climatereconstructionai.quantile_mapping.ensemble` groups the files by member (regex on the file name, default `r\d+i\d+p\d+`), pools all members for the fit (each member is still corrected with its own values, so the ensemble spread is kept) and fits scenario QDMs in sliding windows; each scenario year is corrected with the window whose centre is closest:
+```bash
+python -m climatereconstructionai.quantile_mapping.ensemble list \
+  --mod "/data/mpige_2deg/{var}/{var}_day_MPI-ESM_historical_*.nc" --vars tas
+
+python -m climatereconstructionai.quantile_mapping.ensemble fit \
+  --ref "/data/cerra_2deg/{var}/cerra_dm_{var}_*_2deg.nc" \
+  --mod "/data/mpige_2deg/{var}/{var}_day_MPI-ESM_historical_*.nc" \
+  --fut-mod "/data/mpige_2deg/{var}/{var}_day_MPI-ESM_rcp85_*.nc" \
+  --vars tas:t2m,pr:tp --period 1985-2005 --fut-period 2006-2100 --window 30 --step 10 \
+  --precip-trace 0.05 --out qdm_rcp85.npz   # -> qdm_rcp85_<YYYY>-<YYYY>.npz + qdm_rcp85_windows.json
+
+python -m climatereconstructionai.quantile_mapping.ensemble apply \
+  --qdm qdm_rcp85_windows.json \
+  --mod "/data/mpige_2deg/{var}/{var}_day_MPI-ESM_rcp85_*.nc" --out-dir /data/mpige_2deg_qdm
+```
+For MPI-ESM1-2-LR (CMIP6 MPI-GE) on the DKRZ pool, `notebooks/mpige_preprocess.py` prepares these files with cdo: newest version per member, year selection, pressure level, conservative remapping onto the grid of a coarse CERRA input file, unit conversion (`pr` → mm/day, `zg` → geopotential) and renaming to the CERRA names in folders named like the CERRA keys (`t2m/` holding `2t`). Run it with `--dry-run` first; at the end it prints the matching `--vars`/`--keys` for `fit` (`--keys 2t=t2m,...` fills the `{key}` placeholder in `--ref`/`--mod`). CMIP daily means are stamped 12:00, so fit with `--time-floor D` (or preprocess with `--settime`) if the CERRA files use another time of day.
+
+Without `--fut-mod`, `fit` writes one pooled EQM `.npz` for the historical members.
+
+An alternative built on [xsdba](https://xsdba.readthedocs.io) (the former `xclim.sdba`), with the same inputs, member pooling and `{key}` layout, is `climatereconstructionai.quantile_mapping.ensemble_xsdba` (`fit`, then `apply` with `--window 30 --step 10` for scenarios; `--group month` by default). It needs `pip install xsdba`. Use it as a citable implementation or to validate the in-house QDM. Small differences are expected: xsdba ranks scenario values within each member's window, while the in-house version uses all members pooled. `--vars` takes `MOD_NAME[:REF_NAME]` when the reference names its variables differently.
+
+The data loader can also apply an annually fitted EQM on the fly when loading inputs (`--qdm-input-file qdm_hist.npz` for `crai-train`/`crai-evaluate`). It applies the file to every loaded time step and only works on the grid of the loaded files, so pre-apply scenario QDMs (and fits on a coarser grid) with `apply` instead.
 
 ### Execution
 

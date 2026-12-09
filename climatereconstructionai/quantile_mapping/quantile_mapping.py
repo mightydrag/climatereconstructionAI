@@ -78,12 +78,31 @@ def _interp_per_cell(x, xp, fp, clip=True, time_chunk=128, cell_chunk=4096):
 class QuantileDeltaMapping:
     """Univariate quantile delta mapping (QDM) per grid cell and variable.
 
-    Implements the QDM of Cannon et al. (2015, doi:10.1175/JCLI-D-14-00754.1):
-    for a value x of the model/driving data, tau = F_mod_hist(x), and the
-    corrected value is
-      additive (interval) variables: F_ref_hist^-1(tau) + F_mod_fut^-1(tau) - F_mod_hist^-1(tau)
-      multiplicative (ratio) variables: F_ref_hist^-1(tau) * F_mod_fut^-1(tau) / F_mod_hist^-1(tau)
-    With mod_fut = mod_hist this reduces to empirical quantile mapping (EQM).
+    Implements the QDM of Cannon et al. (2015, doi:10.1175/JCLI-D-14-00754.1).
+    A value x of the model/driving data from the application period is first
+    ranked within the application period's own distribution, tau = F_mod_fut(x),
+    and the model's change at that quantile is put on top of the bias-corrected
+    reference quantile:
+      additive (interval) variables:    F_ref_hist^-1(tau) + (x - F_mod_hist^-1(tau))
+      multiplicative (ratio) variables: F_ref_hist^-1(tau) * (x / F_mod_hist^-1(tau))
+    The corrected data therefore keep the driving model's change at every
+    quantile, and values beyond the calibration range keep their excess (only
+    tau is bounded by the outermost fitted quantile). With mod_fut = mod_hist
+    (the default) this reduces to empirical quantile mapping (EQM).
+
+    The application period is the period the fitted mod_fut represents: only
+    apply a QDM fitted with mod_fut to data of that period (e.g. a 30-year
+    scenario window); see climatereconstructionai.quantile_mapping.ensemble for
+    sliding windows over a whole scenario.
+
+    Dry days of ratio variables: with ``trace`` set (in the data's units, e.g.
+    0.05 for mm/day), values below ``trace`` are replaced by uniform noise in
+    (0, trace) before quantiles are computed and before applying, and corrected
+    values below ``trace`` are set to 0 (Cannon et al. 2015). This keeps the
+    ratio x / F_mod_hist^-1(tau) well defined and lets the correction adjust the
+    dry-day frequency; where x and F_mod_hist^-1(tau) are both below
+    ``trace`` the ratio is set to 1 (noise / noise carries no change signal). Recommended
+    for precipitation.
 
     Typical use case: a model trained on a reference dataset (e.g. CERRA) is
     driven with another dataset (e.g. MPI-GE). QDM is fitted on the overlap
@@ -98,8 +117,10 @@ class QuantileDeltaMapping:
         group_by_month=False,
         ratio=None,
         precip_names=DEFAULT_PRECIP_NAMES,
+        trace=None,
     ):
         self.data_types = list(data_types)
+        self.trace = None if trace is None else float(trace)
         self.n_quantiles = int(n_quantiles)
         self.tau = (np.arange(self.n_quantiles) + 0.5) / self.n_quantiles
         self.group_by_month = bool(group_by_month)
@@ -139,13 +160,23 @@ class QuantileDeltaMapping:
                 out[g] = np.nanquantile(sel, self.tau, axis=0).T
         return out
 
+    def _jitter(self, data_type, x2d, rng):
+        """Replace values below the trace threshold of ratio variables by noise."""
+        if not self.ratio[data_type] or not self.trace:
+            return x2d
+        out = np.array(x2d, dtype=np.float64, copy=True)
+        dry = out < self.trace  # NaN compares False and is kept
+        out[dry] = rng.uniform(0.0, self.trace, int(dry.sum()))
+        return out
+
     def fit(self, data_type, ref, mod, time=None, mod_fut=None, fut_time=None):
         """Fit QDM transfer functions for one variable.
 
         ref, mod: (time, lat, lon) arrays (numpy or xarray) of the reference
         (e.g. CERRA) and the model/driving data (e.g. MPI-GE) over the
-        calibration period. mod_fut: same for the application period (used for
-        the QDM delta); if None, the calibration model data is used (EQM).
+        calibration period. mod_fut: model/driving data of the application
+        period (e.g. a scenario window); if None, the calibration model data is
+        used (EQM). mod_fut may have a different length than ref/mod.
         """
         if data_type not in self.data_types:
             raise ValueError(
@@ -165,10 +196,21 @@ class QuantileDeltaMapping:
         r = ref.reshape(ref.shape[0], -1)
         m = mod.reshape(mod.shape[0], -1)
         if mod_fut is not None:
+            if mod_fut.ndim != 3 or mod_fut.shape[1:] != ref.shape[1:]:
+                raise ValueError(
+                    "mod_fut must be (time, lat, lon) on the grid {}, got {}".format(
+                        ref.shape[1:], mod_fut.shape
+                    )
+                )
             f = mod_fut.reshape(mod_fut.shape[0], -1)
             f_groups = _group_indices(fut_time, mod_fut.shape[0], self.group_by_month)
         else:
-            f, f_groups = m, groups
+            f, f_groups = None, groups
+        rng = np.random.default_rng(0)
+        r = self._jitter(data_type, r, rng)
+        m = self._jitter(data_type, m, rng)
+        # EQM: share the (jittered) calibration data so that q_fut == q_mod exactly
+        f = m if f is None else self._jitter(data_type, f, rng)
         self.q_ref[data_type] = self._quantiles_per_group(r, groups)
         self.q_mod[data_type] = self._quantiles_per_group(m, groups)
         self.q_fut[data_type] = self._quantiles_per_group(f, f_groups)
@@ -188,7 +230,9 @@ class QuantileDeltaMapping:
         self._check_grid(x.shape)
         groups = _group_indices(time, x.shape[0], self.group_by_month)
         ncell = x.shape[1] * x.shape[2]
-        x2d = x.reshape(x.shape[0], ncell)
+        x2d = self._jitter(
+            data_type, x.reshape(x.shape[0], ncell), np.random.default_rng(1)
+        )
         out = np.full_like(x2d, np.nan)
         tau_grid = np.broadcast_to(self.tau[None, :], (ncell, self.n_quantiles))
         for g in range(self.n_groups):
@@ -199,16 +243,27 @@ class QuantileDeltaMapping:
             q_mod_g = self.q_mod[data_type][g]
             q_ref_g = self.q_ref[data_type][g]
             q_fut_g = self.q_fut[data_type][g]
-            tau = _interp_per_cell(xg, q_mod_g, tau_grid, clip=True)
+            # rank within the application period's own distribution
+            tau = _interp_per_cell(xg, q_fut_g, tau_grid, clip=True)
             q_ref_at = _interp_per_cell(tau, tau_grid, q_ref_g, clip=True)
             q_mod_at = _interp_per_cell(tau, tau_grid, q_mod_g, clip=True)
-            q_fut_at = _interp_per_cell(tau, tau_grid, q_fut_g, clip=True)
             if self.ratio[data_type]:
-                denom = np.where(q_mod_at > _EPS, q_mod_at, 1.0)
-                r = np.where(q_mod_at > _EPS, q_fut_at / denom, 1.0)
-                corr = np.maximum(q_ref_at * r, 0.0)
+                ok = q_mod_at > _EPS
+                ratio = xg / np.where(ok, q_mod_at, 1.0)
+                if self.trace:
+                    # x and q_mod both below the trace are both noise: no change
+                    # signal. (Only one of them dry is a real change in dry-day
+                    # frequency and is kept, as in Cannon et al. 2015.)
+                    ratio = np.where((xg < self.trace) & (q_mod_at < self.trace),
+                                     1.0, ratio)
+                # dry calibration quantile (only possible without trace):
+                # fall back to the additive change to avoid dividing by ~0
+                corr = np.where(ok, q_ref_at * ratio, q_ref_at + (xg - q_mod_at))
+                corr = np.maximum(corr, 0.0)
+                if self.trace:
+                    corr = np.where(corr < self.trace, 0.0, corr)
             else:
-                corr = q_ref_at + (q_fut_at - q_mod_at)
+                corr = q_ref_at + (xg - q_mod_at)
             out[sel] = corr
         return out.reshape(x.shape)
 
@@ -226,6 +281,7 @@ class QuantileDeltaMapping:
             "n_lon": self.n_lon,
             "ratio": self.ratio,
             "precip_names": list(self.precip_names),
+            "trace": self.trace,
             "reference": QDM_REFERENCE,
         }
         arrays = {"meta": np.array(json.dumps(meta)), "tau": self.tau}
@@ -247,6 +303,7 @@ class QuantileDeltaMapping:
                 group_by_month=meta["group_by_month"],
                 ratio=meta["ratio"],
                 precip_names=meta.get("precip_names", DEFAULT_PRECIP_NAMES),
+                trace=meta.get("trace"),
             )
             qdm.tau = npz["tau"]
             qdm.n_lat = meta["n_lat"]
@@ -295,6 +352,7 @@ def fit_qdm_from_netcdf(
     n_quantiles=DEFAULT_N_QUANTILES,
     group_by_month=False,
     precip_names=DEFAULT_PRECIP_NAMES,
+    trace=None,
 ):
     """Fit QDM from NetCDF files and save the transfer functions to out_path (.npz).
 
@@ -302,6 +360,8 @@ def fit_qdm_from_netcdf(
     mod_files: driving dataset (e.g. MPI-GE historical) over the same period.
     mod_fut_files: optional driving dataset of the application period (e.g.
     MPI-GE scenario) used for the QDM delta; defaults to mod_files (EQM).
+    Only apply the result to data of fut_period.
+    trace: dry-day threshold for ratio variables (see QuantileDeltaMapping).
     """
     hist_period = _parse_period(hist_period)
     fut_period = _parse_period(fut_period) if fut_period is not None else hist_period
@@ -310,6 +370,7 @@ def fit_qdm_from_netcdf(
         n_quantiles=n_quantiles,
         group_by_month=group_by_month,
         precip_names=precip_names,
+        trace=trace,
     )
     for dt in data_types:
         ref = _open_stack(ref_files, dt, hist_period)
@@ -362,12 +423,13 @@ def main(argv=None):
     fitp = sub.add_parser("fit", help="Fit QDM from NetCDF files and save a .npz")
     fitp.add_argument("--ref", required=True, help="Reference NetCDF file(s), comma separated (e.g. CERRA)")
     fitp.add_argument("--mod", required=True, help="Model/driving NetCDF file(s) to correct, comma separated (e.g. MPI-GE historical)")
-    fitp.add_argument("--mod-fut", default=None, help="Driving NetCDF file(s) of the application period for the QDM delta (default: --mod, i.e. EQM)")
+    fitp.add_argument("--mod-fut", default=None, help="Driving NetCDF file(s) of the application period for the QDM delta (default: --mod, i.e. EQM). Apply the result only to data of --fut-period")
     fitp.add_argument("--vars", required=True, type=_str_list, help="Comma separated variable names")
     fitp.add_argument("--hist-period", default=None, help="Calibration period YYYY or YYYY-YYYY")
     fitp.add_argument("--fut-period", default=None, help="Application period YYYY or YYYY-YYYY (default: --hist-period)")
     fitp.add_argument("--n-quantiles", type=int, default=DEFAULT_N_QUANTILES)
     fitp.add_argument("--group-by-month", action="store_true", help="Fit separate transfer functions per calendar month")
+    fitp.add_argument("--precip-trace", type=float, default=None, help="Dry-day threshold for ratio (precipitation) variables in data units, e.g. 0.05 for mm/day (recommended)")
     fitp.add_argument("--out", required=True, help="Output .npz file with the fitted transfer functions")
 
     app = sub.add_parser("apply", help="Apply a fitted QDM to a NetCDF file")
@@ -388,6 +450,7 @@ def main(argv=None):
             fut_period=args.fut_period,
             n_quantiles=args.n_quantiles,
             group_by_month=args.group_by_month,
+            trace=args.precip_trace,
         )
     else:
         apply_qdm_to_netcdf(args.in_path, args.out, args.qdm, data_types=args.vars)
