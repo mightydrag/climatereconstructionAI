@@ -32,7 +32,7 @@ Requires xarray and xsdba (pip install xsdba); for xclim < 0.55 you can use
 Examples
 --------
   python -m climatereconstructionai.quantile_mapping.ensemble_xsdba fit \\
-      --ref "/work/.../cerra_data/{key}/cerra_dm_{key}__ger*__2deg.nc" \\
+      --ref "/work/.../cerra_data/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc" \\
       --mod "/work/.../mpige_2deg/{key}/{key}_day_MPI-ESM1-2-LR_historical_*.nc" \\
       --vars 2t,dewpoint,msl,u,v,tp --keys 2t=t2m,msl=mslp \\
       --period 1985-2014 --group month --precip-trace 0.1 --time-floor D \\
