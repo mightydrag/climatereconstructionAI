@@ -70,7 +70,7 @@ from .quantile_mapping import (
     load_qdm,
 )
 
-DEFAULT_MEMBER_REGEX = r"(r\d+i\d+p\d+)"
+DEFAULT_MEMBER_REGEX = r"(r\d+i\d+p\d+(?:f\d+)?)"
 MEMBER_DIMS = ("member", "ensemble", "realization", "ens", "member_id")
 
 
@@ -161,10 +161,22 @@ def pool_members(ref, members):
 
 
 # ------------------------------------------------------------- I/O helpers ---
-def expand(pattern, var):
-    files = sorted(glob.glob(pattern.format(var=var)))
+def parse_keys(spec):
+    """'2t=t2m,z=geopot500' -> {'2t': 't2m', 'z': 'geopot500'}"""
+    out = {}
+    for item in (spec or "").split(","):
+        if item.strip():
+            name, _, key = item.strip().partition("=")
+            out[name] = key or name
+    return out
+
+
+def expand(pattern, var, key=None):
+    """Glob pattern with {var} (variable name) and {key} (folder key)."""
+    pat = pattern.format(var=var, key=key or var)
+    files = sorted(glob.glob(pat))
     if not files:
-        raise FileNotFoundError("No files match {!r}".format(pattern.format(var=var)))
+        raise FileNotFoundError("No files match {!r}".format(pat))
     return files
 
 
@@ -198,8 +210,8 @@ def open_var(files, var, years=None, time_floor=None):
     return da
 
 
-def open_members(pattern, var, member_regex, years=None, time_floor=None):
-    groups, unmatched = group_by_member(expand(pattern, var), member_regex)
+def open_members(pattern, var, member_regex, years=None, time_floor=None, key=None):
+    groups, unmatched = group_by_member(expand(pattern, var, key), member_regex)
     if unmatched:
         print("  WARNING: ignoring {} file(s) without member id, e.g. {}".format(
             len(unmatched), unmatched[0]))
@@ -224,8 +236,10 @@ def open_members(pattern, var, member_regex, years=None, time_floor=None):
 
 # ----------------------------------------------------------------- commands ---
 def cmd_list(args):
+    keys = parse_keys(args.keys)
     for var in parse_vars(args.vars):
-        groups, unmatched = group_by_member(expand(args.mod, var), args.member_regex)
+        groups, unmatched = group_by_member(expand(args.mod, var, keys.get(var)),
+                                            args.member_regex)
         print("[{}] {} members".format(var, len(groups)))
         for k, fs in groups.items():
             print("  {:<20s} {:4d} file(s)  {} ... {}".format(
@@ -238,11 +252,13 @@ def cmd_list(args):
 def _load_hist(args, mod_name, ref_name, hist_years):
     import pandas as pd
 
-    ref = open_var(expand(args.ref, ref_name), ref_name, hist_years, args.time_floor)
+    key = parse_keys(args.keys).get(mod_name)
+    ref = open_var(expand(args.ref, ref_name, key), ref_name, hist_years,
+                   args.time_floor)
     if ref.ndim != 3 or ref.dims[0] != "time":
         raise ValueError("reference must be (time, lat, lon), got {}".format(ref.dims))
     members = open_members(args.mod, mod_name, args.member_regex, hist_years,
-                           args.time_floor)
+                           args.time_floor, key)
     common = to_datetime_index(ref)
     for key, da in members.items():
         if da.shape[1:] != ref.shape[1:]:
@@ -315,7 +331,8 @@ def cmd_fit(args):
         print("=== {} (reference: {}) ===".format(mod_name, ref_name))
         ref_p, mod_p, time_p = _load_hist(args, mod_name, ref_name, hist_years)
         fut_members = open_members(args.fut_mod, mod_name, args.member_regex,
-                                   fut_years, args.time_floor)
+                                   fut_years, args.time_floor,
+                                   parse_keys(args.keys).get(mod_name))
         for qdm, years in zip(qdms, windows):
             fut_v, fut_t = _load_window(fut_members, years, ref_p.shape[1:])
             qdm.fit(mod_name, ref_p, mod_p, time=time_p, mod_fut=fut_v,
@@ -405,8 +422,9 @@ def cmd_apply(args):
         var_names = load_qdm(args.qdm).data_types
     if args.out_dir:
         os.makedirs(args.out_dir, exist_ok=True)
+    keys = parse_keys(args.keys)
     for var in var_names:
-        for f in expand(args.mod, var):
+        for f in expand(args.mod, var, keys.get(var)):
             stem, ext = os.path.splitext(os.path.basename(f))
             out = os.path.join(args.out_dir or os.path.dirname(f),
                                "{}{}{}".format(stem, args.suffix, ext))
@@ -431,12 +449,17 @@ def main(argv=None):
 
     def common(sp, vars_required=True):
         sp.add_argument("--mod", required=True,
-                        help="glob of the driving files; {var} -> variable name")
+                        help="glob of the driving files; {var} -> variable name, "
+                             "{key} -> folder key (see --keys)")
+        sp.add_argument("--keys", default=None,
+                        help="VAR=KEY pairs for the {key} placeholder when folders "
+                             "are named differently from the variables, e.g. "
+                             "2t=t2m,z=geopot500 (default: key = variable name)")
         sp.add_argument("--vars", required=vars_required,
                         help="comma separated MOD_NAME[:REF_NAME]")
         sp.add_argument("--member-regex", default=DEFAULT_MEMBER_REGEX,
                         help="regex on the file name, first group = member id "
-                             "(default %(default)s, e.g. r001i1850p3)")
+                             "(default %(default)s, e.g. r1i1p1f1, r001i1850p3)")
 
     common(sub.add_parser("list", help="show the member grouping"))
 
@@ -444,7 +467,7 @@ def main(argv=None):
     common(sf)
     sf.add_argument("--ref", required=True,
                     help="glob of the reference files (e.g. CERRA on the input "
-                         "grid); {var} -> REF_NAME")
+                         "grid); {var} -> REF_NAME, {key} -> folder key")
     sf.add_argument("--period", required=True,
                     help="calibration period YYYY-YYYY (overlap of ref and --mod)")
     sf.add_argument("--fut-mod", default=None,

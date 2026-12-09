@@ -115,6 +115,8 @@ python -m climatereconstructionai.quantile_mapping.ensemble apply \
   --qdm qdm_rcp85_windows.json \
   --mod "/data/mpige_2deg/{var}/{var}_day_MPI-ESM_rcp85_*.nc" --out-dir /data/mpige_2deg_qdm
 ```
+For MPI-ESM1-2-LR (CMIP6 MPI-GE) on the DKRZ pool, `notebooks/mpige_preprocess.py` prepares these files with cdo: newest version per member, year selection, pressure level, conservative remapping onto the grid of a coarse CERRA input file, unit conversion (`pr` → mm/day, `zg` → geopotential) and renaming to the CERRA names in folders named like the CERRA keys (`t2m/` holding `2t`). Run it with `--dry-run` first; at the end it prints the matching `--vars`/`--keys` for `fit` (`--keys 2t=t2m,...` fills the `{key}` placeholder in `--ref`/`--mod`). CMIP daily means are stamped 12:00, so fit with `--time-floor D` (or preprocess with `--settime`) if the CERRA files use another time of day.
+
 Without `--fut-mod`, `fit` writes one pooled EQM `.npz` for the historical members. `--vars` takes `MOD_NAME[:REF_NAME]` when the reference names its variables differently.
 
 The data loader can also apply an annually fitted EQM on the fly when loading inputs (`--qdm-input-file qdm_hist.npz` for `crai-train`/`crai-evaluate`). It applies the file to every loaded time step and only works on the grid of the loaded files, so pre-apply scenario QDMs (and fits on a coarser grid) with `apply` instead.

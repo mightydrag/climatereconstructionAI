@@ -6,6 +6,7 @@ from climatereconstructionai.quantile_mapping.ensemble import (
     assign_years,
     group_by_member,
     make_windows,
+    parse_keys,
     parse_vars,
     parse_years,
     pool_members,
@@ -29,6 +30,22 @@ def test_group_by_member():
     assert list(groups) == ["r001i1850p3", "r002i1850p3"]
     assert len(groups["r001i1850p3"]) == 2
     assert unmatched == ["/d/tas_fx.nc"]
+
+
+def test_group_by_member_cmip6_labels():
+    files = [
+        "/o/t2m/t2m_day_MPI-ESM1-2-LR_historical_r10i1p1f1_1985-2014.nc",
+        "/o/t2m/t2m_day_MPI-ESM1-2-LR_historical_r1i1p1f1_1985-2014.nc",
+        "/o/t2m/t2m_day_MPI-ESM1-2-LR_historical_r1i1p1f2_1985-2014.nc",
+    ]
+    groups, unmatched = group_by_member(files)
+    assert set(groups) == {"r10i1p1f1", "r1i1p1f1", "r1i1p1f2"}
+    assert not unmatched
+
+
+def test_parse_keys():
+    assert parse_keys("2t=t2m,z=geopot500") == {"2t": "t2m", "z": "geopot500"}
+    assert parse_keys(None) == {}
 
 
 def test_make_windows():
