@@ -29,7 +29,7 @@ variable "2t" in K. The folder key and variable name match the CERRA layout
 (cerra_data/t2m/... holding "2t"), so the pooled QDM can be fitted with
 
     python -m climatereconstructionai.quantile_mapping.ensemble fit \\
-        --ref "/work/.../cerra_data/{key}/cerra_dm_{key}__ger*__2deg.nc" \\
+        --ref "/work/.../cerra_data/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc" \\
         --mod "{out}/{key}/{key}_day_MPI-ESM1-2-LR_historical_*.nc" \\
         --fut-mod "{out}/{key}/{key}_day_MPI-ESM1-2-LR_ssp585_*.nc" \\
         --vars 2t,dewpoint,msl,u,v,tp --keys 2t=t2m,msl=mslp,tp=tp \\
@@ -46,7 +46,7 @@ Examples
 --------
   # all default variables, historical overlap + SSP5-8.5, 8 cdo jobs in parallel
   python3 notebooks/mpige_preprocess.py \\
-      --grid-from /work/uo1075/u244085/cerra_data/t2m/cerra_dm_t2m__ger1985__2deg.nc \\
+      --grid-from /work/uo1075/u244085/cerra_data/t2m/cerra_dm_t2m_1996_remapcon_land_thr0.5_ger_2deg.nc \\
       --out /work/uo1075/u244085/mpige_2deg \\
       --experiments historical:1985-2014 ssp585:2015-2100 --jobs 8
 
