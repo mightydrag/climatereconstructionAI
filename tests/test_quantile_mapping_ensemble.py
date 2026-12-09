@@ -17,6 +17,12 @@ from climatereconstructionai.quantile_mapping.ensemble import (
 
 def test_parse_helpers():
     assert dict(parse_vars("tas:t2m,pr")) == {"tas": "t2m", "pr": "pr"}
+    # folder keys of the variable table are read as the names in the files
+    assert dict(parse_vars("t2m,relative_humidity,2t,tp")) == {
+        "2t": "2t", "2r": "2r", "tp": "tp"}
+    assert dict(parse_vars("t2m:t2m")) == {"2t": "t2m"}  # explicit REF_NAME kept
+    assert parse_keys("auto").get(next(iter(parse_vars("relative_humidity")))) \
+        == "relative_humidity"
     assert parse_years("1985-2005") == (1985, 2005)
     assert parse_years("1990") == (1990, 1990)
 
