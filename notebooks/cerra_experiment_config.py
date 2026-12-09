@@ -103,51 +103,6 @@ splits = {
 #   short      = CERRA short name (`cdo showname`), goes into --data-types
 #   other      = (optional) file processing suffix if it differs from `other`
 #   as_target  = (optional) flags used whenever this variable is the TARGET
-<<<<<<< HEAD
-VARIABLES = {
-    # temperature / humidity
-    "t2m":               dict(short="2t"),
-    "t2max":             dict(short="2tmax"),
-    "t2min":             dict(short="2tmin"),
-    "t2m_10dmean":      dict(short="2t_10dmean"),
-    "dewpoint":          dict(short="dewpoint"),
-    "relative_humidity": dict(short="2r"),
-    "relative_humidity_10dmean": dict(short="relative_humidity_10dmean"),
-    "vpd":               dict(short="vpd"),
-    # precipitation, soil
-    "tp":                dict(short="tp",
-                              as_target=dict(lr=5e-5, conv_factor=512,min_bounds=[0])),
-    "tp_30dsum":          dict(short="tp_30dsum"),
-    "tp_10dsum":          dict(short="tp_10dsum"),
-    "rzwc":              dict(short="vsw", other="remapcon_s1bil_land_thr0.5",
-                              as_target=dict(min_bounds=[0])),
-    "tciwv":             dict(short="tciwv"),
-    # pressure, wind
-    "surface_pressure":  dict(short="sp"),
-    "mslp":              dict(short="msl"),
-    "u":                 dict(short="u"),
-    "v":                 dict(short="v"),
-    "wind_speed":        dict(short="10si"),
-    "wind_direction":    dict(short="10wdir"),
-    # upper atmosphere
-    "rh850":             dict(short="rh850"),
-    "v850":              dict(short="v850"),
-    "u850":              dict(short="u850"),
-    "t850":              dict(short="t850"),
-    "dewpoint850":       dict(short="dewpoint850",other="remapcon_d01"),
-    "rh700":             dict(short="rh700",other="remapcon_d01"),
-    "v700":              dict(short="v700",other="remapcon_d01"),
-    "u700":              dict(short="u700",other="remapcon_d01"),
-    "t700":              dict(short="t700",other="remapcon_d01"),
-    "geopot700":         dict(short="z700"),
-    "geopot500":         dict(short="z"),
-    # static fields
-    "orography":         dict(short="orog"),
-    "land_sea_mask":     dict(short="lsm"),
-    "vwp":               dict(short="vwiltm"),
-    "vtso":              dict(short="voltso"),
-}
-=======
 def _load_variables_table():
     """climatereconstructionai/variables.py, loaded by path (no torch import);
     from the notebook (no __file__) via ml_path."""
@@ -166,7 +121,6 @@ def _load_variables_table():
 
 # key -> dict(short, [other], [as_target]); edit climatereconstructionai/variables.py
 VARIABLES = _load_variables_table().cerra_config()
->>>>>>> ae90beb947a029cb1f1c2632373355c60f1c9385
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
