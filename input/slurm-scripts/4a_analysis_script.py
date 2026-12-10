@@ -1196,6 +1196,58 @@ def pooled_stats(se, sse, sae, sr, ssr, sn, ssn, cnr, n):
     return out
 
 
+MOMENT_KEYS = ("se", "sse", "sae", "sr", "ssr", "sn", "ssn", "cnr")
+
+
+def moment_sums(pred, ref, prefix, where=None):
+    """Lazy pooled moment sums of a prediction (NN or coarse baseline)
+    against the reference, on the points where both are valid (and
+    `where`, if given). Keys are prefixed so that several predictions can
+    share one xr.Dataset / one .compute(); feed them to add_moments."""
+    valid = pred.notnull() & ref.notnull()
+    if where is not None:
+        valid = valid & where
+    p = pred.where(valid)
+    r = ref.where(valid)
+    e = p - r
+    return {f"{prefix}se": e.sum(), f"{prefix}sse": (e ** 2).sum(),
+            f"{prefix}sae": np.abs(e).sum(),
+            f"{prefix}sr": r.sum(), f"{prefix}ssr": (r ** 2).sum(),
+            f"{prefix}sn": p.sum(), f"{prefix}ssn": (p ** 2).sum(),
+            f"{prefix}cnr": (p * r).sum(), f"{prefix}cnt": e.count()}
+
+
+def add_moments(acc, stats, prefix):
+    """Add the computed moment sums with `prefix` (see moment_sums) to the
+    accumulator dict acc (keys MOMENT_KEYS + 'n')."""
+    for k in MOMENT_KEYS:
+        acc[k] += float(stats[prefix + k])
+    acc["n"] += float(stats[prefix + "cnt"])
+
+
+def pooled_from(acc):
+    """pooled_stats from an accumulator dict (see add_moments)."""
+    return pooled_stats(*(acc[k] for k in MOMENT_KEYS), acc["n"])
+
+
+def stat_line(label, nn_val, coarse_val=None, show_coarse=False, prec=4,
+              width=46):
+    """One line of the stats table: label, NN value and -- when a coarse
+    baseline exists -- the same metric for the coarse input next to it
+    (blank where the metric is not defined for the baseline)."""
+    s = f"{label:<{width}}{nn_val:>14.{prec}f}"
+    if show_coarse:
+        s += (f"{coarse_val:>16.{prec}f}" if coarse_val is not None
+              and np.isfinite(coarse_val) else f"{'':>16}")
+    return s
+
+
+def stat_header(show_coarse, width=46):
+    if not show_coarse:
+        return ""
+    return f"{'':<{width}}{'NN':>14}{'coarse input':>16}"
+
+
 def roc_analysis(scores, events, threshold, max_points=200000):
     """ROC analysis for the binary `events` with continuous `scores`:
     AUC (rank / Mann-Whitney formula, ties averaged) and ROC curve points
@@ -1357,6 +1409,12 @@ def main() -> None:
     sum_err = 0.0
     sum_sq = 0.0
     n_total = 0
+    # same accumulators for the coarse-input baseline
+    c_sum_err = 0.0
+    c_sum_sq = 0.0
+    c_n_total = 0
+    pt_c = dict.fromkeys(MOMENT_KEYS + ("n",), 0.0)
+    pt_c_a = dict.fromkeys(MOMENT_KEYS + ("n",), 0.0)
 
     # keys match the stats_members entries ("doy_*") of pass 1
     doy_acc = {"doy_sum_ref": None, "doy_cnt_ref": None,
@@ -1437,6 +1495,14 @@ def main() -> None:
         }
         if coarse is not None:
             stats_members["coarse_sub"] = coarse_sub
+            # full-field bias/RMSE of the coarse baseline on the NN's points
+            err_c = (coarse - ref).where(err.notnull())
+            stats_members["c_se"] = err_c.sum()
+            stats_members["c_sse"] = (err_c ** 2).sum()
+            stats_members["c_cnt"] = err_c.count()
+            if point_stats_on:
+                stats_members.update(moment_sums(
+                    coarse.where(err.notnull()), ref, "ptc_", where=point_mask))
         # point/area pooled moments, computed in the same pass
         if point_stats_on:
             err_r = err.where(point_mask)
@@ -1489,6 +1555,11 @@ def main() -> None:
         ref_qq_samples.append(stats["ref_sub"].values.ravel().astype("float32"))
         if coarse is not None:
             coarse_qq_samples.append(stats["coarse_sub"].values.ravel().astype("float32"))
+            c_sum_err += float(stats["c_se"])
+            c_sum_sq += float(stats["c_sse"])
+            c_n_total += int(stats["c_cnt"])
+            if point_stats_on:
+                add_moments(pt_c, stats, "ptc_")
         if point_stats_on:
             for k, key in (("se", "pt_se"), ("sse", "pt_sse"),
                            ("sae", "pt_sae"), ("sr", "pt_sr"),
@@ -1554,15 +1625,44 @@ def main() -> None:
         fgc_scalar = (float(1 - mae_scalar / mad_ref_scalar)
                       if mad_ref_scalar > 0 else np.nan)
 
-    print(f"Mean bias (NN - reference):    {bias_scalar:.4f}")
-    print(f"Root Mean Squared Error (RMSE):{rmse_scalar:.4f}")
-    print(f"Unbiased RMSE (ubRMSE):       {ubrmse_scalar:.4f}")
-    print(f"Explained variance:           {ev_scalar:.4f}")
-    print(f"R² (squared correlation):     {r2_scalar:.4f}")
-    print(f"Variance ratio (NN/ref):      {var_ratio_scalar:.4f}")
-    print(f"Fraction of gap closed (vs {fgc_base}): {fgc_scalar:.4f}")
+    # ---- same scalar metrics for the coarse-input baseline -------------
+    # bias/RMSE/ubRMSE from the full-field sums (like the NN), MAE/EV/R2/
+    # variance ratio from the same pooled sub-sample as the NN values
+    coarse_raw = {}
+    cc = cr = None
+    if coarse_qq_samples and c_n_total > 0:
+        fc = np.isfinite(coarse_all)
+        cc = coarse_all[fc]
+        cr = ref_all[fc]
+        c_bias = c_sum_err / c_n_total
+        coarse_raw = {
+            "bias": c_bias,
+            "rmse": float(np.sqrt(c_sum_sq / c_n_total)),
+            "ubrmse": ubrmse_from_moments(c_sum_sq / c_n_total, c_bias),
+            "mae": float(np.mean(np.abs(cc - cr))),
+            "ev": float(1 - np.var(cc - cr) / np.var(cr)),
+            "r2": float(np.corrcoef(cr, cc)[0, 1] ** 2) if np.var(cc) > 0 else np.nan,
+            "var_ratio": float(np.var(cc) / np.var(cr)) if np.var(cr) > 0 else np.nan,
+        }
+    show_c = bool(coarse_raw)
 
-    # ROC / AUC / PSS for exceedance of reference quantiles (pooled samples)
+    raw_rows = [
+        ("Mean bias (pred - reference):", bias_scalar, "bias"),
+        ("Root Mean Squared Error (RMSE):", rmse_scalar, "rmse"),
+        ("Unbiased RMSE (ubRMSE):", ubrmse_scalar, "ubrmse"),
+        ("Mean Absolute Error (MAE):", mae_scalar, "mae"),
+        ("Explained variance:", ev_scalar, "ev"),
+        ("R2 (squared correlation):", r2_scalar, "r2"),
+        ("Variance ratio (pred/ref):", var_ratio_scalar, "var_ratio"),
+        (f"Fraction of gap closed (vs {fgc_base}):", fgc_scalar, None),
+    ]
+    if show_c:
+        print(stat_header(show_c))
+    for label, val, key in raw_rows:
+        print(stat_line(label, val, coarse_raw.get(key) if key else None, show_c))
+
+    # ROC / AUC / PSS for exceedance of reference quantiles (pooled samples);
+    # the coarse baseline is scored against the same thresholds
     roc_results = []
     for q in (float(q) for q in args.roc_quantiles.split(",")):
         thr = float(np.quantile(ref_all, q))
@@ -1571,12 +1671,20 @@ def main() -> None:
             print(f"ROC q={q:.2f}: degenerate event, skipped")
             continue
         r["q"] = q
+        r["coarse"] = (roc_analysis(cc, cr > thr, thr, args.roc_max_points)
+                       if show_c else None)
         roc_results.append(r)
-        print(f"ROC q={q:.2f} (threshold {thr:.4f}): "
-              f"AUC={r['auc']:.4f}  PSS={r['pss']:.4f}")
+        line = (f"ROC q={q:.2f} (threshold {thr:.4f}): "
+                f"AUC={r['auc']:.4f}  PSS={r['pss']:.4f}")
+        if r["coarse"] is not None:
+            line += (f"   | coarse input: AUC={r['coarse']['auc']:.4f}  "
+                     f"PSS={r['coarse']['pss']:.4f}")
+        print(line)
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
+    anom_rows = []
+    coarse_anom_stats = {}
     ubrmse_anom_scalar = np.nan
     ev_anom_scalar = corr_anom_scalar = np.nan
     if deseasonalize:
@@ -1601,6 +1709,7 @@ def main() -> None:
         s_e = ss_e = s_r = ss_r = s_n = ss_n = c_nr = 0.0
         s_sae = s_sad = s_sae_c = 0.0
         n_a = 0
+        ca_acc = dict.fromkeys(MOMENT_KEYS + ("n",), 0.0)  # coarse anomalies
 
         for year in years:
             print(f"--- year {year} (pass 2, deseasonalized) ---")
@@ -1663,6 +1772,11 @@ def main() -> None:
             }
             if err_c_a is not None:
                 m["sae_c"] = np.abs(err_c_a).sum()
+                c_anom_v = coarse_anom.where(err_a.notnull())
+                m.update(moment_sums(c_anom_v, ref_anom, "ca_"))
+                if point_stats_on:
+                    m.update(moment_sums(c_anom_v, ref_anom, "ptca_",
+                                         where=point_mask))
             # deseasonalized point/area pooled moments (same pass)
             if point_stats_on:
                 err_a_r = err_a.where(point_mask)
@@ -1702,6 +1816,9 @@ def main() -> None:
             s_sad += float(stats2["sad"])
             if "sae_c" in stats2:
                 s_sae_c += float(stats2["sae_c"])
+                add_moments(ca_acc, stats2, "ca_")
+                if point_stats_on:
+                    add_moments(pt_c_a, stats2, "ptca_")
             n_a += int(stats2["cnt"])
             if point_stats_on:
                 for k, key in (("se", "pt_se"), ("sse", "pt_sse"),
@@ -1730,9 +1847,6 @@ def main() -> None:
         corr_anom_scalar = cov_nr / np.sqrt(var_n * var_r)
         ubrmse_anom_scalar = ubrmse_from_moments(ss_e / n_a, s_e / n_a)
 
-        print(f"Anomaly explained variance:  {ev_anom_scalar:.4f}")
-        print(f"Anomaly correlation:         {corr_anom_scalar:.4f}")
-        print(f"Anomaly ubRMSE:              {ubrmse_anom_scalar:.4f}")
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
         if s_sae_c > 0:
             fgc_anom_scalar = float(1 - s_sae / s_sae_c)
@@ -1741,9 +1855,19 @@ def main() -> None:
         else:
             fgc_anom_scalar = float(1 - s_sae / s_sad) if s_sad > 0 else np.nan
             fgc_base_a = "climatology baseline"
-        print(f"Anomaly variance ratio:      {var_ratio_anom_scalar:.4f}")
-        print(f"Anomaly fraction gap closed (vs {fgc_base_a}): "
-              f"{fgc_anom_scalar:.4f}")
+        coarse_anom_stats = pooled_from(ca_acc) if ca_acc["n"] >= 2 else {}
+        anom_rows = [
+            ("Anomaly explained variance:", ev_anom_scalar, "ev"),
+            ("Anomaly correlation:", corr_anom_scalar, "corr"),
+            ("Anomaly ubRMSE:", ubrmse_anom_scalar, "ubrmse"),
+            ("Anomaly variance ratio:", var_ratio_anom_scalar, "var_ratio"),
+            (f"Anomaly fraction gap closed (vs {fgc_base_a}):",
+             fgc_anom_scalar, None),
+        ]
+        for label, val, key in anom_rows:
+            print(stat_line(label, val,
+                            coarse_anom_stats.get(key) if key else None,
+                            bool(coarse_anom_stats)))
 
     # ---------------- point / area statistics (e.g. Hamburg) ------------
     point_results = point_results_anom = None
@@ -1766,6 +1890,12 @@ def main() -> None:
               f"R2={point_results['r2']:.4f}  "
               f"var_ratio={point_results['var_ratio']:.4f}  "
               f"(n={point_results['n']})")
+        if pt_c["n"] >= 2:
+            pc = pooled_from(pt_c)
+            print(f"  coarse input: bias={pc['bias']:.4f}  RMSE={pc['rmse']:.4f}  "
+                  f"ubRMSE={pc['ubrmse']:.4f}  MAE={pc['mae']:.4f}  "
+                  f"EV={pc['ev']:.4f}  corr={pc['corr']:.4f}  "
+                  f"var_ratio={pc['var_ratio']:.4f}")
         if point_results["n"] < 2:
             print(f"WARNING: '{args.point_name}' area has fewer than 2 "
                   "valid values (masked out?) -> statistics are NaN.")
@@ -1785,6 +1915,14 @@ def main() -> None:
                   f"MAE={point_results_anom['mae']:.4f}  "
                   f"var_ratio={point_results_anom['var_ratio']:.4f}  "
                   f"(n={point_results_anom['n']})")
+            if pt_c_a["n"] >= 2:
+                pca = pooled_from(pt_c_a)
+                print(f"  coarse input: EV={pca['ev']:.4f}  corr={pca['corr']:.4f}  "
+                      f"RMSE={pca['rmse']:.4f}  MAE={pca['mae']:.4f}  "
+                      f"var_ratio={pca['var_ratio']:.4f}")
+    # coarse-baseline point/area stats for the stats file (empty if none)
+    point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
+    point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
 
     # ---------------- save maps + stats ---------------------------------
     maps = {
@@ -1825,25 +1963,24 @@ def main() -> None:
         f.write(f"quantiles:      {args.quantiles}\n")
         f.write(f"map scale:      {args.scale}\n")
         f.write(f"deseasonalized: {deseasonalize}\n\n")
-        f.write(f"Mean bias (NN - reference):     {bias_scalar:.6f}\n")
-        f.write(f"Root Mean Squared Error (RMSE): {rmse_scalar:.6f}\n")
-        f.write(f"Unbiased RMSE (ubRMSE):         {ubrmse_scalar:.6f}\n")
-        f.write(f"Explained variance:            {ev_scalar:.6f}\n")
-        f.write(f"R2 (squared correlation):      {r2_scalar:.6f}\n")
-        f.write(f"Variance ratio (NN/ref):       {var_ratio_scalar:.6f}\n")
-        f.write(f"Fraction of gap closed (vs {fgc_base}): {fgc_scalar:.6f}\n")
-        if deseasonalize:
-            f.write(f"Anomaly explained variance:    {ev_anom_scalar:.6f}\n")
-            f.write(f"Anomaly correlation:           {corr_anom_scalar:.6f}\n")
-            f.write(f"Anomaly ubRMSE:                {ubrmse_anom_scalar:.6f}\n")
-            f.write(f"Anomaly variance ratio:        {var_ratio_anom_scalar:.6f}\n")
-            f.write(f"Anomaly fraction gap closed (vs {fgc_base_a}):   "
-                    f"{fgc_anom_scalar:.6f}\n")
+        if show_c:
+            f.write(stat_header(show_c) + "\n")
+        for label, val, key in raw_rows:
+            f.write(stat_line(label, val, coarse_raw.get(key) if key else None,
+                              show_c, prec=6) + "\n")
+        for label, val, key in anom_rows:
+            f.write(stat_line(label, val,
+                              coarse_anom_stats.get(key) if key else None,
+                              show_c, prec=6) + "\n")
         if roc_results:
             f.write("\nROC/AUC/PSS (exceedance of reference quantiles):\n")
             for r in roc_results:
-                f.write(f"  q={r['q']:.2f} threshold={r['threshold']:.6f}: "
-                        f"AUC={r['auc']:.6f}  PSS={r['pss']:.6f}\n")
+                line = (f"  q={r['q']:.2f} threshold={r['threshold']:.6f}: "
+                        f"AUC={r['auc']:.6f}  PSS={r['pss']:.6f}")
+                if r.get("coarse") is not None:
+                    line += (f"   | coarse input: AUC={r['coarse']['auc']:.6f}  "
+                             f"PSS={r['coarse']['pss']:.6f}")
+                f.write(line + "\n")
         f.write(f"Valid space-time points:        {n_total}\n")
         if point_stats_on:
             if args.point_radius_km > 0:
@@ -1856,25 +1993,34 @@ def main() -> None:
                         f"{args.point_lat}/{args.point_lon}, grid cell "
                         f"{point_cell[0]:.4f}/{point_cell[1]:.4f}), "
                         f"raw fields:\n")
-            f.write(f"  Area bias (NN - reference):  {point_results['bias']:.6f}\n")
-            f.write(f"  Area RMSE:                   {point_results['rmse']:.6f}\n")
-            f.write(f"  Area ubRMSE:                 {point_results['ubrmse']:.6f}\n")
-            f.write(f"  Area MAE:                    {point_results['mae']:.6f}\n")
-            f.write(f"  Area explained variance:     {point_results['ev']:.6f}\n")
-            f.write(f"  Area correlation:            {point_results['corr']:.6f}\n")
-            f.write(f"  Area R2 (squared corr.):     {point_results['r2']:.6f}\n")
-            f.write(f"  Area variance ratio:         {point_results['var_ratio']:.6f}\n")
+            pc_show = bool(point_c)
+            if pc_show:
+                f.write(stat_header(pc_show) + "\n")
+            for label, key in (("  Area bias (pred - reference):", "bias"),
+                               ("  Area RMSE:", "rmse"),
+                               ("  Area ubRMSE:", "ubrmse"),
+                               ("  Area MAE:", "mae"),
+                               ("  Area explained variance:", "ev"),
+                               ("  Area correlation:", "corr"),
+                               ("  Area R2 (squared corr.):", "r2"),
+                               ("  Area variance ratio:", "var_ratio")):
+                f.write(stat_line(label, point_results[key], point_c.get(key),
+                                  pc_show, prec=6) + "\n")
             f.write(f"  Area valid space-time points:{point_results['n']:d}\n")
             if deseasonalize:
                 f.write(f"Area statistics ({args.point_name}), deseasonalized:\n")
-                f.write(f"  Area anomaly bias:           {point_results_anom['bias']:.6f}\n")
-                f.write(f"  Area anomaly RMSE:           {point_results_anom['rmse']:.6f}\n")
-                f.write(f"  Area anomaly ubRMSE:         {point_results_anom['ubrmse']:.6f}\n")
-                f.write(f"  Area anomaly MAE:            {point_results_anom['mae']:.6f}\n")
-                f.write(f"  Area anomaly EV:             {point_results_anom['ev']:.6f}\n")
-                f.write(f"  Area anomaly correlation:    {point_results_anom['corr']:.6f}\n")
-                f.write(f"  Area anomaly R2:             {point_results_anom['r2']:.6f}\n")
-                f.write(f"  Area anomaly variance ratio: {point_results_anom['var_ratio']:.6f}\n")
+                pca_show = bool(point_c_anom)
+                for label, key in (("  Area anomaly bias:", "bias"),
+                                   ("  Area anomaly RMSE:", "rmse"),
+                                   ("  Area anomaly ubRMSE:", "ubrmse"),
+                                   ("  Area anomaly MAE:", "mae"),
+                                   ("  Area anomaly EV:", "ev"),
+                                   ("  Area anomaly correlation:", "corr"),
+                                   ("  Area anomaly R2:", "r2"),
+                                   ("  Area anomaly variance ratio:", "var_ratio")):
+                    f.write(stat_line(label, point_results_anom[key],
+                                      point_c_anom.get(key), pca_show,
+                                      prec=6) + "\n")
     print(f"Stats written to {stats_path}")
 
     # ---------------- figures ------------------------------------------
