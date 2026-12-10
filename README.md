@@ -130,6 +130,17 @@ Without `--fut-mod`, `fit` writes one pooled EQM `.npz` for the historical membe
 
 An alternative built on [xsdba](https://xsdba.readthedocs.io) (the former `xclim.sdba`), with the same inputs, member pooling and `{key}` layout, is `climatereconstructionai.quantile_mapping.ensemble_xsdba` (`fit`, then `apply` with `--window 30 --step 10` for scenarios; `--group month` by default). It needs `pip install xsdba`. Use it as a citable implementation or to validate the in-house QDM. Small differences are expected: xsdba ranks scenario values within each member's window, while the in-house version uses all members pooled. `--vars` takes `MOD_NAME[:REF_NAME]` when the reference names its variables differently.
 
+To check a correction against the reference outside the calibration period, `climatereconstructionai.quantile_mapping.compare` compares raw and corrected members with CERRA per grid cell. Members are not in phase with the observed weather, so the comparison is distributional. It reports mean bias, std ratio, quantile biases, monthly bias, interannual variability and whether CERRA lies inside the ensemble range, plus wet-day frequency and intensity for precipitation. It writes `summary.csv`, per-variable maps (`<var>_maps.nc`), the seasonal cycle (`<var>_monthly.csv`) and an overview figure (`<var>_overview.png`). `input/slurm-scripts/qdm-mpige.sh evaluate` runs it for `EVAL` (default: the years after `CAL` up to 2025):
+```bash
+python -m climatereconstructionai.quantile_mapping.compare \
+  --ref "/data/cerra_2deg/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_2deg.nc" \
+  --mod "raw=/data/mpige_2deg/{key}/{key}_day_MPI-ESM1-2-LR_ssp370_*.nc" \
+  --mod "qdm=/data/mpige_2deg_qdm/{key}/{key}_day_MPI-ESM1-2-LR_ssp370_*_qdm.nc" \
+  --vars t2m,tp --period 2015-2025 --out-dir compare_2015-2025
+```
+
+`input/slurm-scripts/qdm-mpige-parallel.sh fit apply evaluate` runs the same stages with one job per variable. It submits Slurm job arrays on the `shared` partition. `PARALLEL` (default 4) sets how many run at once, and `MEM` (default 7G), `CPUS`, `TIME` and `PARTITION` set the resources per task. Task *i* of a stage starts once task *i* of the previous stage has succeeded. Each variable gets its own folder `$QDM/<var>/`, and a final job joins the evaluation summaries into `$QDM/evaluate_<ssp>_<EVAL>_summary.csv`.
+
 The data loader can also apply an annually fitted EQM on the fly when loading inputs (`--qdm-input-file qdm_hist.npz` for `crai-train`/`crai-evaluate`). It applies the file to every loaded time step and only works on the grid of the loaded files, so pre-apply scenario QDMs (and fits on a coarser grid) with `apply` instead.
 
 ### Execution
