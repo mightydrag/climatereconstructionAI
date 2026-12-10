@@ -112,6 +112,17 @@ OPTIONS
                                of --no-lowres. Computed from the 0.05deg
                                product via remapcon/bil, like the other
                                coarse grids; the land mask is inherited.
+    --residual                 ALSO write residual targets: the Germany 0.1deg
+                               product MINUS its blocky 2deg value (cdo remapnn
+                               of the _ger_2deg product = the value the model
+                               gets as input), for dm / daymax / daymin:
+                               $BASE/<VAR>_res/cerra_dm_<VAR>_res_<year>_<TAG>_ger_01deg.nc
+                               holding '<name>_res'. Needs --01deg and the 2deg
+                               products. The filled/steady masks of <VAR>
+                               (written by 2a_grid_change_cerra_ger.py into
+                               $CERRA_TRAIN_MASK_DIR, default $BASE/mask) are
+                               copied for <VAR>_res. Add the coarse input back
+                               after the evaluation: notebooks/add_coarse_back.py.
     --remapbil                 bilinear interpolation instead of remapcon.
     --remapcon                 remapcon (default; --remapbil wins if both).
     --step1-remapbil           use remapbil ONLY for step 1 (native ->
@@ -641,6 +652,7 @@ class Cfg:
     mask_only: bool = False
     ger_only: bool = False
     with01: bool = False        # --01deg: extra 0.1deg target grid
+    residual: bool = False      # --residual: 0.1deg minus blocky 2deg residual targets
     subdaily: bool = False
     daymax: bool = False        # --daymax: daily maximum product
     daymin: bool = False        # --daymin: daily minimum product
@@ -1368,6 +1380,10 @@ class YearJob:
                     ok_all &= self.make(p.id, p.expts, suf, f"step 4: {p.id}{suf}",
                                         [f"sellonlatbox,{BOX}"], [s])
 
+        # step 5: residual targets (0.1deg minus the blocky 2deg value)
+        if c.residual:
+            ok_all &= self.residuals(prods)
+
         if dry():
             self.log(f"DRY: {_DRY_N[0] - n_dry0} cdo command(s) planned for this year "
                      f"(final check, cleanup and axis cleanup are skipped)")
@@ -1585,6 +1601,61 @@ class YearJob:
                            "fraction (~0-0.7 m3/m3); is the input in percent?")
         return True
 
+    # ---- step 5
+    def residuals(self, prods: list) -> bool:
+        """--residual: Germany 0.1deg product minus its blocky 2deg value, for
+        the daily products (dm, dx, dn). remapnn of the 2deg file onto the 0.1deg
+        grid gives every fine cell the value of the coarse cell it lies in -- the
+        same blocky value 2a_grid_change_cerra_ger.py writes into the model input."""
+        c, y = self.c, self.year
+        if not c.with01 or c.no_lowres:
+            self.issue("--residual needs the 0.1deg (--01deg) and the 2deg products "
+                       "(no --no-lowres)")
+            return False
+        if c.der_mode == "uv":
+            self.issue("--residual is not supported with --uv-from -- skipped")
+            return True
+        ok = True
+        for p in prods:
+            if p.id not in ("dm", "dx", "dn"):
+                continue
+            hr = self.work_path(p.id, "_ger_01deg")
+            lo = self.work_path(p.id, "_ger_2deg")
+            var = self.prod_var(p.id)
+            key = f"{var}_res"
+            mk(c.base / key)
+            out = c.base / key / f"cerra_{self.out_pid(p.id)}_{key}_{y}_{c.tag}_ger_01deg.nc"
+            name = (None if dry() else first_name(hr)) or var
+            if self.done(out, p.expts):
+                self.log(f"   step 5: {out.name} exists and complete -- skipped")
+            elif not cdo(f"step 5: residual {key}",
+                         [f"chname,{name},{name}_res", "-sub", hr, f"-remapnn,{hr}"],
+                         [lo], out, self.pre):
+                self.issue(f"step 5 failed (residual {key})")
+                ok = False
+                continue
+            self.residual_masks(var, key, f"{name}_res")
+        return ok
+
+    def residual_masks(self, var: str, key: str, res_name: str) -> None:
+        """copy the filled (per year) and steady masks of var for its residual
+        key, renaming the field; they are written by 2a_grid_change_cerra_ger.py"""
+        mdir = Path(os.environ.get("CERRA_TRAIN_MASK_DIR", self.c.base / "mask"))
+        pairs = ((mdir / f"cerra_dm_{var}_{self.year}_ger_filled_mask_01deg.nc",
+                  mdir / f"cerra_dm_{key}_{self.year}_ger_filled_mask_01deg.nc"),
+                 (mdir / f"cerra_dm_{var}_ger_steady_mask_01deg.nc",
+                  mdir / f"cerra_dm_{key}_ger_steady_mask_01deg.nc"))
+        for src, dst in pairs:
+            if dst.exists() and not self.c.force_data:
+                continue
+            if not dry() and not src.exists():
+                self.issue(f"mask {src} missing -- run 2a_grid_change_cerra_ger.py for "
+                           f"{var} first, then rerun with --residual")
+                continue
+            src_name = (None if dry() else first_name(src)) or var
+            cdo(f"step 5: mask {dst.name}", [f"chname,{src_name},{res_name}"], [src], dst,
+                self.pre)
+
     # ---- coarse grids in --germany-only mode
     def coarse_ger_only(self, p: Prod, mgm: list) -> bool:
         c, y = self.c, self.year
@@ -1717,6 +1788,9 @@ def parse_args() -> tuple[Cfg, int]:
                     help="ALSO write products on a 0.1deg grid (cerra_*_01deg / "
                          "..._ger_01deg variants); requires europe_01deg.txt in "
                          "CERRA_GRID_DIR. Independent of --no-lowres.")
+    ap.add_argument("--residual", action="store_true",
+                    help="ALSO write residual targets (Germany 0.1deg product minus its "
+                         "blocky 2deg value) to $BASE/<VAR>_res; needs --01deg")
     ap.add_argument("-f", "--force", action="store_true")
     ap.add_argument("--force-mask", action="store_true")
     ap.add_argument("--force-data", action="store_true")
@@ -1810,7 +1884,7 @@ def parse_args() -> tuple[Cfg, int]:
         mask_dir=Path(os.environ.get("CERRA_MASK_DIR", base / "masks")),
         remap=remap, s1_bil=a.step1_remapbil,
         land_only=a.land_only, mask_only=a.mask_only, ger_only=a.germany_only,
-        with01=a.with01,
+        with01=a.with01, residual=a.residual,
         subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, no_lowres=a.no_lowres,
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,

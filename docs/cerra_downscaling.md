@@ -1,0 +1,273 @@
+# CERRA downscaling: residual targets, native coarse inputs, hurdle head, evaluation
+
+This page describes the downscaling additions for the CERRA (2° → 0.1°) workflow
+and how to use them. For each feature: what it does, how to switch it on, and
+what it changes for existing runs.
+
+Contents
+
+1. [Evaluation: coarse-input baseline next to every metric](#1-evaluation-coarse-input-baseline-next-to-every-metric)
+2. [Hurdle-gamma head modes and parameter output](#2-hurdle-gamma-head-modes-and-parameter-output)
+3. [Residual targets](#3-residual-targets)
+4. [Native coarse-grid inputs](#4-native-coarse-grid-inputs)
+5. [Known data issue: zeros over sea in the filled inputs](#5-known-data-issue-zeros-over-sea-in-the-filled-inputs)
+6. [Workflow overview](#6-workflow-overview)
+
+---
+
+## 1. Evaluation: coarse-input baseline next to every metric
+
+`input/slurm-scripts/4a_analysis_script.py` already loaded the coarse input to
+compute the *fraction of gap closed* (`1 - MAE(NN) / MAE(coarse)`). It now
+computes every metric for the coarse input as well and prints/writes it as a
+second column:
+
+```
+                                                          NN    coarse input
+Mean bias (pred - reference):                        -0.6888          0.0012
+Root Mean Squared Error (RMSE):                       3.4191          2.9000
+...
+Fraction of gap closed (vs coarse input):            -0.4302
+```
+
+Covered: bias, RMSE, ubRMSE, MAE (new row), explained variance, R², variance
+ratio, the deseasonalised metrics, AUC/PSS at each reference quantile and the
+point/area statistics (e.g. Hamburg). Bias/RMSE/ubRMSE use all points; MAE, EV,
+R² and variance ratio use the same pooled sub-sample as the NN values
+(`--qq-stride`). Nothing changes when no coarse input is found.
+
+How to read the numbers:
+
+- **Fraction of gap closed > 0** means the model beats simply repeating the 2°
+  value. For a target whose own coarse field is an input (temperature,
+  dewpoint), it should be clearly positive.
+- For a run **without** the target's coarse field as input (e.g. precipitation
+  from atmospheric predictors only), the coarse baseline has information the
+  model never sees; a negative value is then expected and not a training failure.
+- For hurdle runs evaluated with `--n-ensemble-members > 1`, the output is the
+  **mean** of the members, which is smooth by construction: use it for
+  RMSE/correlation, and the parameters (section 2) or a single member for
+  variance ratio, quantiles and extremes.
+
+## 2. Hurdle-gamma head modes and parameter output
+
+### What changed
+
+The original head mapped the decoder output — **one channel per target** — with
+a 1×1 convolution to (occurrence logit, gamma shape k, wet-day mean μ). All three
+parameters were therefore affine functions of the *same single value* per grid
+cell, so rain probability, shape and intensity could only move together along
+one fixed curve. The loss itself (Bernoulli BCE + gamma NLL in raw units) is
+unchanged and was correct.
+
+`--hurdle-head` selects the head:
+
+| mode | structure | use |
+|---|---|---|
+| `direct` (default) | the last decoder layer outputs the 3 raw parameters per hurdle variable | default for new runs; works with mixed (hurdle + plain) targets |
+| `features` | the last decoder layer outputs `--hurdle-head-features` N maps (default 64, LeakyReLU), then three separate 1×1 convs give p, k, μ | the "STO" head of common downscaling U-Nets; all targets must be hurdle variables |
+| `conv1` | the original 1×1 conv from one channel | only to evaluate/continue old checkpoints |
+
+The parameterisation p, k, μ is equivalent to p, α, β (α = k, β = μ / k).
+
+### Old checkpoints
+
+During evaluation the mode (and N for `features`) is detected from the
+checkpoint when `--hurdle-head` is not given, so existing runs still evaluate.
+To *continue training* an old checkpoint, pass `--hurdle-head conv1`.
+
+`notebooks/cerra_experiment_config.py` sets `hurdle_head="direct"` explicitly in
+`METHODS["hurdle"]`, so new hurdle runs get new run names and never overwrite
+runs trained with the old head. Use `hurdle_head="features"` on an experiment
+(or in `METHODS`) for the features head.
+
+### Parameter output
+
+For every hurdle target the evaluation now also writes
+`<eval_name>_hurdle_params.nc` next to the output file, masked like the output:
+
+| variable | meaning |
+|---|---|
+| `p_wet` | probability that the value exceeds `--hurdle-threshold` |
+| `gamma_shape` | gamma shape k of the wet-day amount |
+| `wet_mean` | mean on wet days (raw units); the point forecast is `p_wet * wet_mean` |
+
+This makes it possible to see whether a bias comes from occurrence or intensity,
+and to draw members offline.
+
+## 3. Residual targets
+
+The model predicts only the **correction** to the coarse field: target = 0.1°
+field − its blocky 2° value (the same value the model gets as input). An
+untrained model then reproduces the coarse baseline, and training learns only
+the 0.1° detail (elevation, coasts, valleys). Within each 2° cell the residual
+averages to about zero over land, because the coarse value is the land-only
+remap of the same field.
+
+### Making the residual files
+
+`notebooks/pre_process_cerra_indv_years_with_sub.py --residual` adds a step 5:
+
+```bash
+python3 notebooks/pre_process_cerra_indv_years_with_sub.py t2m 1985-2025 \
+    --land-only --01deg --daymax --daymin --residual
+```
+
+- For each daily product (daily mean, `--daymax`, `--daymin`):
+  `cdo -sub <_ger_01deg product> -remapnn,<_ger_01deg> <_ger_2deg product>`
+  → `$BASE/<var>_res/cerra_dm_<var>_res_<year>_<tag>_ger_01deg.nc`, field `<name>_res`
+  (e.g. `t2max_res/cerra_dm_t2max_res_2016_remapcon_land_thr0.5_ger_01deg.nc`, `2tmax_res`).
+- Needs `--01deg` and the 2° products (no `--no-lowres`). Existing complete
+  products are skipped, so it can be added to an earlier run.
+- The filled and steady masks of `<var>` (written by
+  `2a_grid_change_cerra_ger.py` into `$CERRA_TRAIN_MASK_DIR`, default
+  `$BASE/mask`) are copied for `<var>_res` with the field renamed. Run the 2a
+  script for the base variable first.
+- `climatereconstructionai/variables.py` registers `t2max_res`, `t2min_res`,
+  `dewpoint_res`, so they can be used as targets in `exp(...)`.
+
+### Training
+
+Use the residual keys as targets, e.g.
+
+```python
+"tres-ger-daily-native": exp(["t2max_res", "t2min_res", "dewpoint_res"],
+                             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+                             box="ger", method="l1", window=(1, 1), input_grid="native"),
+```
+
+Do **not** combine residual targets with `--temperature-range`,
+`--dewpoint-depression` or the VPD loss: those need absolute temperatures. Check
+Tmin ≤ Tmax and Td ≤ T after adding the coarse field back. Residual targets are
+not meant for precipitation (a residual can be negative, which breaks the hurdle
+head).
+
+### Adding the coarse field back
+
+```bash
+python3 notebooks/add_coarse_back.py \
+    --residual evaluations/<config>/<run>/data/<name>_output.nc \
+    --coarse-template "/work/.../cerra_data/t2max/cerra_dm_t2max_{year}_ger_lowres_values_2deg_filled_highres_grid_01deg.nc" \
+    --var-coarse 2tmax \
+    --out evaluations/<config>/<run>/data/<name>_output_abs.nc
+```
+
+The result is evaluated like any other output (4a script, manual mode). For
+MPI-GE output, add back the MPI-GE inputs the model actually saw: if the QDM was
+applied only in the loader (`--qdm-input-file`), pre-apply it to the files first
+(`python -m climatereconstructionai.quantile_mapping apply`).
+
+## 4. Native coarse-grid inputs
+
+Instead of blocky copies on the 0.1° grid, the predictors can enter the model on
+their own 2° grid. Orography (and any other static field) becomes the 0.1°
+*primary* stream; the 2° fields join the U-Net deeper in the encoder (the deepest
+level at least as large as the 2° grid, `--fusion-level` to override) and are
+resized there bilinearly. This is supported by the loader and model
+(`--n-highres-inputs`, `--fusion-level`, `--fusion-resize`); the experiment
+generator now sets it up.
+
+### Switching it on
+
+```python
+"tp-ger-daily-hurdle-native":
+    exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+               "geopot700", "geopot500", "mslp"],
+        box="ger", method="hurdle", window=(1, 1), input_grid="native",
+        hurdle_head="features"),
+```
+
+`input_grid="native"`:
+
+- puts the static fields first in `--data-types` and sets
+  `--n-highres-inputs <number of statics>` (needs at least orography);
+- sets `--attention` off (coarse fusion inputs are not supported with attention),
+  `--fusion-resize bilinear` and `--time-encoding-entry <number of statics>`
+  (the time-of-year channels come from the first 2° input, not from the static
+  file);
+- reads the 2° products of the CERRA preprocessing,
+  `cerra_dm_<var>_<year><sfx>_ger_2deg.nc`, with `<sfx>` = `_remapcon` for the
+  upper-air variables (`NATIVE_OTHER`) and `_remapcon_land_thr0.5` otherwise;
+- uses copies with all-sea 2° cells filled from the nearest valid cell
+  (`*_2deg_nnfill.nc`) and all-ones masks on the 2° grid
+  (`mask/cerra_dm_<var>_<year>_ger_filled_mask_2deg.nc`).
+
+When those files are missing, the generator stops (as for any missing file) and
+writes the cdo commands that make them to
+`input/levante/make_native_inputs_<experiment>.sh`
+(`cdo setmisstonn` + `cdo setrtoc`). Run it, then rerun the generator.
+
+Run names of existing (filled) experiments do not change: the native templates
+only enter the hash of native experiments.
+
+### Notes
+
+- The Germany box is only 6×5 cells at 2°; a larger input box (e.g. `ceu`) gives
+  the model much more context.
+- 2° → 0.1° is a factor of 20, not a power of 2, so the 2° grid is resized to the
+  size of the encoder level it joins.
+- The eval config's `--data-file-template` points to the 2° files; the 4a script
+  interpolates them onto the target grid for the coarse baseline. For a
+  blocky baseline, point it at the filled 0.1° files instead.
+- MPI-GE: `notebooks/mpige_preprocess.py` already writes the MPI fields on this
+  2° grid, so no extra 0.1° fill step is needed at inference.
+
+## 5. Known data issue: zeros over sea in the filled inputs
+
+Not changed in this PR, but relevant for every filled (blocky 0.1°) experiment.
+`run_filled` in `notebooks/2a_grid_change_cerra_ger.py` cuts the blocky coarse
+values to the land cells of the 0.1° file and writes the rest as **0 in raw
+units**. For the land-only surface variables (t2m, t2max, t2min, dewpoint, msl,
+u, v, tp) that means 0 K / 0 Pa over the sea. The loader treats these zeros as
+valid data (the filled masks are all ones) and includes them in the
+normalisation statistics, so the real day-to-day signal over land ends up in a
+few percent of the normalised range. Upper-air inputs (`_remapcon`, not
+land-masked) are not affected.
+
+Check a trained run:
+
+```python
+import torch
+run = "<run name>"
+args = open(f"input/levante/eval-cnn-{run}.txt").read().split()
+names = args[args.index("--data-types") + 1].split(",")
+ck = torch.load(f"snapshots/<config name>/{run}/ckpt/best.pth", map_location="cpu", weights_only=False)
+for n, m, s in zip(names, ck["train_stats"]["mean"], ck["train_stats"]["std"]):
+    print(f"{n:10s} mean {float(m):11.1f}   std {float(s):9.1f}")
+```
+
+If an input such as `2tmax` shows a mean around 240–250 K and a std around
+90–100 K (the matching target: ~283 K / ~8 K), the zeros are in. Native inputs
+(section 4) avoid the problem, because all-sea cells are filled from the nearest
+coarse cell.
+
+Also note: with `--attention`, only the first `--n-highres-inputs` entries enter
+the main encoder; all other inputs — including orography — go through the
+attention side branch (from 0.2° down) plus a raw copy at the last, linear decoder
+layer.
+
+## 6. Workflow overview
+
+```
+pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
+        │   0.1° targets, 2° products, (residual targets <var>_res)
+        ▼
+2a_grid_change_cerra_ger.py               blocky 0.1° inputs + filled/steady masks
+        │                                 (run before --residual for the mask copies)
+        ▼
+cerra_experiment_config.py                JSON lists + train/eval configs
+        │   input_grid="native" → make_native_inputs_<exp>.sh if files are missing
+        ▼
+train / evaluate                          --hurdle-head direct|features|conv1
+        │                                 <name>_hurdle_params.nc for hurdle targets
+        ▼
+add_coarse_back.py (residual runs)  →  4a_analysis_script.py (NN | coarse input)
+```
+
+### Testing status
+
+Python files compile; the new head's channel mapping and the experiment
+generator's native mode (data-types order, templates, JSON lists, prep script)
+were checked offline. The PyTorch and cdo paths were **not** run: before a full
+training, run a short job (e.g. `--max-iter 200`) plus an evaluation for one
+hurdle run (`direct` and `features`), one residual run and one native run.
