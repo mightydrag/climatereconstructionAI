@@ -18,15 +18,18 @@
 #                                           shared table climatereconstructionai/variables.py)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
+# Start it with bash or sbatch, not sh (the script uses bash arrays and shopt).
 
 #SBATCH -J qdm-mpige
 #SBATCH -p compute
 #SBATCH --account=kd1418
-#SBATCH --nodes=1
-#SBATCH --exclusive
-#SBATCH --mem=0
-#SBATCH --time=08:00:00
-#SBATCH --output=qdm-mpige_%j.out
+#SBATCH -c 32
+#SBATCH --mem=5000
+#SBATCH --time=04:00:00
+#SBATCH --output=logs/qdm-mpige_%j.out
+#SBATCH --error=logs/qdm-mpige_%j.err
+#SBATCH --mail-user=mats.militzer@studium.uni-hamburg.de
+#SBATCH --mail-type=BEGIN,END,FAIL
 
 set -euo pipefail
 
@@ -36,12 +39,12 @@ STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply}"
 WORK=/work/uo1075/u244085
 REPO="${REPO:-${SLURM_SUBMIT_DIR:-$PWD}}"
 CERRA="${CERRA:-$WORK/cerra_data}"
-MPI="${MPI:-$WORK/mpige_2deg}"              # preprocessed (raw) MPI fields
+MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
 MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields
-SSP="${SSP:-ssp585}"
+SSP="${SSP:-ssp370}"
 MEMBERS="${MEMBERS:-all}"
-CAL="${CAL:-1996-2025}"                     # calibration period (hist + SSP years)
+CAL="${CAL:-1985-2015}"                     # calibration period (hist + SSP years)
 HIST_START="${CAL%-*}"
 JOBS="${JOBS:-32}"                          # parallel cdo processes
 MODEL=MPI-ESM1-2-LR
@@ -62,8 +65,8 @@ REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
 # config keys (folder names) to process. Everything else -- CERRA names, folder
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
-DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp"
-DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
+DEFAULT_VARS+="tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
 
@@ -71,9 +74,28 @@ HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
 SCEN="$MPI/{key}/{key}_day_${MODEL}_${SSP}_*.nc"
 
 # ---- environment -----------------------------------------------------------
+# /etc/bashrc, ~/.bashrc and the conda/mamba hooks read unset variables
+# (e.g. BASHRCSOURCED), which "set -u" turns into errors: relax it while loading
+set +u
 module load cdo
 source ~/.bashrc
-mamba activate crai
+ENV_NAME="${ENV_NAME:-crai}"
+if ! mamba activate "$ENV_NAME" 2>/dev/null; then
+    # ~/.bashrc returns early in non-interactive shells: initialise mamba here
+    MAMBA_ROOT="${MAMBA_ROOT:-$HOME/miniforge3}"
+    if [ -f "$MAMBA_ROOT/etc/profile.d/conda.sh" ]; then
+        source "$MAMBA_ROOT/etc/profile.d/conda.sh"
+        conda activate "$ENV_NAME"
+    else
+        eval "$(mamba shell hook --shell bash)"
+        mamba activate "$ENV_NAME"
+    fi
+fi
+set -u
+# the env's libstdc++ first: the system one in /lib64 lacks GLIBCXX_3.4.29
+# (needed by libLerc, loaded via Pillow/torchvision)
+export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONUNBUFFERED=1       # progress lines appear in the log as they happen
 cd "$REPO"
 echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
 VARTAB=climatereconstructionai/variables.py
