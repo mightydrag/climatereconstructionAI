@@ -376,7 +376,10 @@ class NetCDFLoader(Dataset):
 
         # with --time-encoding the first input entry's calendar defines the
         # time-of-year channels (see __getitem__)
-        time_entries = (0,) if getattr(cfg, "time_encoding", False) else ()
+        # --time-encoding-entry (default 0): the entry whose calendar defines
+        # the time-of-year channels
+        self.time_entry = int(getattr(cfg, "time_encoding_entry", 0) or 0)
+        time_entries = (self.time_entry,) if getattr(cfg, "time_encoding", False) else ()
 
         mask_path = mask_root
         if split == "infill":
@@ -694,12 +697,14 @@ class NetCDFLoader(Dataset):
                     images.append(image)
                 masks.append(mask)
                 masked.append(image * mask)
-                if i == 0 and getattr(cfg, "time_encoding", False):
-                    # the time of year of the first input's window (its time
-                    # axis defines the input steps), appended once after all
-                    # input variables so the variable channels keep their
-                    # indices; never added to the ground truth
-                    time_feat = self.time_features(0, window[0], window[1], image)
+                if i == self.time_entry and getattr(cfg, "time_encoding", False):
+                    # the time of year of that input's window (its time axis
+                    # defines the input steps), appended once after all input
+                    # variables so the variable channels keep their indices;
+                    # never added to the ground truth. Spatial shape: the
+                    # primary grid (coarse fusion entries are padded above)
+                    time_feat = self.time_features(
+                        self.time_entry, window[0], window[1], image)
 
         if time_feat is not None:
             masked.append(time_feat)

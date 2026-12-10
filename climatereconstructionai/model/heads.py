@@ -21,19 +21,48 @@ def hurdle_output_layout(target_types, hurdle_types):
 
 class HurdleGammaHead(nn.Module):
     # distributional head for non-negative variables such as precipitation:
-    # predicts occurrence logit, gamma shape k (softplus) and conditional
-    # mean mu (exp) in raw log1p space per variable
-    def __init__(self, in_channels, n_hurdle, k_min=0.5):
+    # predicts the occurrence logit, gamma shape k (softplus + k_min) and the
+    # conditional wet-day mean mu (exp, raw units) per variable.
+    # direct=True (default via --hurdle-head direct): the input already holds
+    #   the three raw parameters per variable, laid out as
+    #   (logit_p, raw_k, log_mu) for variable 0, then variable 1, ... -- the
+    #   decoder's last layer produces them, so p, k and mu are independent.
+    # mode 'features': the decoder's last layer outputs in_channels features
+    #   (with an activation) and three separate 1x1 convs map them to logit p,
+    #   k and mu (the 'STO' head of the usual downscaling U-Nets).
+    # mode 'conv1' (legacy): a 1x1 conv maps the decoder output (one channel
+    #   per target) to the parameters, so all three are affine functions of
+    #   the same single channel; kept for old checkpoints.
+    def __init__(self, in_channels, n_hurdle, k_min=0.5, mode="direct"):
         super().__init__()
+        assert mode in ("direct", "features", "conv1"), mode
         self.n_hurdle = n_hurdle
         self.k_min = k_min
-        self.conv = nn.Conv2d(in_channels, 3 * n_hurdle, 1)
+        self.mode = mode
+        self.direct = mode == "direct"
+        if mode == "conv1":
+            self.conv = nn.Conv2d(in_channels, 3 * n_hurdle, 1)
+        elif mode == "features":
+            self.p_conv = nn.Conv2d(in_channels, n_hurdle, 1)
+            self.k_conv = nn.Conv2d(in_channels, n_hurdle, 1)
+            self.mu_conv = nn.Conv2d(in_channels, n_hurdle, 1)
 
     def forward(self, h, coarse_up=None):
         # h: (B, C, H, W); coarse_up: (B, n_hurdle, H, W) interpolated coarse
         # field in raw units, used as a log-space residual on the mean and
         # (by the caller) as an input channel for the occurrence logit
-        logit_p, raw_k, log_mu = self.conv(h).chunk(3, dim=1)
+        if self.direct:
+            b, c, hh, ww = h.shape
+            assert c == 3 * self.n_hurdle, (
+                "direct hurdle head expects 3 channels per hurdle variable, got "
+                "{} for {} variable(s)".format(c, self.n_hurdle)
+            )
+            x = h.reshape(b, self.n_hurdle, 3, hh, ww)
+            logit_p, raw_k, log_mu = x[:, :, 0], x[:, :, 1], x[:, :, 2]
+        elif self.mode == "features":
+            logit_p, raw_k, log_mu = self.p_conv(h), self.k_conv(h), self.mu_conv(h)
+        else:
+            logit_p, raw_k, log_mu = self.conv(h).chunk(3, dim=1)
         if coarse_up is not None:
             log_mu = log_mu + torch.log1p(coarse_up.clamp_min(0.0))
         k = F.softplus(raw_k) + self.k_min

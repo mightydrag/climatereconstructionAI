@@ -105,6 +105,15 @@ VARIABLES = {
     "geopot500": dict(short="z", qdm="add",
                       mpi=dict(var="zg", table="day", level=50000,
                                ops=["-mulc,{}".format(G)], units="m2 s-2")),
+    # ---- residual targets (2a_grid_change_cerra_ger.py, RESIDUAL_VARS) ----------
+    # HR field minus its blocky 2 deg value; targets only. After the evaluation
+    # add the coarse input back with notebooks/add_coarse_back.py.
+    "t2max_res": dict(short="2tmax_res", qdm=None, mpi=None,
+                      note="residual target (HR - blocky coarse t2max), only a target"),
+    "t2min_res": dict(short="2tmin_res", qdm=None, mpi=None,
+                      note="residual target (HR - blocky coarse t2min), only a target"),
+    "dewpoint_res": dict(short="dewpoint_res", qdm=None, mpi=None,
+                         note="residual target (HR - blocky coarse dewpoint), only a target"),
     # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
     "orography": dict(short="orog", qdm=None, mpi=None, note="static, from CERRA"),
     "land_sea_mask": dict(short="lsm", qdm=None, mpi=None, note="static, from CERRA"),

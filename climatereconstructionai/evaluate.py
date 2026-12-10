@@ -75,6 +75,27 @@ def evaluate(arg_file=None, prog_func=None):
                 f"from checkpoint {cfg.model_names[i_model]}.pth"
             )
 
+        if getattr(cfg, "hurdle_data_types", None) and cfg.hurdle_head is None:
+            # checkpoints trained before --hurdle-head existed have the 1x1
+            # conv head (hurdle_head.conv.*); the direct head has no weights
+            # 'features' has hurdle_head.p_conv.* (its width gives N)
+            keys = {
+                key: ckpt_dict[label]["model"][key]
+                for label in ckpt_dict["labels"]
+                for key in ckpt_dict[label]["model"]
+            }
+            if any("hurdle_head.conv." in key for key in keys):
+                cfg.hurdle_head = "conv1"
+            else:
+                p_conv = [w for key, w in keys.items() if "hurdle_head.p_conv.weight" in key]
+                cfg.hurdle_head = "features" if p_conv else "direct"
+                if p_conv and cfg.hurdle_head_features is None:
+                    cfg.hurdle_head_features = int(p_conv[0].shape[1])
+            print(
+                f"Auto-detected --hurdle-head {cfg.hurdle_head} "
+                f"from checkpoint {cfg.model_names[i_model]}.pth"
+            )
+
         if cfg.use_train_stats:
             data_stats = ckpt_dict["train_stats"]
         else:

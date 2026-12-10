@@ -557,6 +557,15 @@ def set_common_args():
         "in all input files. Cannot be combined with --channel-steps",
     )
     arg_parser.add_argument(
+        "--time-encoding-entry",
+        type=int,
+        default=0,
+        help="Index of the --data-types entry whose time axis defines the "
+        "time-of-year channels of --time-encoding (default 0, the first entry). "
+        "Set it to the first time-dependent input when static fields such as "
+        "orography lead the list (native coarse-grid inputs)",
+    )
+    arg_parser.add_argument(
         "--time-encoding-harmonics",
         type=int,
         default=1,
@@ -744,6 +753,30 @@ def set_common_args():
         "distributional head (3 output channels each: occurrence logit, gamma "
         "shape, conditional mean). Default None: disabled, each variable keeps "
         "its single bounds-scaled output channel as before",
+    )
+    arg_parser.add_argument(
+        "--hurdle-head",
+        choices=("direct", "features", "conv1"),
+        default=None,
+        help="Structure of the hurdle-gamma head. 'direct' (default for "
+        "training): the last decoder layer outputs the three parameters "
+        "(occurrence logit, gamma shape, mean) of each hurdle variable, so they "
+        "vary independently. 'features': the last decoder layer outputs "
+        "--hurdle-head-features feature maps (LeakyReLU) and three separate 1x1 "
+        "convs map them to the parameters (all targets must be hurdle "
+        "variables). 'conv1': the original head, a 1x1 conv from ONE "
+        "decoder channel per target to the three parameters (p, k and mu are "
+        "then tied to the same single value per cell); only needed to evaluate "
+        "or continue checkpoints trained with it. During evaluation the mode is "
+        "auto-detected from the checkpoint when the flag is not given",
+    )
+    arg_parser.add_argument(
+        "--hurdle-head-features",
+        type=int,
+        default=None,
+        help="Number of full-resolution feature maps before the 1x1 parameter "
+        "convs with --hurdle-head features (default 64; auto-detected from the "
+        "checkpoint during evaluation)",
     )
     arg_parser.add_argument(
         "--hurdle-threshold",

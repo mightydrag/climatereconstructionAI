@@ -119,6 +119,36 @@ class CRAINet(nn.Module):
         # all input variables) belong to the primary input
         self.has_fusion_input = fusion_in_channels > 0
 
+        # hurdle head mode (see --hurdle-head): 'direct' (default) lets the
+        # last decoder layer output the three parameters (logit p, raw k,
+        # log mu) of every hurdle variable itself, so they are independent
+        # functions of the decoder features; 'conv1' is the original head (one
+        # decoder channel per target, mapped by a 1x1 conv to the three
+        # parameters, i.e. p, k and mu all depend on ONE number per cell) and is
+        # only kept to load checkpoints trained with it
+        if getattr(cfg, "data_types", None) is not None:
+            head_target_types = target_data_types()
+        else:
+            head_target_types = []
+        head_types = [
+            t for t in (getattr(cfg, "hurdle_data_types", None) or [])
+            if t in head_target_types
+        ]
+        self.hurdle_head_mode = (
+            (getattr(cfg, "hurdle_head", None) or "direct") if head_types else None
+        )
+        dec_out_channels = out_channels
+        if self.hurdle_head_mode == "direct":
+            head_layout = hurdle_output_layout(head_target_types, head_types)
+            dec_out_channels = head_layout[-1][2] + head_layout[-1][3]
+        elif self.hurdle_head_mode == "features":
+            # last decoder layer -> N features (with activation) -> 1x1 convs
+            assert len(head_types) == len(head_target_types), (
+                "--hurdle-head features needs every target to be a hurdle "
+                "variable (--hurdle-data-types); use 'direct' for mixed targets"
+            )
+            dec_out_channels = int(getattr(cfg, "hurdle_head_features", None) or 64)
+
         # initialize channel inputs and outputs and image size for encoder and decoder
         if cfg.n_filters is None:
             enc_conv_configs = init_enc_conv_configs(
@@ -130,14 +160,14 @@ class CRAINet(nn.Module):
                 enc_dec_layers,
                 pool_layers,
                 in_channels,
-                out_channels,
+                dec_out_channels,
             )
         else:
             enc_conv_configs = init_enc_conv_configs_orig(
                 img_size, enc_dec_layers, out_channels, cfg.n_filters
             )
             dec_conv_configs = init_dec_conv_configs_orig(
-                img_size, enc_dec_layers, out_channels, cfg.n_filters
+                img_size, enc_dec_layers, dec_out_channels, cfg.n_filters
             )
 
         if cfg.attention:
@@ -232,7 +262,10 @@ class CRAINet(nn.Module):
         decoding_layers = []
         for i in range(self.net_depth):
             if i == self.net_depth - 1:
-                activation = None
+                # linear output layer; with --hurdle-head features it is a
+                # feature layer whose activations feed the 1x1 parameter convs
+                activation = (nn.LeakyReLU() if self.hurdle_head_mode == "features"
+                              else None)
                 bias = True
             else:
                 activation = nn.LeakyReLU()
@@ -315,7 +348,9 @@ class CRAINet(nn.Module):
         if self.hurdle_types:
             self.hurdle_layout = hurdle_output_layout(target_types, self.hurdle_types)
             self.hurdle_head = HurdleGammaHead(
-                dec_conv_configs[self.net_depth - 1]["out_channels"], len(self.hurdle_types)
+                dec_conv_configs[self.net_depth - 1]["out_channels"],
+                len(self.hurdle_types),
+                mode=self.hurdle_head_mode,
             )
         else:
             self.hurdle_layout = None
@@ -377,17 +412,22 @@ class CRAINet(nn.Module):
             self.binder.td_t_pairs = []
 
     def _apply_hurdle_head(self, h, coarse_up=None):
-        # h: (B, T, C, H, W) decoder output with C == out_channels; returns
-        # (B, T, C_out, H, W) where each hurdle variable occupies 3 channels
-        # (occurrence logit, gamma shape, conditional mean) and plain
-        # variables keep their bounds-scaled channel
+        # h: (B, T, C, H, W) decoder output; returns (B, T, C_out, H, W) where
+        # each hurdle variable occupies 3 channels (occurrence logit, gamma
+        # shape, conditional mean) and plain variables keep their
+        # bounds-scaled channel. 'direct' mode: C == C_out, the decoder
+        # channels already follow the output layout (3 raw parameters per
+        # hurdle variable); 'conv1' (legacy) mode: C == out_channels, one
+        # channel per target
         b, t, c, hh, ww = h.shape
         n_out_total = self.hurdle_layout[-1][2] + self.hurdle_layout[-1][3]
+        direct = self.hurdle_head.direct
         out = h.new_zeros(b, t, n_out_total, hh, ww)
         plain_channels = {}
         for target_idx, is_hurdle, out_start, n_out in self.hurdle_layout:
             if not is_hurdle:
-                ch = h[:, :, target_idx:target_idx + 1]
+                src = out_start if direct else target_idx
+                ch = h[:, :, src:src + 1]
                 ch = self.binder.binders[target_idx](ch, *self.binder.params[target_idx])
                 plain_channels[target_idx] = (out_start, ch)
         for td_idx, t_idx in self.binder.td_t_pairs:
@@ -399,7 +439,15 @@ class CRAINet(nn.Module):
                 )
         for target_idx, (out_start, ch) in plain_channels.items():
             out[:, :, out_start:out_start + 1] = ch
-        x = h.reshape(b * t, c, hh, ww)
+        if direct:
+            # raw parameters of the hurdle variables, in layout order:
+            # (B, T, 3 * n_hurdle, H, W) -> (B * T, 3 * n_hurdle, H, W)
+            x = torch.cat(
+                [h[:, :, s:s + 3] for _, is_h, s, _ in self.hurdle_layout if is_h], dim=2
+            )
+            x = x.reshape(b * t, x.shape[2], hh, ww)
+        else:
+            x = h.reshape(b * t, c, hh, ww)
         logit_p, k, mu = self.hurdle_head(x, coarse_up=coarse_up)
         j = 0
         for target_idx, is_hurdle, out_start, n_out in self.hurdle_layout:

@@ -275,17 +275,25 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
         # (raw units); with --n-ensemble-members > 1 the mean of a copula-sampled
         # ensemble is used instead, which also gives the two sampling flags a
         # live code path at eval time.
+        data_dict["hurdle_params"] = None
         if getattr(model, "hurdle_head", None) is not None:
             layout = model.hurdle_layout
             target_types = target_data_types()
             out = data_dict["output"]
             n_members = getattr(cfg, "n_ensemble_members", 1)
             point = out.new_zeros(out.shape[0], len(layout), *out.shape[-2:])
+            # raw distribution parameters per hurdle target, written next to
+            # the output (see create_outputs): wet probability p, gamma shape
+            # k and wet-day mean mu, each (B, H, W) -> stacked (B, 3, H, W)
+            data_dict["hurdle_params"] = {}
             for c, is_hurdle, start, n in layout:
                 if not is_hurdle:
                     point[:, c] = out[:, start]
                     continue
                 logit_p, k, mu = out[:, start], out[:, start + 1], out[:, start + 2]
+                data_dict["hurdle_params"][c] = torch.stack(
+                    [torch.sigmoid(logit_p), k, mu], dim=1
+                ).float().cpu().clone()
                 if n_members > 1:
                     members = sample_members(
                         logit_p.unsqueeze(1), k.unsqueeze(1), mu.unsqueeze(1),
@@ -339,6 +347,14 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     spatial_mask = steady_mask
 
                 data_dict[key][:, cfg.gt_channels, (spatial_mask == 0).type(torch.bool)] = np.nan
+
+        # same masking for the hurdle distribution parameters
+        if data_dict["hurdle_params"]:
+            for c, prm in data_dict["hurdle_params"].items():
+                if channel_masks is not None:
+                    prm[:, :, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    prm[:, :, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
 
         # === CORRECTED: Blend FIRST in normalized space, THEN denormalize ===
         data_dict["infilled"] = 1 - data_dict["mask"]
@@ -479,6 +495,35 @@ def create_outputs(
                 "Infilled using CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
                 # + ds.attrs["history"] only if history already exists
+            )
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # hurdle targets: the predictive distribution behind the output, in
+        # raw units -> <eval_path>_hurdle_params.nc (merged over the splits
+        # like the output files). p_wet = P(value > --hurdle-threshold),
+        # wet_mean = mean on wet days, so the point forecast is p_wet * wet_mean
+        params = data_dict.get("hurdle_params")
+        if params and j in params:
+            rootname = "{}_hurdle_params".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            prm = params[j].numpy()
+            units = str(xr_dss[i_data][0][data_type].attrs.get("units", ""))
+            ds = xr_dss[i_data][1].copy()
+            for p_idx, (name, long_name, p_units) in enumerate((
+                ("p_wet", f"probability of {data_type} above the hurdle threshold", "1"),
+                ("gamma_shape", f"gamma shape of the wet-day {data_type} amount", "1"),
+                ("wet_mean", f"mean {data_type} on wet days", units),
+            )):
+                ds[name] = xr.DataArray(
+                    prm[:, p_idx], dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
+                    attrs={"long_name": long_name, "units": p_units},
+                )
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
+            ds.attrs["history"] = (
+                "Hurdle-gamma parameters from CRAI (Climate Reconstruction AI: "
+                "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
             )
             ds.to_netcdf(output_names[rootname][i_model][-1])
 
