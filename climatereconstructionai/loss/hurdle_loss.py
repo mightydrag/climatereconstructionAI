@@ -4,7 +4,7 @@ from torch import nn
 
 from .. import config as cfg
 from ..model.heads import hurdle_output_layout
-from ..utils.normalizer import is_precip_data_type, target_data_types
+from ..utils.normalizer import is_precip_data_type, target_data_types, precip_inverse
 
 
 def hurdle_channel_map():
@@ -26,7 +26,7 @@ def denormalize_target(gt_ch, target_idx, target_type, n_targets, train_stats):
         idx = len(cfg.data_types) - n_targets + target_idx
         gt_ch = gt_ch * train_stats["std"][idx] + train_stats["mean"][idx]
         if is_precip_data_type(target_type):
-            gt_ch = torch.expm1(gt_ch)
+            gt_ch = precip_inverse(gt_ch)
     return gt_ch
 
 

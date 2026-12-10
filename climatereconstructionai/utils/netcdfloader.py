@@ -9,7 +9,7 @@ import xarray as xr
 from torch.utils.data import Dataset, Sampler
 
 from .netcdfchecker import dataset_formatter
-from .normalizer import img_normalization, bnd_normalization, is_precip_data_type, precip_log_transform
+from .normalizer import img_normalization, bnd_normalization, is_precip_data_type, precip_log_transform, precip_forward, precip_transform_name
 from .. import config as cfg
 
 
@@ -500,11 +500,11 @@ class NetCDFLoader(Dataset):
                         qdm.apply(self.data_types[i], np.asarray(a))
                         for a in self.img_data[i]
                     ]
-        if getattr(cfg, "precip_log_transform", False):
+        if precip_transform_name() != "none":
             for i in range(len(self.img_data)):
                 if is_precip_data_type(self.data_types[i]):
                     self.img_data[i] = [
-                        np.log1p(np.asarray(a)) for a in self.img_data[i]
+                        precip_forward(np.asarray(a)) for a in self.img_data[i]
                     ]
 
         self.img_mean, self.img_std, self.img_znorm = img_normalization(

@@ -179,7 +179,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--year-max", type=int, default=None,
                    help="[manual mode] last year (config mode: optional filter)")
     p.add_argument("--output-dir", required=True, help="Results/figures directory")
-    p.add_argument("--file-pattern-nn", default="cerra_dm_{var}_ger_{year}_crai_output.nc",
+    p.add_argument("--nn-suffix", default="output",
+                   help="Which evaluation file to analyse: 'output' (the mean / point "
+                        "forecast, default) or 'sample' (one random draw, --write-sample "
+                        "of the evaluation); token {nn} of --file-pattern-nn")
+    p.add_argument("--file-pattern-nn", default="cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc",
                    help="NN file name pattern relative to the NN output dir. "
                         "Tokens: {var} config name (e.g. 'relative_humidity'), "
                         "{var_nc} NetCDF var name (e.g. '2r'), {year}, "
@@ -351,6 +355,9 @@ def extract_year(path):
     return int(m[0]) if m else None
 
 
+NN_SUFFIX = "output"
+
+
 def subst_tokens(s, var, year=None, reg="ger"):
     """Substitute the file-name tokens in a pattern/path string by plain
     string replacement (unlike str.format(), stray braces cannot crash the
@@ -363,8 +370,10 @@ def subst_tokens(s, var, year=None, reg="ger"):
       {tag}    -> the per-variable remap/land tag (VAR_TAG_DEFAULTS;
                   DEFAULT_TAG otherwise)
       {res}    -> the resolution suffix (DEFAULT_RES)
+      {nn}     -> the evaluation file kind (--nn-suffix: output / sample)
     """
     s = str(s)
+    s = s.replace("{nn}", NN_SUFFIX)
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
@@ -472,7 +481,7 @@ def resolve_inputs(args):
                 if y is None:
                     print(f"WARNING: no year in the file name -> skipped: {rf}")
                     continue
-                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y, reg=region),
                             Path(rf))
         elif ref_template:
             if y0 is None or y1 is None:
@@ -481,7 +490,7 @@ def resolve_inputs(args):
                                  "--start-year/--end-year in the args file")
             for y in range(int(y0), int(y1) + 1):
                 rf = template_file(ref_template, year=y)
-                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y, reg=region),
                             Path(rf))
                 ref_files.append(rf)
             print(f"reference : {len(files)} years from --target-file-template "
@@ -501,7 +510,7 @@ def resolve_inputs(args):
                 if y is None:
                     print(f"WARNING: no year in the file name -> skipped: {rf}")
                     continue
-                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y, reg=region),
                             Path(rf))
 
         # year range filter (CLI or --start-year/--end-year from the args file)
@@ -1322,6 +1331,8 @@ def roc_analysis(scores, events, threshold, max_points=200000):
 # ------------------------------------------------------------------
 def main() -> None:
     args = parse_args()
+    global NN_SUFFIX
+    NN_SUFFIX = args.nn_suffix
     apply_token_overrides(args)
     args.var_file = args.var_file or None
     args.var_file_nn = args.var_file_nn or None
@@ -1350,7 +1361,7 @@ def main() -> None:
         mask_file = subst_tokens(mask_file, var)
         print(f"mask file : {mask_file}")
     years = sorted(files)
-    tag = f"{var}_{years[0]}-{years[-1]}"
+    tag = f"{var}_{years[0]}-{years[-1]}" + ("" if NN_SUFFIX == "output" else f"_{NN_SUFFIX}")
     print(f"=== Evaluation: {tag} ===")
     print(f"years     : {years}")
     print(f"config    : {config_name or 'manual mode'}")

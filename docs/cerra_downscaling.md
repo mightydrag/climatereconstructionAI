@@ -483,8 +483,36 @@ same inputs and metrics as the other two nets.
 boxes allow more levels), `--asym-static-features N` (learned features per
 pyramid level instead of raw pooled statics). The examples switch all of them on.
 
-Not ported: the `Asym` loss of Doury et al. (2024) for deterministic
-precipitation (L1 + climatological-CDF² penalty on underestimation).
+### Precipitation loss variants (MSE, SQR, ASYM, STO) and replicas
+
+The intercomparison trains precipitation with four losses. All four exist now,
+as loss options on any of the three nets:
+
+| name | setup | generator method |
+|---|---|---|
+| MSE | `--loss-criterion 18` (`mse_valid`) on the raw target | `mse` |
+| SQR | MSE on √precipitation: `--precip-transform sqrt` (inverted at evaluation; `--precip-log-transform` is `--precip-transform log1p`) | `sqr` |
+| ASYM | `--loss-criterion 19` (`asym_valid`): L1 + G(y)²·max(0, y − ŷ), G the per-cell gamma CDF of wet days (≥ 1 mm) fitted on the training years, computed in raw units | `asym` + `asym_params=<npz>` |
+| STO | hurdle head, Bernoulli–gamma NLL, `--write-sample` for the random draw | `hurdle` |
+
+The ASYM parameters come from `notebooks/fit_asym_gamma.py` (one gamma fit per
+cell, pooled training years by default, `--per-year` for the reference
+procedure); cells with too few wet days get weight ≈ 0.
+
+Replicas: `exp(..., replicas=N)` expands an experiment into `<name>-r1 … -rN`
+with different `--loop-random-seed` / `--cuda-random-seed` (and therefore
+different run names). The example grid `tp-ceu0125-daily-{mse,sqr,asym}-paper`
+has 3 seeds each; pick one replica at random and report the spread, as in the
+paper.
+
+What was not copied from the protocol: the random 10 % validation split (the
+repository's temporal split, 20 training + 10 validation years, avoids
+autocorrelated leakage) and the exact epoch counts / learning rate / batch
+size, which stay tunable.
+
+The 4a script evaluates the sample files with `--nn-suffix sample`
+(output files are the default); its default NN pattern now carries the region
+(`cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc`), so `ceu` runs resolve.
 
 ## 10. Workflow overview
 

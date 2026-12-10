@@ -169,6 +169,16 @@ def set_lambdas():
         # Gaussian head on the hole region
         lambda_dict["gauss"] = 1.0
 
+    elif loss_criterion == 18:
+        # MSE on the valid region (the MSE / SQR setups of the Spain
+        # intercomparison; SQR = this with --precip-transform sqrt)
+        lambda_dict["mse_valid"] = 1.0
+
+    elif loss_criterion == 19:
+        # ASYM loss of Doury et al. (2024) on the valid region (requires
+        # --asym-params)
+        lambda_dict["asym_valid"] = 1.0
+
     if lambda_loss is not None:
         lambda_dict.update(lambda_loss)
 
@@ -734,6 +744,15 @@ def set_common_args():
         "coarse cell values, 'bilinear' interpolates them",
     )
     arg_parser.add_argument(
+        "--precip-transform",
+        choices=("none", "log1p", "sqrt"),
+        default=None,
+        help="Transform applied to the precipitation data types (--precip-log-names) "
+        "before the z-normalization and inverted at evaluation: 'log1p' (same as "
+        "--precip-log-transform) or 'sqrt' (the SQR setup of the Spain "
+        "intercomparison: MSE on the square root of precipitation)",
+    )
+    arg_parser.add_argument(
         "--precip-log-transform",
         action="store_true",
         help="Apply log1p to precipitation data types before normalization "
@@ -885,6 +904,20 @@ def set_common_args():
         help="Number of full-resolution feature maps before the 1x1 parameter "
         "convs with --hurdle-head features (default 64; auto-detected from the "
         "checkpoint during evaluation)",
+    )
+    arg_parser.add_argument(
+        "--asym-params",
+        type=str,
+        default=None,
+        help="npz with the per-cell gamma parameters (shape, loc, scale on the "
+        "target grid, from notebooks/fit_asym_gamma.py) for the ASYM loss "
+        "(loss-criterion 19 / terms asym, asym_valid)",
+    )
+    arg_parser.add_argument(
+        "--asym-data-types",
+        type=str_list,
+        default=None,
+        help="Target data types the ASYM loss applies to (default: all targets)",
     )
     arg_parser.add_argument(
         "--gauss-data-types",
@@ -1081,7 +1114,8 @@ def set_train_args(arg_file=None):
         "9/10=two-stage Bernoulli-Gamma, 11/12=gamma, 13/14=hurdle-gamma "
         "distributional head, 15=L1 + FAO-56 vapour pressure deficit for joint "
         "temperature/dewpoint targets, 16/17=Gaussian head NLL (valid/hole, "
-        "--gauss-data-types); individual loss terms (e.g. vpd_valid, "
+        "--gauss-data-types), 18=MSE (valid), 19=ASYM of Doury et al. 2024 (valid, "
+        "--asym-params); individual loss terms (e.g. vpd_valid, "
         "dtr_valid for the diurnal temperature range) can also be "
         "set via --lambda-loss)",
     )

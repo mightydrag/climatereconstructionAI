@@ -11,10 +11,12 @@ from .gamma_loss import GammaLoss, GammaLossValid
 from .bern_gamma_loss import BernoulliGammaLoss, BernoulliGammaLossValid
 from .hurdle_loss import HurdleGammaLoss, HurdleGammaLossValid
 from .gauss_loss import GaussianNLLLoss
+from .mse_loss import MSELossRegion
+from .asym_loss import AsymLoss
 from .derived_losses import DTRLoss, VPDLoss
 from .. import config as cfg
 from ..utils.featurizer import VGG16FeatureExtractor
-from ..utils.normalizer import is_precip_data_type
+from ..utils.normalizer import is_precip_data_type, precip_forward, precip_transform_name
 
 
 def select_channels(data_type_names):
@@ -32,7 +34,7 @@ def channel_thresholds(threshold, train_stats=None):
     # training statistics, so e.g. 0.0 means "dry" in raw units
     target_types = cfg.data_types[-cfg.out_channels:]
     n = len(cfg.data_types)
-    convert = getattr(cfg, "precip_log_transform", False) and getattr(
+    convert = precip_transform_name() != "none" and getattr(
         cfg, "normalize_data", False
     ) and train_stats is not None
     thresholds = []
@@ -40,7 +42,7 @@ def channel_thresholds(threshold, train_stats=None):
         t = threshold
         if convert and is_precip_data_type(target_types[c]):
             idx = n - cfg.out_channels + c
-            t = (np.log1p(max(float(threshold), 0.0)) - train_stats["mean"][idx]) / train_stats["std"][idx]
+            t = (float(precip_forward(np.asarray(max(float(threshold), 0.0)))) - train_stats["mean"][idx]) / train_stats["std"][idx]
         thresholds.append(t)
     return thresholds
 
@@ -203,6 +205,17 @@ class loss_criterion(torch.nn.Module):
                                                                 select_channels(cfg.hurdle_data_types),
                                                                 train_stats).to(cfg.device))
                     self.tensors.append('hurdle_gamma_valid')
+
+                elif loss in ('mse', 'mse_valid'):
+                    self.criterions.append(MSELossRegion(valid=(loss == 'mse_valid')).to(cfg.device))
+
+                elif loss in ('asym', 'asym_valid'):
+                    assert getattr(cfg, 'asym_params', None), (
+                        "the '{}' loss requires --asym-params <npz> (notebooks/fit_asym_gamma.py)".format(loss)
+                    )
+                    self.criterions.append(AsymLoss(cfg.asym_params,
+                                                    select_channels(getattr(cfg, 'asym_data_types', None)),
+                                                    train_stats, valid=(loss == 'asym_valid')).to(cfg.device))
 
                 elif loss in ('gauss', 'gauss_valid'):
                     gauss_channels = select_channels(getattr(cfg, 'gauss_data_types', None))

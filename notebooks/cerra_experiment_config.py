@@ -51,6 +51,8 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    static fields first as the 0.1 deg primary stream, no attention
                    (see NATIVE_NC_TPL)
     steady_region  steady mask region; default = the box's one; "" = plain steady mask
+    replicas       N > 1: N copies of the experiment with different random seeds
+                   (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
     **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
                    overrides everything else; value None removes the flag
  
@@ -140,6 +142,14 @@ METHODS = {
     # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
     "gauss":           dict(loss_criterion=16, lambda_loss=None, gauss_data_types=TARGET,
                             write_sample=True),
+    # precipitation loss variants of the Spain intercomparison (deterministic head):
+    # loss 18: MSE on the valid region
+    "mse":             dict(loss_criterion=18, lambda_loss=None),
+    # SQR: MSE on sqrt(precipitation) (inverted at evaluation)
+    "sqr":             dict(loss_criterion=18, lambda_loss=None, precip_transform="sqrt"),
+    # ASYM (Doury et al. 2024): L1 + per-cell gamma-CDF^2 weight on underestimation;
+    # needs asym_params=<npz> from notebooks/fit_asym_gamma.py (pass it as a flag)
+    "asym":            dict(loss_criterion=19, lambda_loss=None),
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
@@ -185,7 +195,7 @@ TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi",
 
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
-        input_grid="filled", **flags):
+        input_grid="filled", replicas=1, **flags):
     """Build one experiment. See the module docstring for the arguments.
     `target` may be a list of VARIABLES keys (multi-target run); a single
     target stays a plain string in cfg so existing run names remain stable.
@@ -249,7 +259,32 @@ def exp(targets, inputs, box="ger", method="default", window=None,
                   for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
     if other_vars:
         cfg["other_vars"] = other_vars
+    if replicas and int(replicas) > 1:
+        cfg["replicas"] = int(replicas)
     return cfg
+
+
+REPLICA_SEED_BASE = (1000, 2000)   # --loop-random-seed, --cuda-random-seed of replica r: base + r
+
+
+def expand_replicas(experiments):
+    """Experiments with replicas=N become N entries <key>-r1..-rN that differ
+    only in their random seeds (part of the model flags -> different run names)."""
+    out = {}
+    for key, cfg in experiments.items():
+        n = cfg.get("replicas", 1)
+        if n <= 1:
+            out[key] = cfg
+            continue
+        for r in range(1, n + 1):
+            c = dict(cfg)
+            c.pop("replicas")
+            c["model"] = dict(cfg.get("model", {}),
+                              loop_random_seed=REPLICA_SEED_BASE[0] + r,
+                              cuda_random_seed=REPLICA_SEED_BASE[1] + r)
+            c["replica"] = r
+            out[f"{key}-r{r}"] = c
+    return out
  
  
 # =============================================================================
@@ -351,6 +386,15 @@ EXPERIMENTS = {
             box="ceu0125", method="hurdle", window=None, input_grid="native",
             static=["orography"], steady_region="boxland", hurdle_head="features",
             paper_unet=True),
+    # precipitation loss comparison as in the intercomparison (MSE / SQR / ASYM / STO),
+    # 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
+    **{f"tp-ceu0125-daily-{m}-paper": exp(
+        "tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+               "geopot700", "geopot500", "mslp"],
+        box="ceu0125", method=m, window=None, input_grid="native", static=["orography"],
+        steady_region="boxland", paper_unet=True, replicas=3,
+        **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"} if m == "asym" else {}))
+       for m in ("mse", "sqr", "asym")},
     "t2m-td-ceu0125-daily-gauss-paper":
         exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
             box="ceu0125", method="gauss", window=None, input_grid="native",
@@ -397,6 +441,9 @@ EXPERIMENTS = {
 }
  
  
+EXPERIMENTS = expand_replicas(EXPERIMENTS)
+
+
 # =============================================================================
 # 4. RUN SELECTION AND OUTPUT
 # =============================================================================

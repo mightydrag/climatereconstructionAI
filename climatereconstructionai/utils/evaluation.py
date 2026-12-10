@@ -12,7 +12,7 @@ import properscoring as ps
 
 from .netcdfchecker import reformat_dataset
 from .netcdfloader import load_steadymask, input_month_mask
-from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types
+from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types, precip_forward
 from .sampling import sample_members, sample_gaussian
 from .plotdata import plot_data
 from .. import config as cfg
@@ -333,7 +333,7 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                         continue
                     v = point[:, c]
                     if is_precip_data_type(target_types[c]):
-                        v = torch.log1p(v.clamp_min(0.0))
+                        v = precip_forward(v)
                     point[:, c] = (v - data_stats["mean"][start_idx + c]) / data_stats["std"][start_idx + c]
             data_dict["output"] = point
 
