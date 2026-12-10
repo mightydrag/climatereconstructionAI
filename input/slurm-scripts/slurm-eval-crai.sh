@@ -36,16 +36,9 @@ get_cfg() {
     printf '%s' "$v"
 }
 
-type2var() {
-    case "$1" in
-        2t) echo t2m ;; orog) echo orography ;; lsm) echo land_sea_mask ;;
-        tp) echo tp ;; 2r) echo relative_humidity ;; sp) echo surface_pressure ;;
-        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;
-        2tmax) echo t2max ;; 2tmin) echo t2min ;; dewpoint) echo dewpoint ;;
-        t850) echo t850 ;; rh850) echo rh850 ;; rh700) echo rh700 ;;
-        msl) echo mslp ;; u) echo u ;; v) echo v ;; *) return 1 ;;
-    esac
-}
+# map_types <comma-separated CERRA short names> -> comma-separated folder keys,
+# via the single variable table (climatereconstructionai/variables.py, stdlib-only)
+map_types() { python3 "$REPO_DIR/climatereconstructionai/variables.py" keys "$1"; }
 
 DT=$(get_cfg data-types)
 N_TARGET=$(get_cfg n-target-data 1)
@@ -60,23 +53,13 @@ TARGET_TPL=$(get_cfg target-file-template)
 MASK_TPL=$(get_cfg mask-file-template)
 STEADY_TPL=$(get_cfg steady-mask-file)
 
-IFS=',' read -ra TYPES <<< "$DT"
-VARS=()
-for t in "${TYPES[@]}"; do
-    v=$(type2var "$t") || { echo "unknown data type '$t' in $CFG"; exit 1; }
-    VARS+=("$v")
-done
+IFS=',' read -ra VARS <<< "$(map_types "$DT")"
 n=${#VARS[@]}
 TARGET_VARS=("${VARS[@]:$((n-N_TARGET))}")
 TARGET_VAR="${TARGET_VARS[0]}"
 INPUT_VARS=$(printf '%s ' "${VARS[@]:0:$((n-N_TARGET))}")
 
-STATIC_VARS=""
-IFS=',' read -ra S_TYPES <<< "$STATIC_TYPES"
-for t in "${S_TYPES[@]}"; do
-    v=$(type2var "$t") || { echo "unknown static data type '$t' in $CFG"; exit 1; }
-    STATIC_VARS+="$v "
-done
+STATIC_VARS=$(map_types "$STATIC_TYPES" | tr ',' ' ')
 if [ -n "$STATIC_VARS" ]; then
     STATIC_TPL=$(get_cfg static-file-template)
     STATIC_MASK_TPL=$(get_cfg static-mask-template)
