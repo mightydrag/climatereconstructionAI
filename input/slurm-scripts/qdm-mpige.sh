@@ -5,12 +5,14 @@
 #               units, CERRA names, rolling variables   (notebooks/mpige_preprocess.py)
 #   fit         pooled QDM: historical EQM + scenario windows
 #   apply       correct every member file
+#   evaluate    raw and corrected members vs CERRA over EVAL (default 2015-2025)
 #
 # Submit from the repository root, each stage after the previous one succeeded:
 #
 #   jid1=$(sbatch --parsable input/slurm-scripts/qdm-mpige.sh preprocess)
 #   jid2=$(sbatch --parsable --dependency=afterok:$jid1 input/slurm-scripts/qdm-mpige.sh fit)
-#   sbatch --dependency=afterok:$jid2 input/slurm-scripts/qdm-mpige.sh apply
+#   jid3=$(sbatch --parsable --dependency=afterok:$jid2 input/slurm-scripts/qdm-mpige.sh apply)
+#   sbatch --dependency=afterok:$jid3 input/slurm-scripts/qdm-mpige.sh evaluate
 #
 # Settings can be overridden per submission, e.g.
 #   SSP=ssp245 MEMBERS=1-10 sbatch input/slurm-scripts/qdm-mpige.sh preprocess
@@ -30,7 +32,7 @@
 
 set -euo pipefail
 
-STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply}"
+STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply|evaluate}"
 
 # ---- settings --------------------------------------------------------------
 WORK=/work/uo1075/u244085
@@ -130,8 +132,28 @@ apply)
     [ "$failed" -eq 0 ]
     ;;
 
+evaluate)
+    # raw vs corrected members against CERRA over EVAL (default 2015-2025,
+    # outside a 1985-2014 calibration); distributional, per grid cell
+    EVAL="${EVAL:-2015-2025}"
+    out="$QDM/evaluate_${SSP}_${EVAL}"
+    HIST_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_historical_*_qdm.nc"
+    SCEN_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_${SSP}_*_qdm.nc"
+    if [ "${EVAL%-*}" -ge 2015 ]; then      # scenario years only
+        raw="$SCEN"; qdm="$SCEN_QDM"
+    elif [ "${EVAL#*-}" -le 2014 ]; then    # historical years only
+        raw="$HIST"; qdm="$HIST_QDM"
+    else
+        raw="$HIST,$SCEN"; qdm="$HIST_QDM,$SCEN_QDM"
+    fi
+    python3 -m climatereconstructionai.quantile_mapping.compare \
+        --ref "$REF" --mod "raw=$raw" --mod "qdm=$qdm" \
+        --vars "$FIT_VARS" --keys auto --ratio-vars auto --period "$EVAL" \
+        --precip-trace "$TRACE" --time-floor D --out-dir "$out"
+    ;;
+
 *)
-    echo "unknown stage: $STAGE (preprocess|fit|apply)" >&2
+    echo "unknown stage: $STAGE (preprocess|fit|apply|evaluate)" >&2
     exit 1
     ;;
 esac
