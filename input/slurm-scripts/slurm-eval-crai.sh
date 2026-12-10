@@ -45,7 +45,9 @@ N_TARGET=$(get_cfg n-target-data 1)
 REG=$(get_cfg region ger)
 START_YEAR=$(get_cfg start-year)
 END_YEAR=$(get_cfg end-year)
-MODEL_NAMES=$(get_cfg model-names best)
+# MODEL_NAMES env var overrides the config's --model-names (e.g.
+# sbatch --export=ALL,CONFIG_FILE=...,MODEL_NAMES=20000)
+MODEL_NAMES="${MODEL_NAMES:-$(get_cfg model-names best)}"
 STATIC_TYPES=$(get_cfg static-vars orog)
 
 DATA_TPL=$(get_cfg data-file-template)
