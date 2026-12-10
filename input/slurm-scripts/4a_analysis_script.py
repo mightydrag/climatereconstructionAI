@@ -916,27 +916,37 @@ def read_coarse_centers(path):
 
 
 def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
-    """Open a coarse-input file (lowres values on the high-res grid) and align
-    it to the (already aligned) reference field: same time axis, same grid,
-    the reference NaN pattern and the cell mask."""
+    """Open a coarse-input file (lowres values on a grid) and align it to the
+    (already aligned) reference field: same time axis, same grid (a differing
+    coarse grid is bilinearly interpolated onto the reference grid), the
+    reference NaN pattern and the cell mask."""
     coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     coarse = ensure_datetime_time(coarse, file_coarse)
     coarse = align_time_to_ref(coarse, ref, f"coarse input file\n  {file_coarse}")
     c_lat, c_lon = detect_spatial_names(coarse)
     r_lat, r_lon = detect_spatial_names(ref)
+    same_grid = True
     for c_name, r_name in ((c_lat, r_lat), (c_lon, r_lon)):
         a, b = coarse[c_name], ref[r_name]
         if a.size == b.size and np.allclose(a.values, b.values):
             if not np.array_equal(a.values, b.values):
                 coarse = coarse.assign_coords({c_name: b.values})
         else:
-            raise ValueError(
-                f"Grid mismatch between coarse input and reference along "
-                f"'{c_name}': coarse has {a.size} cells "
-                f"({float(a.values.min()):.4f}..{float(a.values.max()):.4f}), "
-                f"the reference has {b.size} cells "
-                f"({float(b.values.min()):.4f}..{float(b.values.max()):.4f}).\n"
-                f"  coarse input: {file_coarse}\n  reference   : ref field")
+            same_grid = False
+    if not same_grid:
+        # e.g. the coarse pattern matched a 005deg product while the reference
+        # is 01deg: interpolate the coarse field onto the reference grid
+        print(f"WARNING: coarse input grid differs from the reference grid "
+              f"(coarse {coarse.sizes[c_lat]}x{coarse.sizes[c_lon]} cells, "
+              f"reference {ref.sizes[r_lat]}x{ref.sizes[r_lon]}); interpolating "
+              f"the coarse field onto the reference grid\n"
+              f"  coarse input: {file_coarse}")
+        rename = {c: r for c, r in ((c_lat, r_lat), (c_lon, r_lon)) if c != r}
+        if rename:
+            coarse = coarse.rename(rename)
+        coarse = coarse.sortby(r_lat).sortby(r_lon)
+        coarse = coarse.interp({r_lat: ref[r_lat].values, r_lon: ref[r_lon].values},
+                               method="linear")
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
