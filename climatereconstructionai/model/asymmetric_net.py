@@ -11,6 +11,9 @@ resolution before the last block.
     coarse inputs (B, T, C_c, h, w) + statics pooled to (h, w)
         -> encoder block 0 (stride 1, 3x3)          grid (h, w)
         -> encoder blocks 1..n_enc-1 (stride 2)     grid halves       [--asym-encoder-layers]
+        -> bottleneck: --asym-bottleneck-blocks stride-1 blocks (+ --gnn-layers
+           graph convolutions) on the coarsest grid, mixing features across
+           the whole box before anything is upsampled
         -> coarse decoder (n_enc-1 stages, U-Net skips from the encoder)
         -> upsampling decoder, n_up stages           [--asym-up-layers]
              stage s upsamples to ceil(target / 2**(n_up-1-s)) and gets the
@@ -24,14 +27,18 @@ statics on the target grid (primary stream), the remaining inputs the predictors
 on their coarse grid (fusion stream, zero-padded by the loader to the target
 grid and cropped back here); --time-encoding channels belong to the coarse
 stream. Supported: --lstm-steps (ConvLSTM in every block), --hurdle-head,
---temperature-range/--dewpoint-depression, --decoder-upsample. Not supported:
---attention, --time-pooling, --gnn-layers.
+--temperature-range/--dewpoint-depression, --decoder-upsample, --gnn-layers (at
+the coarse bottleneck). Not supported: --attention, --time-pooling.
+Channels: the coarse side (encoder, bottleneck, coarse decoder) uses
+--asym-coarse-factor channels at the bottleneck (default --conv-factor); it is
+cheap there, so it can be larger than the fine side.
 """
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .encoder_decoder import EncoderBlock, DecoderBlock
+from .encoder_decoder import EncoderBlock, DecoderBlock, sequence_to_batch, batch_to_sequence
+from .graph_conv_module import GraphConvBlock
 from .net import CRAINet, encoder_level_size
 from .. import config as cfg
 
@@ -63,7 +70,6 @@ class AsymmetricNet(CRAINet):
         assert not getattr(cfg, "time_pooling", None), (
             "--asymmetric does not support --time-pooling"
         )
-        assert not getattr(cfg, "gnn_layers", 0), "--asymmetric does not support --gnn-layers"
         assert in_channels_coarse > 0, (
             "--asymmetric needs coarse-grid predictors (inputs after the first "
             "--n-highres-inputs entries)"
@@ -86,7 +92,8 @@ class AsymmetricNet(CRAINet):
         dec_out_channels = self._resolve_head_mode(out_channels)
         n_enc = max(1, int(getattr(cfg, "asym_encoder_layers", 1) or 1))
         n_up = max(1, int(getattr(cfg, "asym_up_layers", 4) or 4))
-        conv_factor = cfg.conv_factor
+        n_mid = max(0, int(getattr(cfg, "asym_bottleneck_blocks", 1) or 0))
+        conv_factor = int(getattr(cfg, "asym_coarse_factor", None) or cfg.conv_factor)
         self.n_enc, self.n_up = n_enc, n_up
 
         # ---- encoder on the coarse grid: block 0 stride 1, then stride 2 ----
@@ -117,6 +124,22 @@ class AsymmetricNet(CRAINet):
         self.encoder = nn.ModuleList(encoder)
         self.net_depth = n_enc  # for CRAINet.train()
         self.enc_sizes = enc_sizes
+
+        # ---- bottleneck: stride-1 blocks (+ GNN) on the coarsest grid ----
+        bottleneck = []
+        for _ in range(n_mid):
+            conv_config = {"bn": True, "in_channels": enc_out[-1], "out_channels": enc_out[-1],
+                           "skip_channels": 0, "img_size": list(enc_sizes[-1]),
+                           "rec_size": list(enc_sizes[-1])}
+            bottleneck.append(EncoderBlock(conv_config=conv_config, kernel=(3, 3),
+                                           stride=(1, 1), activation=nn.ReLU()))
+        self.bottleneck = nn.ModuleList(bottleneck)
+        self.gnn_layers = int(getattr(cfg, "gnn_layers", 0) or 0)
+        if self.gnn_layers:
+            self.gnn = nn.ModuleList([
+                GraphConvBlock(enc_out[-1], getattr(cfg, "gnn_neighbors", 8))
+                for _ in range(self.gnn_layers)
+            ])
 
         # ---- coarse decoder: back to the coarse grid with encoder skips ----
         decoder_coarse = []
@@ -168,8 +191,10 @@ class AsymmetricNet(CRAINet):
         # report the stage grids: a stage whose size is an integer multiple of
         # the coarse grid keeps the coarse cell boundaries aligned with the
         # pooled statics (e.g. 2 deg -> 0.125 deg: 12x8 -> 24x16 -> ... -> 192x128)
-        print("AsymmetricNet: coarse grid {}x{}, encoder {} block(s) {}".format(
-            *self.coarse_size, n_enc, [f"{h}x{w}" for h, w in enc_sizes]))
+        print("AsymmetricNet: coarse grid {}x{}, encoder {} block(s) {}, bottleneck {} "
+              "block(s) + {} GNN layer(s), {} channels".format(
+                  *self.coarse_size, n_enc, [f"{h}x{w}" for h, w in enc_sizes], n_mid,
+                  self.gnn_layers, enc_out[-1]))
         for s, (h, w) in enumerate(self.up_sizes):
             aligned = h % self.coarse_size[0] == 0 and w % self.coarse_size[1] == 0
             print("  up stage {}: {}x{} ({})".format(
@@ -203,6 +228,14 @@ class AsymmetricNet(CRAINet):
             states.append(state)
 
         h, h_mask = hs[-1], hs_mask[-1]
+        for blk in self.bottleneck:
+            h, h_mask, _ = blk(h, h_mask, None)
+        if self.gnn_layers:
+            b = h.shape[0]
+            h, h_mask = sequence_to_batch(h), sequence_to_batch(h_mask)
+            for gnn_block in self.gnn:
+                h = gnn_block(h, h_mask)
+            h, h_mask = batch_to_sequence(h, b), batch_to_sequence(h_mask, b)
         for j, dec in enumerate(self.decoder_coarse):
             level = self.n_enc - 2 - j
             state = states[level + 1] if cfg.recurrent_steps else None

@@ -646,6 +646,22 @@ def set_common_args():
         "first has stride 1, the others stride 2; default 1)",
     )
     arg_parser.add_argument(
+        "--asym-bottleneck-blocks",
+        type=int,
+        default=1,
+        help="--asymmetric: number of stride-1 3x3 blocks at the coarse "
+        "bottleneck (after the encoder, before any upsampling); --gnn-layers "
+        "graph convolutions are applied there too (default 1)",
+    )
+    arg_parser.add_argument(
+        "--asym-coarse-factor",
+        type=int,
+        default=None,
+        help="--asymmetric: channels at the coarse bottleneck (encoder, "
+        "bottleneck and coarse decoder scale from it). The coarse grid is "
+        "small, so this can exceed --conv-factor cheaply. Default: --conv-factor",
+    )
+    arg_parser.add_argument(
         "--asym-up-layers",
         type=int,
         default=4,
