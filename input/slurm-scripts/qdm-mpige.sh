@@ -14,6 +14,10 @@
 #   jid3=$(sbatch --parsable --dependency=afterok:$jid2 input/slurm-scripts/qdm-mpige.sh apply)
 #   sbatch --dependency=afterok:$jid3 input/slurm-scripts/qdm-mpige.sh evaluate
 #
+# One variable per job, several at once on the shared partition:
+#   input/slurm-scripts/qdm-mpige-parallel.sh fit apply evaluate
+# (see that script; it submits this one as a job array).
+#
 # Settings can be overridden per submission, e.g.
 #   SSP=ssp245 MEMBERS=1-10 sbatch input/slurm-scripts/qdm-mpige.sh preprocess
 #   PRE_VARS=t2m,tp,tp_30dsum sbatch ...   (config keys; names come from the
@@ -35,7 +39,7 @@
 
 set -euo pipefail
 
-STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply|evaluate}"
+STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply|evaluate|vars|collect}"
 
 # ---- settings --------------------------------------------------------------
 WORK=/work/uo1075/u244085
@@ -48,18 +52,12 @@ SSP="${SSP:-ssp370}"
 MEMBERS="${MEMBERS:-all}"
 CAL="${CAL:-1985-2015}"                     # calibration period (hist + SSP years)
 HIST_START="${CAL%-*}"
+# evaluation period: by default the years after CAL up to 2025, so no
+# evaluation year was seen by the fit (CAL=1985-2015 -> 2016-2025)
+EVAL="${EVAL:-$(( ${CAL#*-} + 1 ))-2025}"
 JOBS="${JOBS:-32}"                          # parallel cdo processes
 MODEL=MPI-ESM1-2-LR
 
-# one 2deg CERRA input file: remapping target (grid and region)
-# (2deg files are named like the 0.1deg ones with _2deg instead of _01deg)
-if [ -z "${GRID_FROM:-}" ]; then
-    shopt -s nullglob
-    grid_files=("$CERRA"/t2m/cerra_dm_t2m_"${HIST_START}"_*_ger_2deg.nc)
-    shopt -u nullglob
-    [ ${#grid_files[@]} -gt 0 ] || { echo "no 2deg CERRA t2m file for $HIST_START" >&2; exit 1; }
-    GRID_FROM="${grid_files[0]}"
-fi
 # 2deg CERRA reference; '*' folder because u/v live in uv/, the year pattern
 # keeps t2m from matching t2m_10dmean
 REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
@@ -68,9 +66,37 @@ REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
 DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
-DEFAULT_VARS+="tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
+
+# list the variables (used by qdm-mpige-parallel.sh; no environment needed)
+if [ "$STAGE" = vars ]; then
+    tr ',' '\n' <<< "$PRE_VARS" | sed '/^$/d'
+    exit 0
+fi
+
+# join the per-variable evaluation summaries of qdm-mpige-parallel.sh
+if [ "$STAGE" = collect ]; then
+    out="$QDM/evaluate_${SSP}_${EVAL}_summary.csv"
+    shopt -s nullglob
+    files=("$QDM"/*/evaluate_"${SSP}"_"${EVAL}"/summary.csv)
+    shopt -u nullglob
+    [ ${#files[@]} -gt 0 ] || { echo "no summaries in $QDM/*/evaluate_${SSP}_${EVAL}/" >&2; exit 1; }
+    awk 'FNR > 1 || NR == 1' "${files[@]}" > "$out"
+    echo "joined ${#files[@]} variable summaries -> $out"
+    exit 0
+fi
+
+# array task of qdm-mpige-parallel.sh: one variable of PRE_VARS per task, with
+# its own QDM folder (each fit writes its own .npz files)
+if [ -n "${QDM_ARRAY:-}" ] && [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then
+    mapfile -t _vars < <(tr ',' '\n' <<< "$PRE_VARS" | sed '/^$/d')
+    PRE_VARS="${_vars[$SLURM_ARRAY_TASK_ID]:?no variable for array task $SLURM_ARRAY_TASK_ID}"
+    QDM="$QDM/$PRE_VARS"
+    export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+    echo "array task $SLURM_ARRAY_TASK_ID: variable $PRE_VARS, QDM folder $QDM"
+fi
 
 HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
 SCEN="$MPI/{key}/{key}_day_${MODEL}_${SSP}_*.nc"
@@ -105,6 +131,15 @@ FIT_VARS="$(python3 $VARTAB shorts "$PRE_VARS")"   # e.g. t2m -> 2t, mslp -> msl
 
 case "$STAGE" in
 preprocess)
+    # one 2deg CERRA input file: remapping target (grid and region)
+    # (2deg files are named like the 0.1deg ones with _2deg instead of _01deg)
+    if [ -z "${GRID_FROM:-}" ]; then
+        shopt -s nullglob
+        grid_files=("$CERRA"/t2m/cerra_dm_t2m_"${HIST_START}"_*_ger_2deg.nc)
+        shopt -u nullglob
+        [ ${#grid_files[@]} -gt 0 ] || { echo "no 2deg CERRA t2m file for $HIST_START" >&2; exit 1; }
+        GRID_FROM="${grid_files[0]}"
+    fi
     echo "grid: $GRID_FROM"
     python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
@@ -155,10 +190,7 @@ apply)
     ;;
 
 evaluate)
-    # raw vs corrected members against CERRA over EVAL; distributional, per
-    # grid cell. Default: the year after the calibration period up to 2025, so
-    # no evaluation year was seen by the fit (CAL=1985-2015 -> 2016-2025)
-    EVAL="${EVAL:-$(( ${CAL#*-} + 1 ))-2025}"
+    # raw vs corrected members against CERRA over EVAL; distributional, per grid cell
     out="$QDM/evaluate_${SSP}_${EVAL}"
     HIST_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_historical_*_qdm.nc"
     SCEN_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_${SSP}_*_qdm.nc"
@@ -176,7 +208,7 @@ evaluate)
     ;;
 
 *)
-    echo "unknown stage: $STAGE (preprocess|fit|apply|evaluate)" >&2
+    echo "unknown stage: $STAGE (preprocess|fit|apply|evaluate|vars|collect)" >&2
     exit 1
     ;;
 esac
