@@ -86,7 +86,7 @@ echo "=============================================="
 
 processed=0; failed=0; skipped=0
 for ((year=START_YEAR; year<=END_YEAR; year++)); do
-    DATA_NAMES=""; skip=0
+    DATA_NAMES=""; XRDSS_PATHS=""; skip=0
     for v in $INPUT_VARS; do
         if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_TPL" "" "$v")
         else f=$(subst "$DATA_TPL" "$year" "$v"); fi
@@ -99,9 +99,11 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
             echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1; break
         fi
         DATA_NAMES+="${TARGET_FILE},"
+        XRDSS_PATHS+="${TARGET_FILE},"
     done
     [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
     DATA_NAMES="${DATA_NAMES%,}"
+    XRDSS_PATHS="${XRDSS_PATHS%,}"
 
     MASK_NAMES=""
     for v in $INPUT_VARS "${TARGET_VARS[@]}"; do
@@ -131,7 +133,7 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         --data-names "$DATA_NAMES" \
         --mask-names "$MASK_NAMES" \
         --steady-masks "$STEADY_MASK" \
-        --xrdss-paths "$(echo "$DATA_NAMES" | cut -d',' -f1)" \
+        --xrdss-paths "$XRDSS_PATHS" \
         --eval-names "cerra_dm_${TARGET_VAR}_${REG}_${year}_crai" \
         --model-names "$MODEL_NAMES"
     then
