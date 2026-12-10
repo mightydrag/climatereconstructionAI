@@ -442,13 +442,34 @@ def resolve_inputs(args):
         y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
         y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
 
-        # ---- reference files: --target-file-template when present (glob
-        # chars allowed; tokens {var}/{var_nc}/{year}/{reg}/{tag}/{res}),
-        # else the LAST comma-separated --test-names JSON
+        # ---- reference files: the --test-names JSON of THIS variable when
+        # listed (authoritative names, incl. the per-variable remapcon /
+        # remapcon_d01 tag baked in by write_json_lists), else
+        # --target-file-template when present (glob chars allowed; tokens
+        # {var}/{var_nc}/{year}/{reg}/{tag}/{res}), else the LAST
+        # comma-separated --test-names JSON
         files = {}
         ref_files = []
+        test_names = cfg_get("test-names")
+        var_jsons = ([t.strip() for t in str(test_names).split(",") if t.strip()]
+                     if test_names else [])
+        this_var_jsons = [t for t in var_jsons if t.split("/")[0] == var]
         ref_template = cfg_get("target-file-template")
-        if ref_template:
+        if this_var_jsons:
+            target_json = this_var_jsons[-1]
+            target_p = Path(target_json)
+            if not target_p.is_absolute():
+                target_p = base / target_p
+            ref_files = read_data_list(target_p)
+            print(f"reference : {len(ref_files)} test files from {target_json}")
+            for rf in ref_files:
+                y = extract_year(rf)
+                if y is None:
+                    print(f"WARNING: no year in the file name -> skipped: {rf}")
+                    continue
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(rf))
+        elif ref_template:
             if y0 is None or y1 is None:
                 raise ValueError("--target-file-template is set, but the year range "
                                  "is unknown: pass --year-min/--year-max or set "
@@ -461,11 +482,10 @@ def resolve_inputs(args):
             print(f"reference : {len(files)} years from --target-file-template "
                   f"{ref_template}")
         else:
-            test_names = cfg_get("test-names")
-            if not test_names:
+            if not var_jsons:
                 raise ValueError("--test-names is missing in the args file (and no "
                                  "--target-file-template either)")
-            target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
+            target_json = var_jsons[-1]
             target_p = Path(target_json)
             if not target_p.is_absolute():
                 target_p = base / target_p
@@ -498,8 +518,30 @@ def resolve_inputs(args):
             print(f"coarse input: {len(coarse_files)} years from "
                   f"{coarse_template}")
         else:
-            print("coarse input: no --data-file-template in the args file -> "
-                  "fraction of gap closed falls back to the climatology baseline")
+            # no template: fall back to this variable's INPUT JSON of
+            # --test-names (the target JSONs are the last --n-target-data
+            # entries), when listed
+            n_target = cfg_get("n-target-data")
+            try:
+                n_target = int(n_target)
+            except (TypeError, ValueError):
+                n_target = 1
+            target_json_set = set(var_jsons[-n_target:]) if var_jsons else set()
+            input_jsons = [t for t in this_var_jsons if t not in target_json_set]
+            if input_jsons:
+                jp = Path(input_jsons[-1])
+                if not jp.is_absolute():
+                    jp = base / jp
+                for cf in read_data_list(jp):
+                    y = extract_year(cf)
+                    if y is None:
+                        continue
+                    coarse_files[y] = Path(cf)
+                print(f"coarse input: {len(coarse_files)} years from "
+                      f"{input_jsons[-1]}")
+            else:
+                print("coarse input: no --data-file-template in the args file -> "
+                      "fraction of gap closed falls back to the climatology baseline")
 
         # ---- coarse-GRID input files (only with --coarse-centers: the gap
         # baseline is then the bilinear interpolation of this field onto the
