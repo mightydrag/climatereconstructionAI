@@ -63,7 +63,33 @@ DISTRIBUTION MATCHING:
   falls back to the no-skill climatology baseline when no coarse input
   files are given); ROC curves
   with AUC and Peirce skill score (PSS) for exceedance events at the
-  reference quantiles given by --roc-quantiles (<var>_roc_<y0>-<y1>.png).
+  reference quantiles given by --roc-quantiles (<var>_roc_<y0>-<y1>.png);
+  the ROC skill score ROCSS = 2 * AUC - 1 is reported alongside.
+
+VALUE-STYLE METRICS (computed in pass 1, per grid cell and year on the
+samples where BOTH fields are valid, then averaged over the years):
+  * Spearman rank correlation (in addition to the Pearson correlation / R2)
+  * percentile biases P_q(NN) - P_q(ref) for q in --pct-bias-quantiles,
+    normalised by the reference mean (--pct-bias-norm mean, default;
+    'none' keeps them in variable units). Absolute versions are always
+    stored in the maps file.
+  * per-cell ROCSS = 2 * AUC - 1 for the events ref > P_q(ref) with q in
+    --rocss-quantiles (cell-wise thresholds)
+  * precipitation only (auto-detected, or --wet-threshold): wet-day
+    frequency of NN and reference (value >= threshold, default 1 mm/day),
+    the frequency change NN - ref (percentage points) and relative change
+    (%), plus ROCSS for wet-day occurrence.
+  * summary figure <var>_<y0>-<y1>_value_summary.png: one box per metric
+    over all grid cells (pooled value as a dot); the dashed black line
+    marks the observational reference (bias 0, correlation/R2/ROCSS 1).
+    The numbers behind it go to <var>_<y0>-<y1>_value_summary.csv.
+
+THRESHOLD (BINARY) MAPS:
+  --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
+  listed maps with two colours (below / at-or-above the threshold; 'abs:'
+  compares |value|) instead of a continuous colour scale. Keys are the
+  figure names (see --map-thresholds help). --map-threshold-mode both
+  keeps the continuous map and writes the binary one as *_thr.png.
 
 File-name patterns and --mask-file support these placeholders:
     {var}    -> the variable/config name, e.g. 'relative_humidity'
@@ -178,7 +204,15 @@ def parse_args() -> argparse.Namespace:
                    help="[manual mode] first year (config mode: optional filter)")
     p.add_argument("--year-max", type=int, default=None,
                    help="[manual mode] last year (config mode: optional filter)")
-    p.add_argument("--output-dir", required=True, help="Results/figures directory")
+    p.add_argument("--output-dir", default=None,
+                   help="Results/figures directory. Default: the experiment's "
+                        "evaluation directory, i.e. the parent of the NN 'data' "
+                        "dir (<evaluation-dirs>/<config-name>/<run-name>/ in "
+                        "config mode, --path-nn/.. in manual mode) + "
+                        "--output-subdir")
+    p.add_argument("--output-subdir", default="analysis",
+                   help="Sub-directory of the experiment's evaluation directory "
+                        "used when --output-dir is not given (default: analysis)")
     p.add_argument("--file-pattern-nn", default="cerra_dm_{var}_ger_{year}_crai_output.nc",
                    help="NN file name pattern relative to the NN output dir. "
                         "Tokens: {var} config name (e.g. 'relative_humidity'), "
@@ -269,6 +303,40 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--roc-max-points", type=int, default=200000,
                    help="Max number of pooled samples used for the ROC "
                         "curve / AUC computation")
+    # --- VALUE-style metrics ---------------------------------------------
+    p.add_argument("--pct-bias-quantiles", default="0.02,0.5,0.98",
+                   help="Quantiles for the per-cell percentile biases "
+                        "P_q(NN) - P_q(ref) (comma-separated)")
+    p.add_argument("--pct-bias-norm", choices=("mean", "none"), default="mean",
+                   help="'mean': divide the percentile biases by the per-cell "
+                        "reference mean (unitless; avoid for variables whose "
+                        "mean can be ~0, e.g. temperature in degC); 'none': "
+                        "keep them in variable units")
+    p.add_argument("--rocss-quantiles", default="0.9",
+                   help="Reference quantiles defining the per-cell exceedance "
+                        "events for the per-cell ROCSS maps (comma-separated; "
+                        "empty string disables)")
+    p.add_argument("--wet-threshold", default="auto",
+                   help="Wet-day threshold for the rain-frequency metrics, in "
+                        "the variable's units. 'auto' (default): enabled only "
+                        "for precipitation variables (tp/pr/precip...), "
+                        "1 mm/day converted from the file unit; a number "
+                        "forces it on; 'off' disables it")
+    p.add_argument("--map-thresholds", default="",
+                   help="Draw these maps as binary above/below-threshold maps, "
+                        "e.g. 'bias=0,r2=0.8,spearman=abs:0.9'. Keys = figure "
+                        "names: mse, bias, rmse, ubrmse, correlation, r2, "
+                        "spearman, explained_variance, variance_ratio, "
+                        "fraction_gap_closed, q05/q25/... (error quantiles), "
+                        "pct_bias_p02/p50/..., rocss_q90/..., rocss_wet, "
+                        "wet_freq_change, wet_freq_change_rel, and the "
+                        "*_anomaly variants")
+    p.add_argument("--map-threshold-mode", choices=("replace", "both"),
+                   default="replace",
+                   help="'replace': binary map instead of the continuous one; "
+                        "'both': keep the continuous map and add *_thr.png")
+    p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
+                   help="Two colours 'below,above' for the threshold maps")
     return p.parse_args()
 
 
@@ -1245,8 +1313,150 @@ def roc_analysis(scores, events, threshold, max_points=200000):
     fp_gt = (s_sorted.size - k) - tp_gt
     fpr = np.concatenate([[0.0], fp_gt / (s_sorted.size - p_sub), [1.0]])
     tpr = np.concatenate([[0.0], tp_gt / p_sub, [1.0]])
-    return {"threshold": float(threshold), "auc": auc, "pss": float(pss),
+    return {"threshold": float(threshold), "auc": auc, "rocss": 2 * auc - 1,
+            "pss": float(pss),
             "fpr": fpr, "tpr": tpr, "tp": tp, "fp": fp, "fn": fn, "tn": tn}
+
+
+def avg_rank_lastaxis(a):
+    """1-based average ranks (ties averaged, as in scipy.stats.rankdata)
+    along the LAST axis, pure numpy (no scipy/bottleneck needed).
+    NaNs must be replaced by the caller (e.g. by +inf, which ranks them
+    last and leaves the ranks of the finite values unchanged)."""
+    a = np.asarray(a, dtype="float64")
+    n = a.shape[-1]
+    if n == 0:
+        return np.empty_like(a)
+    order = np.argsort(a, axis=-1, kind="stable")
+    s = np.take_along_axis(a, order, axis=-1)
+    idx = np.broadcast_to(np.arange(n), s.shape)
+    new_grp = np.ones(s.shape, dtype=bool)
+    new_grp[..., 1:] = s[..., 1:] != s[..., :-1]
+    end_grp = np.ones(s.shape, dtype=bool)
+    end_grp[..., :-1] = new_grp[..., 1:]
+    start = np.maximum.accumulate(np.where(new_grp, idx, 0), axis=-1)
+    end = np.flip(np.minimum.accumulate(
+        np.flip(np.where(end_grp, idx, n - 1), axis=-1), axis=-1), axis=-1)
+    avg = (start + end) / 2.0 + 1.0
+    ranks = np.empty_like(avg)
+    np.put_along_axis(ranks, order, avg, axis=-1)
+    return ranks
+
+
+def _pearson_lastaxis(x, y, valid):
+    """Pearson correlation along the last axis over the `valid` samples."""
+    n = valid.sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        xm = np.where(valid, x, 0.0).sum(-1) / n
+        ym = np.where(valid, y, 0.0).sum(-1) / n
+        dx = np.where(valid, x - xm[..., None], 0.0)
+        dy = np.where(valid, y - ym[..., None], 0.0)
+        r = (dx * dy).sum(-1) / np.sqrt((dx ** 2).sum(-1) * (dy ** 2).sum(-1))
+    return np.where(n >= 3, r, np.nan)
+
+
+def _auc_from_ranks(score_ranks, events, valid):
+    """Mann-Whitney AUC along the last axis: P(score of an event >
+    score of a non-event), ties counted 1/2. `score_ranks` are the
+    average ranks of the scores among the valid samples."""
+    ev = events & valid
+    n1 = ev.sum(-1).astype("float64")
+    n0 = valid.sum(-1) - n1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        auc = ((np.where(ev, score_ranks, 0.0).sum(-1) - n1 * (n1 + 1) / 2)
+               / (n1 * n0))
+    return np.where((n1 > 0) & (n0 > 0), auc, np.nan)
+
+
+def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
+    """Per-cell (all leading axes) statistics along the LAST (time) axis,
+    on the samples where BOTH fields are finite:
+      [0]                spearman      rank correlation NN vs ref
+      [1]                ref_mean      mean of the reference
+      [2 : 2+P]          P_q(NN) - P_q(ref) for q in pct_qs (variable units)
+      [.. : ..+R]        AUC of NN for the events ref > P_q(ref), q in roc_qs
+      then, if wet_thr is not None (NaN otherwise):
+                         wet-day frequency NN, wet-day frequency ref,
+                         AUC of NN for the events ref >= wet_thr
+    Returns an array of shape leading_shape + (n_metrics,)."""
+    nn = np.asarray(nn, dtype="float64")
+    ref = np.asarray(ref, dtype="float64")
+    valid = np.isfinite(nn) & np.isfinite(ref)
+    nn_v = np.where(valid, nn, np.nan)
+    ref_v = np.where(valid, ref, np.nan)
+    r_nn = avg_rank_lastaxis(np.where(valid, nn, np.inf))
+    r_ref = avg_rank_lastaxis(np.where(valid, ref, np.inf))
+    out = [_pearson_lastaxis(r_nn, r_ref, valid), np.nanmean(ref_v, axis=-1)]
+    for q in pct_qs:
+        out.append(np.nanquantile(nn_v, q, axis=-1)
+                   - np.nanquantile(ref_v, q, axis=-1))
+    for q in roc_qs:
+        thr = np.nanquantile(ref_v, q, axis=-1)
+        with np.errstate(invalid="ignore"):
+            events = ref_v > thr[..., None]
+        out.append(_auc_from_ranks(r_nn, events, valid))
+    nan = np.full(valid.shape[:-1], np.nan)
+    if wet_thr is not None:
+        n = valid.sum(-1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            wet_nn = valid & (nn_v >= wet_thr)
+            wet_ref = valid & (ref_v >= wet_thr)
+            out.append(np.where(n > 0, wet_nn.sum(-1) / n, np.nan))
+            out.append(np.where(n > 0, wet_ref.sum(-1) / n, np.nan))
+        out.append(_auc_from_ranks(r_nn, wet_ref, valid))
+    else:
+        out.extend([nan, nan, nan])
+    return np.stack(out, axis=-1)
+
+
+PRECIP_VARS = {"tp", "pr", "precip", "precipitation", "rr", "tot_prec",
+               "total_precipitation"}
+
+
+def is_precip(*names):
+    return any(str(n).lower() in PRECIP_VARS for n in names if n)
+
+
+def resolve_wet_threshold(spec, var, var_file, unit):
+    """Wet-day threshold in the file unit, or None when disabled.
+    'auto' -> 1 mm/day for precipitation variables only."""
+    spec = str(spec).strip().lower()
+    if spec in ("off", "none", "no", "0", "false"):
+        return None
+    if spec not in ("auto", ""):
+        return float(spec)
+    if not is_precip(var, var_file):
+        return None
+    u = unit.lower().replace(" ", "").replace("**", "")
+    if u in ("m", "mofwaterequivalent", "m/day", "md-1", "mday-1"):
+        return 1e-3
+    if u.endswith("s-1") or u.endswith("/s"):
+        return 1.0 / 86400.0          # flux kg m-2 s-1: 1 mm/day
+    if u.endswith("h-1") or u.endswith("/h") or u.endswith("hr-1"):
+        return 1.0 / 24.0
+    return 1.0                        # mm, mm/day, kg m-2
+
+
+def parse_map_thresholds(spec):
+    """'bias=0,r2=abs:0.8' -> {'bias': (0.0, False), 'r2': (0.8, True)}."""
+    out = {}
+    for item in (s.strip() for s in str(spec).split(",")):
+        if not item:
+            continue
+        if "=" not in item:
+            raise SystemExit(f"--map-thresholds: '{item}' is not key=value")
+        key, val = (x.strip() for x in item.split("=", 1))
+        use_abs = val.lower().startswith("abs:")
+        if use_abs:
+            val = val[4:]
+        out[key] = (float(val), use_abs)
+    return out
+
+
+def qlabel(q):
+    """0.02 -> 'p02', 0.5 -> 'p50', 0.995 -> 'p99.5'."""
+    v = q * 100
+    return f"p{int(round(v)):02d}" if abs(v - round(v)) < 1e-9 else f"p{v:g}"
 
 
 # ------------------------------------------------------------------
@@ -1258,8 +1468,7 @@ def main() -> None:
     args.var_file = args.var_file or None
     args.var_file_nn = args.var_file_nn or None
     args.mask_file = args.mask_file or None
-    out_dir = Path(args.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir = args.output_dir or None
 
     # dask: use the CPUs Slurm gave us
     n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 4))
@@ -1271,6 +1480,19 @@ def main() -> None:
     # ---- resolve inputs (config file or manual) ------------------------
     var, path_original, path_nn, files, mask_file, config_name, coarse_files, \
         coarse_grid_files = resolve_inputs(args)
+
+    # ---- output directory: --output-dir, else the experiment's evaluation
+    # directory (<evaluation-dirs>/<config-name>/<run-name>/<output-subdir>,
+    # i.e. next to the NN 'data' directory)
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+    else:
+        exp_dir = Path(path_nn)
+        if exp_dir.name == "data":
+            exp_dir = exp_dir.parent
+        out_dir = exp_dir / args.output_subdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"output dir: {out_dir}")
     bilinear_coarse = args.coarse_centers is not None
     clon = clat = None
     if bilinear_coarse:
@@ -1306,6 +1528,25 @@ def main() -> None:
         unit = str(ds0[var_file].attrs.get("units", "")).strip()
     if unit:
         print(f"unit      : {unit}")
+
+    # ---- VALUE-style metric settings ----------------------------------
+    pct_qs = [float(q) for q in args.pct_bias_quantiles.split(",") if q.strip()]
+    rocss_qs = [float(q) for q in args.rocss_quantiles.split(",") if q.strip()]
+    wet_thr = resolve_wet_threshold(args.wet_threshold, var, var_file, unit)
+    wet_on = wet_thr is not None
+    if wet_on:
+        print(f"wet-day threshold: {wet_thr:g} {unit} (value >= threshold)")
+    norm_pct = args.pct_bias_norm == "mean"
+    if norm_pct and unit.lower() in ("degc", "°c", "c", "celsius", "deg_c"):
+        print("WARNING: --pct-bias-norm mean with a temperature in degC: the "
+              "reference mean can be ~0 and the normalised percentile biases "
+              "blow up. Consider --pct-bias-norm none.")
+    map_thresholds = parse_map_thresholds(args.map_thresholds)
+    thr_colors = [c.strip() for c in args.threshold_colors.split(",")][:2]
+    rank_names = (["spearman", "ref_mean"]
+                  + [f"pctdiff_{qlabel(q)}" for q in pct_qs]
+                  + [f"auc_q{int(round(q * 100)):02d}" for q in rocss_qs]
+                  + ["wetfreq_nn", "wetfreq_ref", "auc_wet"])
 
     # ---- deseasonalization settings -----------------------------------
     deseasonalize = args.deseasonalize
@@ -1352,6 +1593,7 @@ def main() -> None:
 
     bias_maps, mse_maps, ev_maps, corr_maps = [], [], [], []
     var_ratio_maps, fgc_maps = [], []
+    rank_maps = []  # per-year cell_rank_stats (dim 'metric')
     q_maps = {q: [] for q in error_quantiles}
     nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
     sum_err = 0.0
@@ -1404,6 +1646,18 @@ def main() -> None:
         fgc_y = xr.where(mae_gap_y > 1e-12,
                          1 - np.abs(err).mean("time") / mae_gap_y, np.nan)
 
+        # VALUE-style per-cell metrics (Spearman, percentile biases, ROCSS,
+        # wet-day frequencies): one numpy pass per cell over the year;
+        # needs the whole year of a cell in one chunk -> rechunk time
+        rank_y = xr.apply_ufunc(
+            cell_rank_stats, nn.chunk({"time": -1}), ref.chunk({"time": -1}),
+            kwargs={"pct_qs": pct_qs, "roc_qs": rocss_qs, "wet_thr": wet_thr},
+            input_core_dims=[["time"], ["time"]],
+            output_core_dims=[["metric"]],
+            dask="parallelized", output_dtypes=[np.float64],
+            dask_gufunc_kwargs={"output_sizes": {"metric": len(rank_names)}},
+        ).assign_coords(metric=rank_names)
+
         err_q = err.isel(time=slice(None, None, args.quantile_stride))
         q_y = {}
         for q in error_quantiles:
@@ -1428,6 +1682,7 @@ def main() -> None:
             "corr": corr_y,
             "var_ratio": var_ratio_y,
             "fgc": fgc_y,
+            "rank_stats": rank_y,
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
             "sse": sse,
@@ -1479,6 +1734,7 @@ def main() -> None:
         corr_maps.append(stats["corr"])
         var_ratio_maps.append(stats["var_ratio"])
         fgc_maps.append(stats["fgc"])
+        rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
         sum_err += float(stats["se"])
@@ -1525,6 +1781,30 @@ def main() -> None:
     var_ratio_map = mean_over_years(var_ratio_maps)
     fgc_map = mean_over_years(fgc_maps)
 
+    # ---- VALUE-style per-cell maps (mean over the years) -----------------
+    rank_mean = mean_over_years(rank_maps)
+    rank_maps = None
+    spearman_map = rank_mean.sel(metric="spearman", drop=True)
+    ref_mean_map = rank_mean.sel(metric="ref_mean", drop=True)
+    pct_abs_maps, pct_maps = {}, {}
+    for q in pct_qs:
+        d = rank_mean.sel(metric=f"pctdiff_{qlabel(q)}", drop=True)
+        pct_abs_maps[q] = d
+        pct_maps[q] = (xr.where(np.abs(ref_mean_map) > 1e-12,
+                                d / np.abs(ref_mean_map), np.nan)
+                       if norm_pct else d)
+    rocss_maps = {q: 2 * rank_mean.sel(metric=f"auc_q{int(round(q * 100)):02d}",
+                                       drop=True) - 1
+                  for q in rocss_qs}
+    wet_nn_map = wet_ref_map = wet_change_map = wet_rel_map = rocss_wet_map = None
+    if wet_on:
+        wet_nn_map = rank_mean.sel(metric="wetfreq_nn", drop=True)
+        wet_ref_map = rank_mean.sel(metric="wetfreq_ref", drop=True)
+        wet_change_map = 100 * (wet_nn_map - wet_ref_map)   # percentage points
+        wet_rel_map = xr.where(wet_ref_map > 0,
+                               100 * (wet_nn_map / wet_ref_map - 1), np.nan)
+        rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+
     # ---------------- scalar stats (raw fields) --------------------------
     bias_scalar = sum_err / n_total
     rmse_scalar = np.sqrt(sum_sq / n_total)
@@ -1536,7 +1816,8 @@ def main() -> None:
     nn_all = nn_all_raw[finite]
     ref_all = ref_all_raw[finite]
     ev_scalar = 1 - np.var(nn_all - ref_all) / np.var(ref_all)
-    r2_scalar = np.corrcoef(ref_all, nn_all)[0, 1] ** 2
+    pearson_scalar = float(np.corrcoef(ref_all, nn_all)[0, 1])
+    r2_scalar = pearson_scalar ** 2
     var_ref_all = np.var(ref_all)
     var_ratio_scalar = (float(np.var(nn_all) / var_ref_all)
                         if var_ref_all > 0 else np.nan)
@@ -1573,7 +1854,36 @@ def main() -> None:
         r["q"] = q
         roc_results.append(r)
         print(f"ROC q={q:.2f} (threshold {thr:.4f}): "
-              f"AUC={r['auc']:.4f}  PSS={r['pss']:.4f}")
+              f"AUC={r['auc']:.4f}  ROCSS={r['rocss']:.4f}  PSS={r['pss']:.4f}")
+
+    # VALUE-style pooled scalars (on the pooled QQ samples)
+    sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr)
+    sp_pooled = dict(zip(rank_names, sp_pooled))
+    spearman_scalar = float(sp_pooled["spearman"])
+    ref_mean_scalar = float(sp_pooled["ref_mean"])
+    pct_abs_scalar = {q: float(sp_pooled[f"pctdiff_{qlabel(q)}"]) for q in pct_qs}
+    pct_scalar = {q: (v / abs(ref_mean_scalar) if abs(ref_mean_scalar) > 1e-12
+                      else np.nan) if norm_pct else v
+                  for q, v in pct_abs_scalar.items()}
+    rocss_scalar = {q: 2 * float(sp_pooled[f"auc_q{int(round(q * 100)):02d}"]) - 1
+                    for q in rocss_qs}
+    wet_nn_s = wet_ref_s = wet_change_s = wet_rel_s = rocss_wet_s = np.nan
+    if wet_on:
+        wet_nn_s = float(sp_pooled["wetfreq_nn"])
+        wet_ref_s = float(sp_pooled["wetfreq_ref"])
+        wet_change_s = 100 * (wet_nn_s - wet_ref_s)
+        wet_rel_s = 100 * (wet_nn_s / wet_ref_s - 1) if wet_ref_s > 0 else np.nan
+        rocss_wet_s = 2 * float(sp_pooled["auc_wet"]) - 1
+    print(f"Spearman correlation (pooled): {spearman_scalar:.4f}")
+    for q in pct_qs:
+        print(f"Percentile bias {qlabel(q)}: {pct_abs_scalar[q]:.4f}"
+              + (f"  (normalised by mean: {pct_scalar[q]:.4f})" if norm_pct else ""))
+    for q in rocss_qs:
+        print(f"ROCSS (pooled, q={q:.2f}):   {rocss_scalar[q]:.4f}")
+    if wet_on:
+        print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
+              f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
+              f"ROCSS wet = {rocss_wet_s:.4f}")
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
@@ -1798,7 +2108,20 @@ def main() -> None:
         "variance_ratio": var_ratio_map,
         "fraction_gap_closed": fgc_map,
         **{f"error_q{int(q * 100):02d}": q_maps_mean[q] for q in error_quantiles},
+        "spearman": spearman_map,
+        "ref_mean": ref_mean_map,
+        **{f"pct_bias_{qlabel(q)}": pct_maps[q] for q in pct_qs},
+        **{f"pct_bias_abs_{qlabel(q)}": pct_abs_maps[q] for q in pct_qs},
+        **{f"rocss_q{int(round(q * 100)):02d}": rocss_maps[q] for q in rocss_qs},
     }
+    if wet_on:
+        maps.update({
+            "wet_freq_nn": wet_nn_map,
+            "wet_freq_ref": wet_ref_map,
+            "wet_freq_change": wet_change_map,
+            "wet_freq_change_rel": wet_rel_map,
+            "rocss_wet": rocss_wet_map,
+        })
     if deseasonalize:
         maps.update({
             "ev_anomaly": ev_anom_map,
@@ -1820,6 +2143,7 @@ def main() -> None:
         f.write(f"NN variable:    {var_file_nn}\n")
         f.write(f"reference dir:  {path_original}\n")
         f.write(f"NN dir:         {path_nn}\n")
+        f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
         f.write(f"quantiles:      {args.quantiles}\n")
@@ -1840,10 +2164,38 @@ def main() -> None:
             f.write(f"Anomaly fraction gap closed (vs {fgc_base_a}):   "
                     f"{fgc_anom_scalar:.6f}\n")
         if roc_results:
-            f.write("\nROC/AUC/PSS (exceedance of reference quantiles):\n")
+            f.write("\nROC/AUC/ROCSS/PSS (exceedance of reference quantiles):\n")
             for r in roc_results:
                 f.write(f"  q={r['q']:.2f} threshold={r['threshold']:.6f}: "
-                        f"AUC={r['auc']:.6f}  PSS={r['pss']:.6f}\n")
+                        f"AUC={r['auc']:.6f}  ROCSS={r['rocss']:.6f}  "
+                        f"PSS={r['pss']:.6f}\n")
+        f.write("\nVALUE-style metrics (pooled samples | mean of grid cells):\n")
+        f.write(f"  Spearman correlation:        {spearman_scalar:.6f} | "
+                f"{float(spearman_map.mean()):.6f}\n")
+        f.write(f"  Pearson correlation:         {pearson_scalar:.6f} | "
+                f"{float(corr_map.mean()):.6f}\n")
+        f.write(f"  percentile-bias normalisation: {args.pct_bias_norm}\n")
+        for q in pct_qs:
+            f.write(f"  Percentile bias {qlabel(q):<6}"
+                    f"{'(rel.)' if norm_pct else f'[{unit}]'}: "
+                    f"{pct_scalar[q]:.6f} | {float(pct_maps[q].mean()):.6f}"
+                    f"   (abs. {pct_abs_scalar[q]:.6f} | "
+                    f"{float(pct_abs_maps[q].mean()):.6f})\n")
+        for q in rocss_qs:
+            f.write(f"  ROCSS q={q:.2f}:               {rocss_scalar[q]:.6f} | "
+                    f"{float(rocss_maps[q].mean()):.6f}\n")
+        if wet_on:
+            f.write(f"  wet-day threshold:           {wet_thr:g} {unit}\n")
+            f.write(f"  Wet-day freq. NN:            {wet_nn_s:.6f} | "
+                    f"{float(wet_nn_map.mean()):.6f}\n")
+            f.write(f"  Wet-day freq. ref:           {wet_ref_s:.6f} | "
+                    f"{float(wet_ref_map.mean()):.6f}\n")
+            f.write(f"  Wet-day freq. change (pp):   {wet_change_s:.6f} | "
+                    f"{float(wet_change_map.mean()):.6f}\n")
+            f.write(f"  Wet-day freq. change (%):    {wet_rel_s:.6f} | "
+                    f"{float(wet_rel_map.mean()):.6f}\n")
+            f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
+                    f"{float(rocss_wet_map.mean()):.6f}\n")
         f.write(f"Valid space-time points:        {n_total}\n")
         if point_stats_on:
             if args.point_radius_km > 0:
@@ -1887,35 +2239,81 @@ def main() -> None:
     def with_meta(title):
         return f"{title}\n{meta_line}"
 
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+
+    used_thr_keys = set()
+
+    def draw_map(ax, da, cmap, vmin, vmax, unit_label, key, binary):
+        """Continuous map, or (binary=True) two-colour map of the cells
+        below / at-or-above the --map-thresholds value for `key`.
+        Returns the title suffix (share of cells above) or ''."""
+        if not binary:
+            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                    cbar_kwargs={"label": unit_label})
+            return ""
+        thr, use_abs = map_thresholds[key]
+        val = np.abs(da) if use_abs else da
+        above = xr.where(val.notnull(), (val >= thr).astype("float64"), np.nan)
+        im = above.plot(ax=ax, cmap=ListedColormap(thr_colors),
+                        norm=BoundaryNorm([-0.5, 0.5, 1.5], 2),
+                        add_colorbar=False)
+        lab = f"|{unit_label}|" if use_abs else unit_label
+        cb = plt.colorbar(im, ax=ax, ticks=[0, 1])
+        cb.ax.set_yticklabels([f"< {thr:g}", f"\u2265 {thr:g}"])
+        cb.set_label(lab)
+        n_valid = int(above.notnull().sum())
+        frac = float(above.sum()) / n_valid if n_valid else np.nan
+        return (f"\n{100 * frac:.1f} % of cells with "
+                f"{'|value|' if use_abs else 'value'} \u2265 {thr:g}")
+
+    def map_styles(key):
+        """[(binary?, file suffix)] for the map `key`."""
+        if key in map_thresholds:
+            used_thr_keys.add(key)
+            if args.map_threshold_mode == "both":
+                return [(False, ""), (True, "_thr")]
+            return [(True, "")]
+        return [(False, "")]
+
     def map_and_hist(da, cmap, vmin, vmax, xlabel, unit_label, fname, title,
-                     mean_line=True, extra_vlines=(), hist_title=None):
-        fig, (ax_map, ax_hist) = plt.subplots(
-            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
-        )
-        da.plot(ax=ax_map, cmap=cmap, vmin=vmin, vmax=vmax,
-                cbar_kwargs={"label": unit_label})
-        ax_map.set_title(with_meta(title))
-        vals = da.values.ravel()
-        vals = vals[np.isfinite(vals)]
-        if len(vals):
-            ax_hist.hist(vals, bins=51, color="C0", alpha=0.8)
-            if mean_line:
-                ax_hist.axvline(0, color="k", lw=1)
-                ax_hist.axvline(vals.mean(), color="C3", ls="--",
-                                label=f"mean = {vals.mean():.4f}\n"
-                                      f"median = {np.median(vals):.4f}")
-            for x, kw in extra_vlines:
-                ax_hist.axvline(x, **kw)
-        ax_hist.set_yscale("log")
-        ax_hist.set_xlabel(xlabel)
-        ax_hist.set_ylabel("Number of grid cells")
-        if hist_title:
-            ax_hist.set_title(hist_title)
-        if ax_hist.get_legend_handles_labels()[1]:
-            ax_hist.legend(frameon=False)
-        plt.tight_layout()
-        fig.savefig(out_dir / f"{tag}_{fname}.png", dpi=150)
-        plt.close(fig)
+                     mean_line=True, extra_vlines=(), hist_title=None,
+                     hist_range=None, zero_line=0.0):
+        for binary, suffix in map_styles(fname):
+            fig, (ax_map, ax_hist) = plt.subplots(
+                1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
+            )
+            extra_title = draw_map(ax_map, da, cmap, vmin, vmax, unit_label,
+                                   fname, binary)
+            ax_map.set_title(with_meta(title) + extra_title)
+            vals = da.values.ravel()
+            vals = vals[np.isfinite(vals)]
+            if len(vals):
+                ax_hist.hist(vals, bins=51, color="C0", alpha=0.8,
+                             range=hist_range)
+                if mean_line:
+                    if zero_line is not None:
+                        ax_hist.axvline(zero_line, color="k", lw=1)
+                    ax_hist.axvline(vals.mean(), color="C3", ls="--",
+                                    label=f"mean = {vals.mean():.4f}\n"
+                                          f"median = {np.median(vals):.4f}")
+                for x, kw in extra_vlines:
+                    ax_hist.axvline(x, **kw)
+                if binary:
+                    thr, use_abs = map_thresholds[fname]
+                    for x in ((-thr, thr) if use_abs and thr != 0 else (thr,)):
+                        ax_hist.axvline(x, color="C2", lw=1.5,
+                                        label=f"threshold {'|x|' if use_abs else ''}"
+                                              f"= {thr:g}" if x == thr else None)
+            ax_hist.set_yscale("log")
+            ax_hist.set_xlabel(xlabel)
+            ax_hist.set_ylabel("Number of grid cells")
+            if hist_title:
+                ax_hist.set_title(hist_title)
+            if ax_hist.get_legend_handles_labels()[1]:
+                ax_hist.legend(frameon=False)
+            plt.tight_layout()
+            fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
+            plt.close(fig)
 
     # --- MSE, bias, RMSE -------------------------------------------------
     map_and_hist(mse_map, "viridis", None, None, "MSE", "MSE", "mse",
@@ -1965,28 +2363,58 @@ def main() -> None:
     plt.close(fig)
 
     for q in error_quantiles:
-        qm = q_maps_mean[q]
-        fig, (ax_map, ax_hist) = plt.subplots(
-            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
-        )
-        qm.plot(ax=ax_map, cmap="RdBu_r", vmin=-vmax_q, vmax=vmax_q,
-                cbar_kwargs={"label": f"q{int(q * 100):02d} of error (NN - reference)"})
-        ax_map.set_title(with_meta(f"Error quantile q={q:.2f} per grid cell, {ylab}"))
-        vals = qm.values.ravel()
-        vals = vals[np.isfinite(vals)]
-        ax_hist.hist(vals, bins=51, color="C0", alpha=0.8)
-        ax_hist.axvline(0, color="k", lw=1)
-        ax_hist.axvline(np.median(vals), color="C3", ls="--", lw=1,
-                        label=f"median = {np.median(vals):.4f}")
-        ax_hist.set_xlim(-vmax_q, vmax_q)
-        ax_hist.set_yscale("log")
-        ax_hist.set_xlabel(f"q{int(q * 100):02d} of error (NN - reference)")
-        ax_hist.set_ylabel("Number of grid cells")
-        ax_hist.set_title(f"Distribution of per-cell error quantile (q={q:.2f})")
-        ax_hist.legend(frameon=False)
-        plt.tight_layout()
-        fig.savefig(out_dir / f"{tag}_q{int(q * 100):02d}.png", dpi=150)
-        plt.close(fig)
+        qlab = f"q{int(q * 100):02d} of error (NN - reference)"
+        map_and_hist(q_maps_mean[q], "RdBu_r", -vmax_q, vmax_q, qlab, qlab,
+                     f"q{int(q * 100):02d}",
+                     f"Error quantile q={q:.2f} per grid cell, {ylab}",
+                     hist_title=f"Distribution of per-cell error quantile (q={q:.2f})",
+                     hist_range=(-vmax_q, vmax_q))
+
+    # --- correlations: Pearson, R2, Spearman -------------------------------
+    map_and_hist(corr_map, "RdBu_r", -1, 1, "Pearson correlation",
+                 "Pearson correlation", "correlation",
+                 f"Pearson correlation per grid cell, {ylab}", zero_line=None)
+    map_and_hist(r2_map, "viridis", 0, 1, "R2 (squared Pearson correlation)",
+                 "R2", "r2", f"R2 per grid cell, {ylab}", zero_line=None)
+    map_and_hist(spearman_map, "RdBu_r", -1, 1, "Spearman correlation",
+                 "Spearman correlation", "spearman",
+                 f"Spearman rank correlation per grid cell, {ylab}",
+                 zero_line=None)
+
+    # --- percentile biases ----------------------------------------------------
+    pct_unit = "relative to ref. mean" if norm_pct else (unit or "variable units")
+    for q in pct_qs:
+        m = pct_maps[q]
+        vm = float(np.nanpercentile(np.abs(m.values), 99)) if np.isfinite(m.values).any() else 1.0
+        vm = vm if vm > 0 else 1.0
+        lab = f"{qlabel(q).upper()} bias (NN - ref) [{pct_unit}]"
+        map_and_hist(m, "RdBu_r", -vm, vm, lab, lab, f"pct_bias_{qlabel(q)}",
+                     f"{qlabel(q).upper()} percentile bias"
+                     + (" / reference mean" if norm_pct else "") + f", {ylab}")
+
+    # --- per-cell ROCSS ---------------------------------------------------------
+    for q in rocss_qs:
+        map_and_hist(rocss_maps[q], "RdBu_r", -1, 1, "ROCSS", "ROCSS",
+                     f"rocss_q{int(round(q * 100)):02d}",
+                     f"ROCSS for ref > per-cell P{q * 100:g}, {ylab}")
+
+    # --- rain frequency -----------------------------------------------------------
+    if wet_on:
+        vm = float(np.nanmax(np.abs(wet_change_map.values))) or 1.0
+        map_and_hist(wet_change_map, "BrBG", -vm, vm,
+                     "Wet-day frequency change NN - ref [pp]",
+                     "Wet-day frequency change [percentage points]",
+                     "wet_freq_change",
+                     f"Wet-day (\u2265 {wet_thr:g} {unit}) frequency change, {ylab}")
+        vm = float(np.nanpercentile(np.abs(wet_rel_map.values), 99)) \
+            if np.isfinite(wet_rel_map.values).any() else 1.0
+        map_and_hist(wet_rel_map, "BrBG", -vm, vm,
+                     "Relative wet-day frequency change [%]",
+                     "Wet-day frequency change [%]", "wet_freq_change_rel",
+                     f"Relative wet-day frequency change (NN/ref - 1), {ylab}")
+        map_and_hist(rocss_wet_map, "RdBu_r", -1, 1, "ROCSS (wet days)",
+                     "ROCSS (wet days)", "rocss_wet",
+                     f"ROCSS for wet-day occurrence, {ylab}")
 
     # --- explained variance (raw) -----------------------------------------
     map_and_hist(ev_map, "RdBu_r", -1, 1,
@@ -2044,7 +2472,7 @@ def main() -> None:
         for i, r in enumerate(roc_results):
             ax.plot(r["fpr"], r["tpr"], lw=1.5, color=f"C{i}",
                     label=f"q={r['q']:.2f}: AUC={r['auc']:.3f}, "
-                          f"PSS={r['pss']:.3f}")
+                          f"ROCSS={r['rocss']:.3f}, PSS={r['pss']:.3f}")
         ax.set_xlabel("False positive rate")
         ax.set_ylabel("True positive rate")
         ax.set_xlim(0, 1)
@@ -2139,6 +2567,91 @@ def main() -> None:
         fig.savefig(out_dir / f"{tag}_{kind}_{pname}_timeseries.png",
                     dpi=150)
         plt.close(fig)
+
+    # --- VALUE-style summary: boxes over grid cells -------------------------
+    # one panel per metric group; box = 25-75 %, whiskers = 5-95 % of the grid
+    # cells, black bar = median, red diamond = value from the pooled samples;
+    # dashed black line = the observational reference (perfect score).
+    unit_s = unit or "variable units"
+    if scale != 1:
+        unit_s += f" \u00d7 {scale:g}"
+    panels = [("Bias", f"[{unit_s}]", 0.0,
+               [("bias", bias_map, bias_scalar * scale)])]
+    panels.append(("Percentile biases",
+                   "[unitless, / ref. mean]" if norm_pct else f"[{unit or 'variable units'}]",
+                   0.0, [(qlabel(q).upper(), pct_maps[q], pct_scalar[q])
+                         for q in pct_qs]))
+    panels.append(("Correlation", "[unitless]", 1.0,
+                   [("Pearson", corr_map, pearson_scalar),
+                    ("R\u00b2", r2_map, r2_scalar),
+                    ("Spearman", spearman_map, spearman_scalar)]))
+    roc_entries = [(f"P{q * 100:g}", rocss_maps[q], rocss_scalar[q])
+                   for q in rocss_qs]
+    if wet_on:
+        roc_entries.append(("wet", rocss_wet_map, rocss_wet_s))
+    if roc_entries:
+        panels.append(("ROCSS", "[unitless]", 1.0, roc_entries))
+    if wet_on:
+        panels.append(("Rain-frequency change", "[percentage points]", 0.0,
+                       [("wet days", wet_change_map, wet_change_s)]))
+    panels = [pn for pn in panels if pn[3]]
+
+    summary_rows = []
+    fig, axes = plt.subplots(1, len(panels),
+                             figsize=(2.2 + 1.3 * sum(len(pn[3]) for pn in panels)
+                                      + 1.0 * len(panels), 4.8),
+                             squeeze=False)
+    for ax, (ptitle, punit, ref_val, entries) in zip(axes[0], panels):
+        data, labels, pooled = [], [], []
+        for lab, m, pv in entries:
+            v = m.values.ravel()
+            v = v[np.isfinite(v)]
+            data.append(v if v.size else np.array([np.nan]))
+            labels.append(lab)
+            pooled.append(pv)
+            pc = (np.percentile(v, [5, 25, 50, 75, 95]) if v.size
+                  else [np.nan] * 5)
+            summary_rows.append({
+                "metric": f"{ptitle}: {lab}", "unit": punit.strip("[]"),
+                "reference": ref_val, "pooled": pv,
+                "cell_mean": float(v.mean()) if v.size else np.nan,
+                "cell_p05": pc[0], "cell_p25": pc[1], "cell_median": pc[2],
+                "cell_p75": pc[3], "cell_p95": pc[4], "n_cells": int(v.size)})
+        pos = np.arange(1, len(data) + 1)
+        ax.boxplot(data, positions=pos, widths=0.6, whis=(5, 95),
+                   showfliers=False, patch_artist=True,
+                   boxprops={"facecolor": "#c6dbef", "edgecolor": "#4a4a4a"},
+                   medianprops={"color": "k", "lw": 1.5},
+                   whiskerprops={"color": "#4a4a4a"},
+                   capprops={"color": "#4a4a4a"})
+        ax.plot(pos, pooled, "D", color="C3", ms=5, zorder=3)
+        ax.axhline(ref_val, color="k", ls="--", lw=1.2, zorder=1)
+        ax.set_xticks(pos)
+        ax.set_xticklabels(labels, rotation=30 if len(labels) > 2 else 0)
+        ax.set_title(ptitle, fontsize=10)
+        ax.set_ylabel(punit)
+        ax.grid(axis="y", color="0.9", lw=0.6)
+        ax.set_axisbelow(True)
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], color="k", ls="--", lw=1.2,
+                      label="observational reference"),
+               Line2D([], [], color="C3", marker="D", ls="", ms=5,
+                      label="pooled samples"),
+               Line2D([], [], color="k", lw=1.5,
+                      label="median of grid cells (box 25-75 %, whiskers 5-95 %)")]
+    fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False,
+               fontsize=8)
+    fig.suptitle(with_meta("Evaluation summary over grid cells"), fontsize=10)
+    plt.tight_layout(rect=(0, 0.07, 1, 0.9))
+    fig.savefig(out_dir / f"{tag}_value_summary.png", dpi=150)
+    plt.close(fig)
+    pd.DataFrame(summary_rows).to_csv(out_dir / f"{tag}_value_summary.csv",
+                                      index=False, float_format="%.6g")
+
+    unknown = set(map_thresholds) - used_thr_keys
+    if unknown:
+        print(f"WARNING: --map-thresholds keys without a matching map: "
+              f"{sorted(unknown)}")
 
     print("All figures written.")
 
