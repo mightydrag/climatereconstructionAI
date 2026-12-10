@@ -84,6 +84,14 @@ samples where BOTH fields are valid, then averaged over the years):
     marks the observational reference (bias 0, correlation/R2/ROCSS 1).
     The numbers behind it go to <var>_<y0>-<y1>_value_summary.csv.
 
+FRACTION OF GAP CLOSED:
+  FGC = 1 - E(NN, ref) / E(baseline, ref), baseline = coarse input (else
+  climatology), computed on the samples where NN, ref and baseline are all
+  valid. --fgc-error mae|mse picks E (MAE default; MSE = training loss).
+  --fgc-aggregate ratio-of-sums (default) sums the errors over all years
+  per cell before dividing; mean-of-ratios averages yearly ratios (old
+  behaviour, unstable where the baseline error is tiny, e.g. dry cells).
+
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
   listed maps with two colours (below / at-or-above the threshold; 'abs:'
@@ -354,6 +362,19 @@ def parse_args() -> argparse.Namespace:
                         ">= threshold; 'auto': 1 mm/day in the file unit (as "
                         "--wet-threshold auto, the ETCCDI wet day); a number is "
                         "taken in the file unit")
+    # --- fraction of gap closed ---------------------------------------------
+    p.add_argument("--fgc-error", choices=("mae", "mse"), default="mae",
+                   help="Error measure of the fraction of gap closed: "
+                        "1 - E_NN / E_baseline with E = MAE (default) or MSE "
+                        "(MSE matches the training loss)")
+    p.add_argument("--fgc-aggregate", choices=("ratio-of-sums", "mean-of-ratios"),
+                   default="ratio-of-sums",
+                   help="Per-cell fraction of gap closed over the years: "
+                        "'ratio-of-sums' (default) sums the NN and baseline "
+                        "errors over all years and divides once (robust for "
+                        "dry cells / years with a tiny baseline error, e.g. "
+                        "precipitation); 'mean-of-ratios' = old behaviour, "
+                        "one ratio per year, averaged over the years")
     # --- VALUE-style metrics ---------------------------------------------
     p.add_argument("--pct-bias-quantiles", default="0.02,0.5,0.98",
                    help="Quantiles for the per-cell percentile biases "
@@ -1572,6 +1593,11 @@ def parse_map_thresholds(spec):
     return out
 
 
+def fgc_err(x, kind):
+    """Point-wise error used by the fraction of gap closed."""
+    return x ** 2 if kind == "mse" else np.abs(x)
+
+
 def qlabel(q):
     """0.02 -> 'p02', 0.5 -> 'p50', 0.995 -> 'p99.5'."""
     v = q * 100
@@ -2115,6 +2141,7 @@ def main() -> None:
 
     bias_maps, mse_maps, ev_maps, corr_maps = [], [], [], []
     var_ratio_maps, fgc_maps = [], []
+    fgc_num_maps, fgc_den_maps = [], []
     rank_maps = []  # per-year cell_rank_stats (dim 'metric')
     q_maps = {q: [] for q in error_quantiles}
     nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
@@ -2167,12 +2194,11 @@ def main() -> None:
         # (gap = MAE of the coarse input around the ref; without coarse input
         #  files: MAE of the no-skill climatology baseline around the ref)
         var_ratio_y = xr.where(ref_var > 1e-12, nn.var("time") / ref_var, np.nan)
-        if coarse is not None:
-            mae_gap_y = np.abs(coarse - ref).mean("time")
-        else:
-            mae_gap_y = np.abs(ref_anom).mean("time")
-        fgc_y = xr.where(mae_gap_y > 1e-12,
-                         1 - np.abs(err).mean("time") / mae_gap_y, np.nan)
+        gap_e = (coarse - ref) if coarse is not None else ref_anom
+        fgc_ok = err.notnull() & gap_e.notnull()       # same samples for both
+        fgc_num_y = fgc_err(err.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
+        fgc_den_y = fgc_err(gap_e.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
+        fgc_y = xr.where(fgc_den_y > 1e-12, 1 - fgc_num_y / fgc_den_y, np.nan)
 
         # VALUE-style per-cell metrics (Spearman, percentile biases, ROCSS,
         # wet-day frequencies): one numpy pass per cell over the year;
@@ -2210,6 +2236,8 @@ def main() -> None:
             "corr": corr_y,
             "var_ratio": var_ratio_y,
             "fgc": fgc_y,
+            "fgc_num": fgc_num_y,
+            "fgc_den": fgc_den_y,
             "rank_stats": rank_y,
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
@@ -2270,6 +2298,8 @@ def main() -> None:
         corr_maps.append(stats["corr"])
         var_ratio_maps.append(stats["var_ratio"])
         fgc_maps.append(stats["fgc"])
+        fgc_num_maps.append(stats["fgc_num"])
+        fgc_den_maps.append(stats["fgc_den"])
         rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
@@ -2308,6 +2338,16 @@ def main() -> None:
     def mean_over_years(maps):
         return xr.concat(maps, dim="year").assign_coords(year=years).mean("year")
 
+    def fgc_over_years(ratio_maps, num_maps, den_maps):
+        """Per-cell fraction of gap closed over the years (--fgc-aggregate).
+        num/den are NaN in the same years, so the ratio of the multi-year
+        means equals the ratio of the multi-year sums."""
+        if args.fgc_aggregate == "mean-of-ratios":
+            return mean_over_years(ratio_maps)
+        num = mean_over_years(num_maps)
+        den = mean_over_years(den_maps)
+        return xr.where(den > 1e-12, 1 - num / den, np.nan)
+
     scale = args.scale
     bias_map = mean_over_years(bias_maps) * scale
     mse_map = mean_over_years(mse_maps)
@@ -2320,7 +2360,7 @@ def main() -> None:
     corr_map = mean_over_years(corr_maps)
     r2_map = corr_map ** 2
     var_ratio_map = mean_over_years(var_ratio_maps)
-    fgc_map = mean_over_years(fgc_maps)
+    fgc_map = fgc_over_years(fgc_maps, fgc_num_maps, fgc_den_maps)
 
     # ---- VALUE-style per-cell maps (mean over the years) -----------------
     rank_mean = mean_over_years(rank_maps)
@@ -2366,15 +2406,18 @@ def main() -> None:
     fgc_base = "climatology baseline"
     if coarse_qq_samples:
         coarse_all = np.concatenate(coarse_qq_samples)[finite]
-        mae_coarse_scalar = float(np.mean(np.abs(coarse_all - ref_all)))
-        fgc_scalar = (float(1 - mae_scalar / mae_coarse_scalar)
-                      if mae_coarse_scalar > 0 else np.nan)
+        ok = np.isfinite(coarse_all)
+        gap_all = coarse_all[ok] - ref_all[ok]
+        e_nn_all = nn_all[ok] - ref_all[ok]
         fgc_base = ("bilinear-interpolated coarse input" if bilinear_coarse
                     else "coarse input")
     else:
-        mad_ref_scalar = float(np.mean(np.abs(ref_all - ref_all.mean())))
-        fgc_scalar = (float(1 - mae_scalar / mad_ref_scalar)
-                      if mad_ref_scalar > 0 else np.nan)
+        gap_all = ref_all - ref_all.mean()
+        e_nn_all = nn_all - ref_all
+    e_nn_s = float(np.mean(fgc_err(e_nn_all, args.fgc_error)))
+    e_gap_s = float(np.mean(fgc_err(gap_all, args.fgc_error)))
+    fgc_scalar = float(1 - e_nn_s / e_gap_s) if e_gap_s > 0 else np.nan
+    fgc_base += f", {args.fgc_error.upper()}"
 
     # ---- same scalar metrics for the coarse-input baseline -------------
     # bias/RMSE/ubRMSE from the full-field sums (like the NN), MAE/EV/R2/
@@ -2411,6 +2454,9 @@ def main() -> None:
         print(stat_header(show_c))
     for label, val, key in raw_rows:
         print(stat_line(label, val, coarse_raw.get(key) if key else None, show_c))
+    print(f"  fraction of gap closed: {args.fgc_error.upper()} NN = {e_nn_s:.4f}, "
+          f"baseline = {e_gap_s:.4f} (pooled); per-cell aggregation: "
+          f"{args.fgc_aggregate}")
 
     # ROC / AUC / PSS for exceedance of reference quantiles (pooled samples);
     # the coarse baseline is scored against the same thresholds
@@ -2488,14 +2534,17 @@ def main() -> None:
 
         ev_anom_maps, corr_anom_maps = [], []
         var_ratio_a_maps, fgc_a_maps = [], []
+        fgc_num_a_maps, fgc_den_a_maps = [], []
         bias_a_maps, mse_a_maps = [], []
         # pooled scalar moments on anomalies
         # FIX: also accumulate the NN-anomaly moments (s_n, ss_n, c_nr) so
         # that the scalar correlation is corr(NN anomaly, ref anomaly).
         s_e = ss_e = s_r = ss_r = s_n = ss_n = c_nr = 0.0
-        s_sae = s_sad = s_sae_c = 0.0
+        s_sae = s_fgc_n = s_fgc_d = 0.0
         n_a = 0
         ca_acc = dict.fromkeys(MOMENT_KEYS + ("n",), 0.0)  # coarse anomalies
+        coarse_files_any = any(y in coarse_grid_files or y in coarse_files
+                               for y in years)
 
         for year in years:
             print(f"--- year {year} (pass 2, deseasonalized) ---")
@@ -2535,13 +2584,13 @@ def main() -> None:
             # input anomalies around the ref anomalies; else climatology)
             var_ratio_a = xr.where(ref_var_a > 1e-12,
                                    nn_anom.var("time") / ref_var_a, np.nan)
-            if err_c_a is not None:
-                mae_gap_a = np.abs(err_c_a).mean("time")
-            else:
-                mae_gap_a = np.abs(ref_an).mean("time")
-            fgc_a = xr.where(mae_gap_a > 1e-12,
-                             1 - np.abs(err_a).mean("time") / mae_gap_a,
-                             np.nan)
+            gap_a = err_c_a if err_c_a is not None else ref_an
+            ok_a = err_a.notnull() & gap_a.notnull()
+            fgc_num_a = fgc_err(err_a.where(ok_a), args.fgc_error).sum(
+                "time", min_count=1)
+            fgc_den_a = fgc_err(gap_a.where(ok_a), args.fgc_error).sum(
+                "time", min_count=1)
+            fgc_a = xr.where(fgc_den_a > 1e-12, 1 - fgc_num_a / fgc_den_a, np.nan)
 
             # pooled moments for the scalar EV / correlation
             m = {
@@ -2553,8 +2602,10 @@ def main() -> None:
                 "ssn": (nn_anom ** 2).sum(),
                 "cnr": (nn_anom * ref_anom).sum(),
                 "sae": np.abs(err_a).sum(),
-                "sad": np.abs(ref_an).sum(),
                 "cnt": err_a.count(),
+                # pooled FGC sums (chosen error, jointly valid samples)
+                "fgc_n": fgc_num_a.sum(),
+                "fgc_d": fgc_den_a.sum(),
             }
             if err_c_a is not None:
                 m["sae_c"] = np.abs(err_c_a).sum()
@@ -2581,6 +2632,7 @@ def main() -> None:
                 m["pt_ref_mean"] = ref_a_r.mean(dim=[p_lat, p_lon])
             stats2 = xr.Dataset({"ev": ev_a, "corr": corr_a,
                                  "var_ratio_a": var_ratio_a, "fgc_a": fgc_a,
+                                 "fgc_num_a": fgc_num_a, "fgc_den_a": fgc_den_a,
                                  "bias_a": err_a.mean("time"),
                                  "mse_a": (err_a ** 2).mean("time"),
                                  **m}).compute()
@@ -2589,6 +2641,8 @@ def main() -> None:
             corr_anom_maps.append(stats2["corr"])
             var_ratio_a_maps.append(stats2["var_ratio_a"])
             fgc_a_maps.append(stats2["fgc_a"])
+            fgc_num_a_maps.append(stats2["fgc_num_a"])
+            fgc_den_a_maps.append(stats2["fgc_den_a"])
             bias_a_maps.append(stats2["bias_a"])
             mse_a_maps.append(stats2["mse_a"])
             s_e += float(stats2["se"])
@@ -2599,9 +2653,9 @@ def main() -> None:
             ss_n += float(stats2["ssn"])
             c_nr += float(stats2["cnr"])
             s_sae += float(stats2["sae"])
-            s_sad += float(stats2["sad"])
-            if "sae_c" in stats2:
-                s_sae_c += float(stats2["sae_c"])
+            s_fgc_n += float(stats2["fgc_n"])
+            s_fgc_d += float(stats2["fgc_d"])
+            if "sae_c" in stats2:   # coarse anomalies present this year
                 add_moments(ca_acc, stats2, "ca_")
                 if point_stats_on:
                     add_moments(pt_c_a, stats2, "ptca_")
@@ -2620,7 +2674,7 @@ def main() -> None:
         corr_anom_map = mean_over_years(corr_anom_maps)
         r2_anom_map = corr_anom_map ** 2
         var_ratio_anom_map = mean_over_years(var_ratio_a_maps)
-        fgc_anom_map = mean_over_years(fgc_a_maps)
+        fgc_anom_map = fgc_over_years(fgc_a_maps, fgc_num_a_maps, fgc_den_a_maps)
         ubrmse_anom_map = ubrmse_from_moments(mean_over_years(mse_a_maps),
                                               mean_over_years(bias_a_maps)) * scale
 
@@ -2634,13 +2688,10 @@ def main() -> None:
         ubrmse_anom_scalar = ubrmse_from_moments(ss_e / n_a, s_e / n_a)
 
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
-        if s_sae_c > 0:
-            fgc_anom_scalar = float(1 - s_sae / s_sae_c)
-            fgc_base_a = ("bilinear-interpolated coarse input" if bilinear_coarse
-                          else "coarse input")
-        else:
-            fgc_anom_scalar = float(1 - s_sae / s_sad) if s_sad > 0 else np.nan
-            fgc_base_a = "climatology baseline"
+        fgc_anom_scalar = float(1 - s_fgc_n / s_fgc_d) if s_fgc_d > 0 else np.nan
+        fgc_base_a = (("bilinear-interpolated coarse input" if bilinear_coarse
+                       else "coarse input") if coarse_files_any
+                      else "climatology baseline") + f", {args.fgc_error.upper()}"
         coarse_anom_stats = pooled_from(ca_acc) if ca_acc["n"] >= 2 else {}
         anom_rows = [
             ("Anomaly explained variance:", ev_anom_scalar, "ev"),
@@ -2772,6 +2823,9 @@ def main() -> None:
             f.write(stat_line(label, val,
                               coarse_anom_stats.get(key) if key else None,
                               show_c, prec=6) + "\n")
+        f.write(f"  {args.fgc_error.upper()} NN / baseline (pooled):  "
+                f"{e_nn_s:.6f} / {e_gap_s:.6f}\n")
+        f.write(f"  per-cell FGC aggregation over years: {args.fgc_aggregate}\n")
         if roc_results:
             f.write("\nROC/AUC/ROCSS/PSS (exceedance of reference quantiles):\n")
             for r in roc_results:
