@@ -1,7 +1,8 @@
 #!/bin/bash
 # Run qdm-mpige.sh with one job per variable, several variables at once.
 #
-# Run it on a login node from anywhere in the repository; it only submits jobs:
+# Run it on a login node from any folder (e.g. input/slurm-scripts/); it only
+# submits jobs:
 #
 #   input/slurm-scripts/qdm-mpige-parallel.sh fit apply evaluate
 #   PARALLEL=6 MEM=8G PRE_VARS=t2m,tp,relative_humidity \
@@ -31,7 +32,7 @@
 #               would give every task a whole node)
 #   TIME        time limit per task                   default 04:00:00
 #   ACCOUNT     project account                       default kd1418
-#   LOGDIR      log folder                            default logs
+#   LOGDIR      log folder                            default <repository>/logs
 #   AFTER       job id the first stage waits for      optional
 #   PRINT_ONLY  1: print the sbatch commands only
 # Everything qdm-mpige.sh reads (PRE_VARS, SSP, CAL, EVAL, QDM, MPI, MPI_QDM, ...)
@@ -61,7 +62,7 @@ CPUS="${CPUS:-1}"
 PARTITION="${PARTITION:-shared}"
 TIME="${TIME:-04:00:00}"
 ACCOUNT="${ACCOUNT:-kd1418}"
-LOGDIR="${LOGDIR:-logs}"
+LOGDIR="${LOGDIR:-$REPO/logs}"
 mkdir -p "$LOGDIR"
 
 mapfile -t VARS < <(bash "$SCRIPT" vars)

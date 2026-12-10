@@ -7,7 +7,9 @@
 #   apply       correct every member file
 #   evaluate    raw and corrected members vs CERRA over EVAL (default: after CAL to 2025)
 #
-# Submit from the repository root, each stage after the previous one succeeded:
+# Submit from the repository root or from input/slurm-scripts/ (then without the
+# input/slurm-scripts/ prefix); logs go to <repository>/logs/ (create it once).
+# Each stage after the previous one succeeded:
 #
 #   jid1=$(sbatch --parsable input/slurm-scripts/qdm-mpige.sh preprocess)
 #   jid2=$(sbatch --parsable --dependency=afterok:$jid1 input/slurm-scripts/qdm-mpige.sh fit)
@@ -32,8 +34,8 @@
 #SBATCH -c 32
 #SBATCH --mem=5000
 #SBATCH --time=04:00:00
-#SBATCH --output=logs/qdm-mpige_%j.out
-#SBATCH --error=logs/qdm-mpige_%j.err
+#SBATCH --output=/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions/logs/qdm-mpige_%j.out
+#SBATCH --error=/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions/logs/qdm-mpige_%j.err
 #SBATCH --mail-user=mats.militzer@studium.uni-hamburg.de
 #SBATCH --mail-type=BEGIN,END,FAIL
 
@@ -43,7 +45,18 @@ STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply|evaluate|vars|collect}"
 
 # ---- settings --------------------------------------------------------------
 WORK=/work/uo1075/u244085
-REPO="${REPO:-${SLURM_SUBMIT_DIR:-$PWD}}"
+# repository root: the submit folder or one of its parents, so the script can be
+# submitted from the repository root or from input/slurm-scripts/
+find_repo() {
+    local d="$1"
+    while [ -n "$d" ] && [ "$d" != / ]; do
+        [ -f "$d/climatereconstructionai/variables.py" ] && { echo "$d"; return 0; }
+        d="$(dirname "$d")"
+    done
+    return 1
+}
+REPO="${REPO:-$(find_repo "${SLURM_SUBMIT_DIR:-$PWD}" \
+    || echo "$WORK/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions")}"
 CERRA="${CERRA:-$WORK/cerra_data}"
 MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
