@@ -153,8 +153,12 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
 
 def get_xr_dss(xr_dss_paths, data_types):
     # get xrdss
+    # xr_dss entries align with the LAST len(xr_dss_paths) data types (the
+    # targets); create_outputs indexes them as xr_dss[-n_target_data + j]
+    offset = len(data_types) - len(xr_dss_paths)
     xr_dss = []
     for i, path in enumerate(xr_dss_paths):
+        data_type = data_types[offset + i]
         print("Loading xarray dataset from {:s}".format(path))
         ds = xr.load_dataset(path, decode_times=True)
 
@@ -177,11 +181,11 @@ def get_xr_dss(xr_dss_paths, data_types):
             ds = ds.isel(time=input_month_mask(ds["time"], input_months, path))
         ds1 = ds.copy()
 
-        # ds = ds.drop_vars(data_types[i])
-        dims = ds1[data_types[i]].dims
+        # ds = ds.drop_vars(data_type)
+        dims = ds1[data_type].dims
         coords = {
-            key: ds1[data_types[i]].coords[key]
-            for key in ds1[data_types[i]].coords
+            key: ds1[data_type].coords[key]
+            for key in ds1[data_type].coords
             if key != "time"
         }
         ds1 = ds1.drop_vars(ds1.keys())

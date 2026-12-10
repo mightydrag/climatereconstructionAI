@@ -264,7 +264,7 @@ def to_datetime_index(da, time_floor=None):
     idx = da.indexes["time"]
     if not isinstance(idx, pd.DatetimeIndex):  # CFTimeIndex
         try:
-            idx = idx.to_datetimeindex(unsafe=True)
+            idx = idx.to_datetimeindex(unsafe=True, time_unit="ns")
         except TypeError:
             idx = idx.to_datetimeindex()
     return idx.floor(time_floor) if time_floor else idx
