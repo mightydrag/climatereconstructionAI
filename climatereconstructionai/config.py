@@ -645,8 +645,9 @@ def set_common_args():
         "grid, and the static high-resolution fields (first --n-highres-inputs "
         "entries, e.g. orography) are average-pooled to every upsampling stage "
         "and used as its skip input. Requires the predictors on a coarser grid "
-        "than the statics; not combinable with --attention, --time-pooling, "
-        "--gnn-layers",
+        "than the statics; not combinable with --attention or --time-pooling; "
+        "--gnn-layers (default 0 = off) adds graph convolutions at the coarse "
+        "bottleneck",
     )
     arg_parser.add_argument(
         "--paper-unet",
