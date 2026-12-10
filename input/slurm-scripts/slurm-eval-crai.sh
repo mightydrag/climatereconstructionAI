@@ -36,20 +36,18 @@ get_cfg() {
     printf '%s' "$v"
 }
 
-type2var() {
-    case "$1" in
-        2t) echo t2m ;; orog) echo orography ;; lsm) echo land_sea_mask ;;
-        tp) echo tp ;; 2r) echo relative_humidity ;; sp) echo surface_pressure ;;
-        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;*) return 1 ;;
-    esac
-}
+# map_types <comma-separated CERRA short names> -> comma-separated folder keys,
+# via the single variable table (climatereconstructionai/variables.py, stdlib-only)
+map_types() { python3 "$REPO_DIR/climatereconstructionai/variables.py" keys "$1"; }
 
 DT=$(get_cfg data-types)
 N_TARGET=$(get_cfg n-target-data 1)
 REG=$(get_cfg region ger)
 START_YEAR=$(get_cfg start-year)
 END_YEAR=$(get_cfg end-year)
-MODEL_NAMES=$(get_cfg model-names best)
+# MODEL_NAMES env var overrides the config's --model-names (e.g.
+# sbatch --export=ALL,CONFIG_FILE=...,MODEL_NAMES=20000)
+MODEL_NAMES="${MODEL_NAMES:-$(get_cfg model-names best)}"
 STATIC_TYPES=$(get_cfg static-vars orog)
 
 DATA_TPL=$(get_cfg data-file-template)
@@ -57,22 +55,13 @@ TARGET_TPL=$(get_cfg target-file-template)
 MASK_TPL=$(get_cfg mask-file-template)
 STEADY_TPL=$(get_cfg steady-mask-file)
 
-IFS=',' read -ra TYPES <<< "$DT"
-VARS=()
-for t in "${TYPES[@]}"; do
-    v=$(type2var "$t") || { echo "unknown data type '$t' in $CFG"; exit 1; }
-    VARS+=("$v")
-done
+IFS=',' read -ra VARS <<< "$(map_types "$DT")"
 n=${#VARS[@]}
-TARGET_VAR="${VARS[$((n-N_TARGET))]}"
+TARGET_VARS=("${VARS[@]:$((n-N_TARGET))}")
+TARGET_VAR="${TARGET_VARS[0]}"
 INPUT_VARS=$(printf '%s ' "${VARS[@]:0:$((n-N_TARGET))}")
 
-STATIC_VARS=""
-IFS=',' read -ra S_TYPES <<< "$STATIC_TYPES"
-for t in "${S_TYPES[@]}"; do
-    v=$(type2var "$t") || { echo "unknown static data type '$t' in $CFG"; exit 1; }
-    STATIC_VARS+="$v "
-done
+STATIC_VARS=$(map_types "$STATIC_TYPES" | tr ',' ' ')
 if [ -n "$STATIC_VARS" ]; then
     STATIC_TPL=$(get_cfg static-file-template)
     STATIC_MASK_TPL=$(get_cfg static-mask-template)
@@ -97,22 +86,27 @@ echo "=============================================="
 
 processed=0; failed=0; skipped=0
 for ((year=START_YEAR; year<=END_YEAR; year++)); do
-    DATA_NAMES=""; skip=0
+    DATA_NAMES=""; XRDSS_PATHS=""; skip=0
     for v in $INPUT_VARS; do
         if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_TPL" "" "$v")
         else f=$(subst "$DATA_TPL" "$year" "$v"); fi
         if [ ! -f "$f" ]; then echo "=== SKIP $year: missing $f ==="; skip=1; break; fi
         DATA_NAMES+="${f},"
     done
-    TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$TARGET_VAR")
-    if [ $skip -eq 0 ] && [ ! -f "$TARGET_FILE" ]; then
-        echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1
-    fi
+    for tv in "${TARGET_VARS[@]}"; do
+        TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$tv")
+        if [ ! -f "$TARGET_FILE" ]; then
+            echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1; break
+        fi
+        DATA_NAMES+="${TARGET_FILE},"
+        XRDSS_PATHS+="${TARGET_FILE},"
+    done
     [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
-    DATA_NAMES+="${TARGET_FILE}"
+    DATA_NAMES="${DATA_NAMES%,}"
+    XRDSS_PATHS="${XRDSS_PATHS%,}"
 
     MASK_NAMES=""
-    for v in $INPUT_VARS $TARGET_VAR; do
+    for v in $INPUT_VARS "${TARGET_VARS[@]}"; do
         if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_MASK_TPL" "" "$v")
         else f=$(subst "$MASK_TPL" "$year" "$v"); fi
         if [ ! -f "$f" ]; then echo "=== SKIP $year: missing mask $f ==="; skip=1; break; fi
@@ -120,7 +114,11 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
     done
     [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
     MASK_NAMES="${MASK_NAMES%,}"
-    STEADY_MASK=$(subst "$STEADY_TPL" "" "$TARGET_VAR")
+    STEADY_MASK=""
+    for tv in "${TARGET_VARS[@]}"; do
+        STEADY_MASK+="$(subst "$STEADY_TPL" "" "$tv"),"
+    done
+    STEADY_MASK="${STEADY_MASK%,}"
 
     N_TYPES=$(echo "$DT" | awk -F',' '{print NF}')
     N_NAMES=$(echo "$DATA_NAMES" | awk -F',' '{print NF}')
@@ -135,7 +133,7 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         --data-names "$DATA_NAMES" \
         --mask-names "$MASK_NAMES" \
         --steady-masks "$STEADY_MASK" \
-        --xrdss-paths "$(echo "$DATA_NAMES" | cut -d',' -f1)" \
+        --xrdss-paths "$XRDSS_PATHS" \
         --eval-names "cerra_dm_${TARGET_VAR}_${REG}_${year}_crai" \
         --model-names "$MODEL_NAMES"
     then

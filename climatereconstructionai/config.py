@@ -725,6 +725,59 @@ def set_common_args():
     arg_parser.add_argument(
         "--profile", action="store_true", help="Profile code using tensorboard profiler"
     )
+    # data-type selectors that also define the model architecture / eval-time
+    # behaviour, so they must be known to the evaluate parser as well (the
+    # training-only parser would silently drop them via parse_known_args and
+    # checkpoints could not be loaded, e.g. missing hurdle_head)
+    arg_parser.add_argument(
+        "--gamma-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated data type names to which the gamma/Bernoulli-Gamma "
+        "loss is applied (default: all output channels)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data type names that use the hurdle-gamma "
+        "distributional head (3 output channels each: occurrence logit, gamma "
+        "shape, conditional mean). Default None: disabled, each variable keeps "
+        "its single bounds-scaled output channel as before",
+    )
+    arg_parser.add_argument(
+        "--hurdle-threshold",
+        type=float,
+        default=0.1,
+        help="Raw-unit threshold above which a pixel counts as wet in the "
+        "hurdle-gamma loss",
+    )
+    arg_parser.add_argument(
+        "--hurdle-sigma-px",
+        type=float,
+        default=6.0,
+        help="Decorrelation length in pixels of the correlated Gaussian noise "
+        "used for spatially coherent sampling from the hurdle-gamma head "
+        "(used at evaluation when --n-ensemble-members > 1)",
+    )
+    arg_parser.add_argument(
+        "--n-ensemble-members",
+        type=int,
+        default=1,
+        help="Number of ensemble members drawn with the copula sampler; at "
+        "evaluation of a hurdle-head model (>1) the output is the mean of "
+        "that many sampled members, 1 (default) uses the point forecast p*mu",
+    )
+    arg_parser.add_argument(
+        "--vpd-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data types for the vapour pressure deficit "
+        "loss ('vpd'/'vpd_valid', loss-criterion 15), dewpoint last: "
+        "'T,Td' -> VPD = e0(T) - e0(Td), or 'Tmax,Tmin,Td' -> "
+        "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
+        "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
+    )
     return arg_parser
 
 
@@ -895,55 +948,6 @@ def set_train_args(arg_file=None):
         "loss. On the (normalized) target; for precipitation types with "
         "--precip-log-transform + --normalize-data the value is interpreted in "
         "raw units and converted via log1p + z-norm (so 0.0 means dry)",
-    )
-    arg_parser.add_argument(
-        "--gamma-data-types",
-        type=str_list,
-        default=None,
-        help="Comma separated data type names to which the gamma/Bernoulli-Gamma "
-        "loss is applied (default: all output channels)",
-    )
-    arg_parser.add_argument(
-        "--hurdle-data-types",
-        type=str_list,
-        default=None,
-        help="Comma separated target data type names that use the hurdle-gamma "
-        "distributional head (3 output channels each: occurrence logit, gamma "
-        "shape, conditional mean). Default None: disabled, each variable keeps "
-        "its single bounds-scaled output channel as before",
-    )
-    arg_parser.add_argument(
-        "--hurdle-threshold",
-        type=float,
-        default=0.1,
-        help="Raw-unit threshold above which a pixel counts as wet in the "
-        "hurdle-gamma loss",
-    )
-    arg_parser.add_argument(
-        "--hurdle-sigma-px",
-        type=float,
-        default=6.0,
-        help="Decorrelation length in pixels of the correlated Gaussian noise "
-        "used for spatially coherent sampling from the hurdle-gamma head "
-        "(used at evaluation when --n-ensemble-members > 1)",
-    )
-    arg_parser.add_argument(
-        "--n-ensemble-members",
-        type=int,
-        default=1,
-        help="Number of ensemble members drawn with the copula sampler; at "
-        "evaluation of a hurdle-head model (>1) the output is the mean of "
-        "that many sampled members, 1 (default) uses the point forecast p*mu",
-    )
-    arg_parser.add_argument(
-        "--vpd-data-types",
-        type=str_list,
-        default=None,
-        help="Comma separated target data types for the vapour pressure deficit "
-        "loss ('vpd'/'vpd_valid', loss-criterion 15), dewpoint last: "
-        "'T,Td' -> VPD = e0(T) - e0(Td), or 'Tmax,Tmin,Td' -> "
-        "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
-        "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
     )
     arg_parser.add_argument(
         "--val-metrics",
