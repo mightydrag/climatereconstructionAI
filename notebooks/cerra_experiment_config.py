@@ -131,6 +131,9 @@ METHODS = {
                             hurdle_threshold=0.1,      # mm
                             hurdle_sigma_px=6,         # 60 km at 0.1 deg
                             n_ensemble_members=10),
+    # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
+    # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
+    "gauss":           dict(loss_criterion=16, lambda_loss=None, gauss_data_types=TARGET),
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
@@ -325,6 +328,12 @@ EXPERIMENTS = {
             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
             box="ger", method="l1", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, asymmetric=True, asym_up_layers=4),
+    # Gaussian head, joint T/Td with Td <= T by construction (depression), asymmetric
+    "t2m-td-ger-daily-gauss-asym":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="gauss", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_up_layers=4,
+            dewpoint_depression="dewpoint,2t"),
     # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
     # coarse input back after the evaluation (notebooks/add_coarse_back.py)
     "tres-ger-daily-native":

@@ -16,7 +16,7 @@ from .temperature_constraints import (
     apply_temperature_range,
     target_norm_stats,
 )
-from .heads import HurdleGammaHead, hurdle_output_layout
+from .heads import HurdleGammaHead, hurdle_output_layout, gauss_sigma, gauss_target_channels
 from ..utils.normalizer import target_data_types
 from .graph_conv_module import GraphConvBlock
 from .time_pooling import TimePooling
@@ -342,12 +342,29 @@ class CRAINet(nn.Module):
                 "variable (--hurdle-data-types); use 'direct' for mixed targets"
             )
             dec_out_channels = int(getattr(cfg, "hurdle_head_features", None) or 64)
+        # Gaussian head: one extra sigma channel per --gauss-data-types target,
+        # appended after the regular output channels; the regular channel is
+        # the mean (bounds-scaled, physically constrained as always)
+        self.gauss_channels = gauss_target_channels(
+            head_target_types, getattr(cfg, "gauss_data_types", None)
+        )
+        self.n_gauss = len(self.gauss_channels)
+        if self.n_gauss:
+            assert not (set(head_target_types[c] for c in self.gauss_channels) & set(head_types)), (
+                "a target cannot be in both --gauss-data-types and --hurdle-data-types"
+            )
+            assert self.hurdle_head_mode != "features", (
+                "--gauss-data-types cannot be combined with --hurdle-head features"
+            )
+            self.gauss_sigma_min = float(getattr(cfg, "gauss_sigma_min", 1e-3) or 1e-3)
+            dec_out_channels += self.n_gauss
         return dec_out_channels
 
     def _build_output_head(self, head_in_channels, bounds, target_stats):
         """Bounds scaling, hurdle-gamma head and the physical-ordering
         parameterisations of the targets; head_in_channels is the channel
         count of the last decoder layer."""
+        head_in_channels -= getattr(self, "n_gauss", 0)   # sigma channels are split off first
         # optional distributional head for selected target variables; when
         # disabled (default) the output is a single bounds-scaled channel per
         # variable, exactly as before
@@ -430,7 +447,12 @@ class CRAINet(nn.Module):
 
     def _apply_output(self, h, coarse_up=None):
         """Decoder output (B, T, C, H, W) -> model output: hurdle parameters
-        or bounds-scaled, physically constrained target channels."""
+        or bounds-scaled, physically constrained target channels, followed by
+        the sigma channels of the Gaussian head (--gauss-data-types)."""
+        raw_sigma = None
+        if getattr(self, "n_gauss", 0):
+            raw_sigma = h[:, :, -self.n_gauss:]
+            h = h[:, :, :-self.n_gauss]
         if self.hurdle_head is not None:
             h = self._apply_hurdle_head(h, coarse_up=coarse_up)
         else:
@@ -452,6 +474,8 @@ class CRAINet(nn.Module):
                     h, td_idx, ref_idx, self.target_mean, self.target_std,
                     self.depression_scale,
                 )
+        if raw_sigma is not None:
+            h = torch.cat([h, gauss_sigma(raw_sigma, self.gauss_sigma_min)], dim=2)
         return h
 
     def _apply_hurdle_head(self, h, coarse_up=None):

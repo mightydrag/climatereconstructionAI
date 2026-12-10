@@ -3,6 +3,19 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def gauss_sigma(raw, sigma_min=1e-3):
+    # Gaussian head (--gauss-data-types): standard deviation from the raw
+    # sigma channel, in the normalized units of the target
+    return F.softplus(raw) + sigma_min
+
+
+def gauss_target_channels(target_types, gauss_types):
+    # target channel indices that get a sigma channel, in target order; the
+    # sigma channels are appended after the regular output layout in this order
+    gauss_types = gauss_types or []
+    return [c for c, t in enumerate(target_types) if t in gauss_types]
+
+
 def hurdle_output_layout(target_types, hurdle_types):
     # output channel layout when the hurdle head is active: each hurdle
     # variable occupies 3 channels (occurrence logit, gamma shape, mean),

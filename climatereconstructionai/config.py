@@ -160,6 +160,15 @@ def set_lambdas():
         lambda_dict["valid"] = 1.0
         lambda_dict["vpd_valid"] = 1.0
 
+    elif loss_criterion == 16:
+        # Gaussian head on the valid region (requires --gauss-data-types):
+        # NLL of mean + sigma; combine with e.g. --lambda-loss vpd_valid,1.0
+        lambda_dict["gauss_valid"] = 1.0
+
+    elif loss_criterion == 17:
+        # Gaussian head on the hole region
+        lambda_dict["gauss"] = 1.0
+
     if lambda_loss is not None:
         lambda_dict.update(lambda_loss)
 
@@ -806,6 +815,24 @@ def set_common_args():
         "checkpoint during evaluation)",
     )
     arg_parser.add_argument(
+        "--gauss-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data type names that get a Gaussian "
+        "distributional head: the regular output channel is the mean (bounds "
+        "scaling and the Tmin<=Tmax / Td<=T parameterisations apply to it as "
+        "usual) and one extra sigma channel per variable is appended after all "
+        "regular output channels. Train with loss-criterion 16/17 (Gaussian NLL) "
+        "or the gauss_valid/gauss terms of --lambda-loss. Not combinable with "
+        "--hurdle-data-types on the same variable or --hurdle-head features",
+    )
+    arg_parser.add_argument(
+        "--gauss-sigma-min",
+        type=float,
+        default=1e-3,
+        help="Lower bound of sigma in normalized units (Gaussian head)",
+    )
+    arg_parser.add_argument(
         "--hurdle-threshold",
         type=float,
         default=0.1,
@@ -940,7 +967,8 @@ def set_train_args(arg_file=None):
         "4=precipitation-weighted hole loss, 5/8=precipitation-weighted + Bernoulli, "
         "9/10=two-stage Bernoulli-Gamma, 11/12=gamma, 13/14=hurdle-gamma "
         "distributional head, 15=L1 + FAO-56 vapour pressure deficit for joint "
-        "temperature/dewpoint targets; individual loss terms (e.g. vpd_valid, "
+        "temperature/dewpoint targets, 16/17=Gaussian head NLL (valid/hole, "
+        "--gauss-data-types); individual loss terms (e.g. vpd_valid, "
         "dtr_valid for the diurnal temperature range) can also be "
         "set via --lambda-loss)",
     )

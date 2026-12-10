@@ -51,6 +51,9 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
         data_dict[key] = data_dict[key][
             :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
         ]
+    n_gauss = len(getattr(model, "gauss_channels", None) or [])
+    if n_gauss:   # Gaussian head: the trailing sigma channels are not plotted
+        data_dict["output"] = data_dict["output"][:, :, :-n_gauss]
 
     # Blending is only meaningful for infilling, where inputs and targets share
     # the same channels. With --n-target-data > 0 (downscaling) image/mask hold
@@ -275,6 +278,16 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
         # (raw units); with --n-ensemble-members > 1 the mean of a copula-sampled
         # ensemble is used instead, which also gives the two sampling flags a
         # live code path at eval time.
+        # Gaussian head (--gauss-data-types): split the trailing sigma
+        # channels off (normalized units); converted to physical units and
+        # written by create_outputs after the output is denormalized
+        data_dict["gauss_params"] = None
+        gauss_channels = list(getattr(model, "gauss_channels", None) or [])
+        sigma_norm = None
+        if gauss_channels:
+            sigma_norm = data_dict["output"][:, -len(gauss_channels):].to(torch.device("cpu"))
+            data_dict["output"] = data_dict["output"][:, :-len(gauss_channels)]
+
         data_dict["hurdle_params"] = None
         if getattr(model, "hurdle_head", None) is not None:
             layout = model.hurdle_layout
@@ -355,6 +368,20 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     prm[:, :, channel_masks[c]] = np.nan
                 elif steady_mask is not None:
                     prm[:, :, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
+
+        if sigma_norm is not None:
+            data_dict["gauss_params"] = {}
+            if cfg.normalize_data and data_stats is not None:
+                s_idx = len(data_stats["mean"]) - cfg.n_target_data
+            for k, c in enumerate(gauss_channels):
+                s = sigma_norm[:, k].float().clone()
+                if cfg.normalize_data and data_stats is not None:
+                    s = s * float(data_stats["std"][s_idx + c])
+                if channel_masks is not None:
+                    s[:, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    s[:, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
+                data_dict["gauss_params"][c] = s
 
         # === CORRECTED: Blend FIRST in normalized space, THEN denormalize ===
         data_dict["infilled"] = 1 - data_dict["mask"]
@@ -523,6 +550,28 @@ def create_outputs(
             ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
             ds.attrs["history"] = (
                 "Hurdle-gamma parameters from CRAI (Climate Reconstruction AI: "
+                "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
+            )
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # Gaussian targets: sigma of the predictive distribution (the mean is
+        # the output file) -> <eval_path>_gauss_params.nc
+        gparams = data_dict.get("gauss_params")
+        if gparams and j in gparams:
+            rootname = "{}_gauss_params".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            units = str(xr_dss[i_data][0][data_type].attrs.get("units", ""))
+            ds = xr_dss[i_data][1].copy()
+            ds["sigma"] = xr.DataArray(
+                gparams[j].numpy(), dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
+                attrs={"long_name": f"predictive standard deviation of {data_type} "
+                                    "(Gaussian head); the mean is the output file",
+                       "units": units},
+            )
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds.attrs["history"] = (
+                "Gaussian head sigma from CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
             )
             ds.to_netcdf(output_names[rootname][i_model][-1])

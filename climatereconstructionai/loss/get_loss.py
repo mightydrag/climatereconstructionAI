@@ -10,6 +10,7 @@ from .precip_loss import PrecipLoss, PrecipLossValid
 from .gamma_loss import GammaLoss, GammaLossValid
 from .bern_gamma_loss import BernoulliGammaLoss, BernoulliGammaLossValid
 from .hurdle_loss import HurdleGammaLoss, HurdleGammaLossValid
+from .gauss_loss import GaussianNLLLoss
 from .derived_losses import DTRLoss, VPDLoss
 from .. import config as cfg
 from ..utils.featurizer import VGG16FeatureExtractor
@@ -62,6 +63,13 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
         output = output[:, cfg.recurrent_steps, :, :, :]
     mask = mask[:, cfg.recurrent_steps, :, :, :]
     gt = gt[:, cfg.recurrent_steps, cfg.gt_channels, :, :]
+    # Gaussian head: the trailing sigma channels are not target values; keep
+    # them apart so the per-channel losses see one channel per target
+    gauss_channels = select_channels(getattr(cfg, "gauss_data_types", None)) or []
+    data_dict["sigma"] = None
+    if gauss_channels:
+        data_dict["sigma"] = output[:, -len(gauss_channels):]
+        output = output[:, :-len(gauss_channels)]
     # the per-channel losses use mask[:, c] for target channel c; drop the
     # remaining input-mask channels so mask broadcasts against gt
     if mask.shape[1] > gt.shape[1]:
@@ -195,6 +203,14 @@ class loss_criterion(torch.nn.Module):
                                                                 select_channels(cfg.hurdle_data_types),
                                                                 train_stats).to(cfg.device))
                     self.tensors.append('hurdle_gamma_valid')
+
+                elif loss in ('gauss', 'gauss_valid'):
+                    gauss_channels = select_channels(getattr(cfg, 'gauss_data_types', None))
+                    assert gauss_channels, (
+                        "the '{}' loss requires --gauss-data-types".format(loss)
+                    )
+                    self.criterions.append(GaussianNLLLoss(gauss_channels,
+                                                           valid=(loss == 'gauss_valid')).to(cfg.device))
 
                 elif loss in ('vpd', 'vpd_valid'):
                     assert getattr(cfg, 'vpd_data_types', None), (

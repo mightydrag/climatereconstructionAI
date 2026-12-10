@@ -12,7 +12,8 @@ Contents
 4. [Native coarse-grid inputs](#4-native-coarse-grid-inputs)
 5. [Known data issue: zeros over sea in the filled inputs](#5-known-data-issue-zeros-over-sea-in-the-filled-inputs)
 6. [Asymmetric U-Net and terrain fields](#6-asymmetric-u-net-and-terrain-fields)
-7. [Workflow overview](#7-workflow-overview)
+7. [Gaussian head](#7-gaussian-head)
+8. [Workflow overview](#8-workflow-overview)
 
 ---
 
@@ -322,7 +323,57 @@ symmetric or asymmetric. The fields are NaN where the orography is NaN (sea in
 the land-only product); the loader turns that into 0 with a valid mask, which
 slightly biases the pooled statics along the coast.
 
-## 7. Workflow overview
+### Multiple inputs and targets
+
+The asymmetric net uses the same data layout as the symmetric one, so nothing
+changes for multi-input or multi-target runs: any number of 2° predictors in the
+coarse stream (plus the time-of-year channels), any number of 0.1° statics in
+the primary stream, and `n_target_data` output channels. Mixed heads work per
+target (e.g. a hurdle target next to plain or Gaussian ones) through the shared
+output layout; the physical parameterisations (`--temperature-range`,
+`--dewpoint-depression`) act between the targets of one model as before.
+
+## 7. Gaussian head
+
+`--gauss-data-types <targets>` (generator: `method="gauss"`) gives continuous
+targets a predictive distribution like the "STO" temperature head of the Spain
+intercomparison U-Net: the model predicts a mean μ and a standard deviation σ per
+target and is trained with the Gaussian negative log-likelihood
+(`--loss-criterion 16`, term `gauss_valid`; 17 / `gauss` for the hole region).
+
+How it is built, and why it keeps the constraints:
+
+- The regular output channel of the target *is* μ. Bounds scaling and the
+  `--temperature-range` / `--dewpoint-depression` parameterisations apply to it
+  unchanged, so Tmin ≤ Tmax and Td ≤ T hold for the predicted means by
+  construction.
+- σ comes from one extra decoder channel per Gaussian target, appended after
+  all regular output channels (`softplus + --gauss-sigma-min`, in normalized
+  units). The loss code splits these channels off before the per-channel
+  losses run, so L1/VPD/DTR terms can be combined with the NLL via
+  `--lambda-loss` (e.g. `lambda_loss="vpd_valid,1.0"` on top of `method="gauss"`).
+- Evaluation writes μ as the usual output and σ in physical units to
+  `<eval_name>_gauss_params.nc` (`sigma`), masked like the output.
+- Works with the symmetric and the asymmetric net, and next to hurdle targets
+  in the same model (a target can have only one of the two heads; not with
+  `--hurdle-head features`).
+
+Example (joint T/Td, Td ≤ T through the depression, asymmetric net):
+
+```python
+"t2m-td-ger-daily-gauss-asym":
+    exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+        box="ger", method="gauss", window=(1, 1), input_grid="native",
+        static=TERRAIN_STATIC, asymmetric=True, dewpoint_depression="dewpoint,2t"),
+```
+
+Not implemented: drawing members from the Gaussian head at evaluation (the
+hurdle head's copula sampler has no Gaussian counterpart yet). Members can be
+drawn offline from the output and `sigma` files; for T and Td together, sample
+T and a non-negative depression rather than T and Td independently, otherwise
+members can violate Td ≤ T.
+
+## 8. Workflow overview
 
 ```
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
@@ -338,6 +389,7 @@ terrain_features.py (once)                dz, slope, aspect, tpi, coast_dist sta
         ▼
 train / evaluate                          --hurdle-head direct|features|conv1
         │                                 --asymmetric (encoder on 2°, static pyramid)
+        │                                 --gauss-data-types (mean + sigma, NLL)
         │                                 <name>_hurdle_params.nc for hurdle targets
         ▼
 add_coarse_back.py (residual runs)  →  4a_analysis_script.py (NN | coarse input)
@@ -350,4 +402,5 @@ generator's native mode (data-types order, templates, JSON lists, prep script)
 were checked offline. The PyTorch and cdo paths were **not** run: before a full
 training, run a short job (e.g. `--max-iter 200`) plus an evaluation for one
 hurdle run (`direct` and `features`), one residual run, one native run and one
-asymmetric run (`tp-ger-daily-hurdle-asym`).
+asymmetric run (`tp-ger-daily-hurdle-asym`) and one Gaussian-head run
+(`t2m-td-ger-daily-gauss-asym`).
