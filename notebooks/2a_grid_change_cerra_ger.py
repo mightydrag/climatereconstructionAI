@@ -82,9 +82,22 @@ VAR_NAMES = {
 }
 #STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
 STATIC_VARS = {}
+# Domain: the products of pre_process_cerra_indv_years_with_sub.py carry the
+# region tag (--region) and the fine-grid suffix (--fine-grid / --01deg) in
+# their names. Germany at 0.1 deg (the original setup):
+#     REG = "_ger", HIGH_RES = "_01deg"
+# Central Europe box 0-24E / 42-58N at 0.125 deg (12 x 8 coarse cells, 16 x 16
+# fine cells per 2 deg cell), produced with
+#     --region ceu --box 0,24,42,58 --fine-grid 0125deg:
+#     REG = "_ceu", HIGH_RES = "_0125deg"
 REG = "_ger"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
+# steady (loss) masks written per variable, {suffix: use Germany polygon}:
+#   ""         cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc          land in Germany
+#   "_boxland" cerra_dm_{var}{REG}_boxland_steady_mask{HIGH_RES}.nc  all land of the box
+# (cerra_experiment_config: steady_region="" / "boxland"); both apply orog <= OROG_MAX_M
+STEADY_REGIONS = {"": True, "_boxland": False}
 ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "rzwc": "_remapcon_s1bil_land_thr0.5",
@@ -325,25 +338,33 @@ def open_filled_hr(var, var_file, year):
 
 
 def ensure_filled_steady(var, var_file, year, original_data=None):
-    """2-D filled steady mask of var (land + Germany border + orog <= OROG_MAX_M),
-    built from the 0.1 deg orography and written once per var. The file name has
-    no year, so it is not rebuilt for every year."""
+    """2-D filled steady masks of var (STEADY_REGIONS: land in Germany and/or
+    all land of the box, each with orog <= OROG_MAX_M), built from the HR
+    orography and written once per var. The file names have no year, so they
+    are not rebuilt for every year. Returns the default ("") mask."""
     if var in _FILLED_STEADY:
         return _FILLED_STEADY[var]
     if original_data is None:
         original_data = open_filled_hr(var, var_file, year)
-    steady2d = original_data.notnull().any(dim="time").astype("int8")
-    steady2d = steady2d.where(germany_polygon_mask(steady2d.lat.values,
-                                                   steady2d.lon.values), 0)
+    land2d = original_data.notnull().any(dim="time").astype("int8")
     orog = load_static("orog", "orography", sfx=f"{STATIC_ADD_SFX}{REG}{HIGH_RES}")
-    check_same_grid(orog, steady2d, "0.1 deg orography vs HR data")
-    steady2d = steady2d.where(orog <= OROG_MAX_M, 0).astype("int8").load()
+    check_same_grid(orog, land2d, "HR orography vs HR data")
+    land2d = land2d.where(orog <= OROG_MAX_M, 0)
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
-    to_time(steady2d, original_data).rename(var_file).to_netcdf(
-        BASE / "mask" / f"cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc",
-        encoding={var_file: MASK_ENC})
-    _FILLED_STEADY[var] = steady2d
-    return steady2d
+    default = None
+    for sfx, use_polygon in STEADY_REGIONS.items():
+        steady2d = land2d
+        if use_polygon:
+            steady2d = steady2d.where(germany_polygon_mask(land2d.lat.values,
+                                                           land2d.lon.values), 0)
+        steady2d = steady2d.astype("int8").load()
+        to_time(steady2d, original_data).rename(var_file).to_netcdf(
+            BASE / "mask" / f"cerra_dm_{var}{REG}{sfx}_steady_mask{HIGH_RES}.nc",
+            encoding={var_file: MASK_ENC})
+        if sfx == "" or default is None:
+            default = steady2d
+    _FILLED_STEADY[var] = default
+    return default
 
 
 # =========================================================

@@ -13,7 +13,8 @@ Contents
 5. [Known data issue: zeros over sea in the filled inputs](#5-known-data-issue-zeros-over-sea-in-the-filled-inputs)
 6. [Asymmetric U-Net and terrain fields](#6-asymmetric-u-net-and-terrain-fields)
 7. [Gaussian head](#7-gaussian-head)
-8. [Workflow overview](#8-workflow-overview)
+8. [Domain: Central Europe at 0.125°](#8-domain-central-europe-at-0125)
+9. [Workflow overview](#9-workflow-overview)
 
 ---
 
@@ -373,7 +374,53 @@ drawn offline from the output and `sigma` files; for T and Td together, sample
 T and a non-negative depression rather than T and Td independently, otherwise
 members can violate Td ≤ T.
 
-## 8. Workflow overview
+## 8. Domain: Central Europe at 0.125°
+
+2° / 0.125° = 16 fine cells per coarse cell: four exact doublings for the
+asymmetric decoder, pooled statics and blocky baselines that are exact 16×16
+block operations, and the symmetric net's encoder level 4 coincides with the
+2° grid. 0.125° (≈14 km) is still 2.5× CERRA's native 5.5 km. Scores are not
+comparable with 0.1° runs (coarser target, less variance).
+
+The box must span whole 2° cells: Central Europe 0–24°E, 42–58°N = 12×8 coarse
+cells = 192×128 fine cells. Products carry the region name and the fine-grid
+suffix: `cerra_dm_<var>_<year>_<tag>_ceu_0125deg.nc`, `..._ceu_2deg.nc`.
+
+Recipe (all steps are opt-in; the defaults still produce the old Germany/0.1° files):
+
+1. **Grid file:** `europe_0125deg.txt` in `CERRA_GRID_DIR` (lonlat, cell centres
+   at x.0625 so the 2° cell edges fall on cell edges).
+2. **Preprocessing** (`pre_process_cerra_indv_years_with_sub.py`), per variable:
+   ```bash
+   ... t2m 1985-2025 --land-only --region ceu --box 0,24,42,58 --fine-grid 0125deg \
+       --daymax --daymin --residual
+   ```
+   `--region NAME --box LON1,LON2,LAT1,LAT2` replaces the hard-wired Germany crop
+   (`ger` stays the default), `--fine-grid SUFFIX` generalises `--01deg`,
+   `--margin` sets the coarse-remap source margin in `--region-only` mode. Statics
+   (orography, land-sea mask) and the upper-air variables (without `--land-only`)
+   go through the same call.
+3. **Masks and blocky inputs** (`2a_grid_change_cerra_ger.py`): set
+   `REG = "_ceu"`, `HIGH_RES = "_0125deg"`. The script now writes two steady masks
+   per variable: `..._ceu_steady_mask_0125deg.nc` (land in Germany) and
+   `..._ceu_boxland_steady_mask_0125deg.nc` (all land of the box, `STEADY_REGIONS`).
+   Run it before `--residual`, which copies both masks for the `_res` keys.
+4. **Terrain fields:** `terrain_features.py ... --reg ceu --res 0125deg` with the
+   0.125° orography and the `_ceu_2deg` orography.
+5. **Generator:** a box entry with its own fine grid,
+   `BOXES["ceu0125"] = dict(reg="ceu", high_res="0125deg", dataset_name="cerra_ceu0125_mult_file")`
+   (the dataset grid is in `static/dataset_format.json`). Experiments on it use
+   `box="ceu0125"`; `steady_region="boxland"` puts the loss on all land of the
+   box. Example: `tp-ceu0125-daily-hurdle-asym`.
+
+Loss region: for the asymmetric net prefer `steady_region="boxland"` — the
+decoder sees many more training cells per day. Evaluate on Germany with the 4a
+script's mask file regardless.
+
+`AsymmetricNet` prints its stage grids at construction and flags stages that
+are not integer multiples of the coarse grid.
+
+## 9. Workflow overview
 
 ```
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]

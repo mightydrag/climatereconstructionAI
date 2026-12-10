@@ -165,6 +165,17 @@ class AsymmetricNet(CRAINet):
             in_size = self.up_sizes[s]
         self.decoder_up = nn.ModuleList(decoder_up)
 
+        # report the stage grids: a stage whose size is an integer multiple of
+        # the coarse grid keeps the coarse cell boundaries aligned with the
+        # pooled statics (e.g. 2 deg -> 0.125 deg: 12x8 -> 24x16 -> ... -> 192x128)
+        print("AsymmetricNet: coarse grid {}x{}, encoder {} block(s) {}".format(
+            *self.coarse_size, n_enc, [f"{h}x{w}" for h, w in enc_sizes]))
+        for s, (h, w) in enumerate(self.up_sizes):
+            aligned = h % self.coarse_size[0] == 0 and w % self.coarse_size[1] == 0
+            print("  up stage {}: {}x{} ({})".format(
+                s + 1, h, w, "aligned with the coarse cells" if aligned
+                else "NOT an integer multiple of the coarse grid"))
+
         self._build_output_head(dec_out_channels, bounds, target_stats)
 
     def forward(self, input, input_mask, coarse_up=None):

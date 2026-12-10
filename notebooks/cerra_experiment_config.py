@@ -42,6 +42,8 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     TARGET         key of VARIABLES (2a), or a list of keys = multi-target run
                    INPUTS   list of VARIABLES keys
     box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
+                   a box entry may set high_res (fine-grid suffix of its products,
+                   e.g. "0125deg") besides reg / steady_region / dataset_name
     window         (days before, days after) -> --lstm-steps; None = no temporal window
     static         static fields, default ["orography"]
     input_grid     "filled" (default): inputs as blocky 2 deg values on the 0.1 deg grid;
@@ -202,6 +204,9 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         "box": box,
         "method": method,
     }
+    box_high_res = b.pop("high_res", None)
+    if box_high_res and box_high_res != high_res:
+        cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
     box_steady = b.pop("steady_region", None)
     sr = box_steady if steady_region is None else steady_region
     if sr:
@@ -323,6 +328,14 @@ EXPERIMENTS = {
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, hurdle_head="features",
             asymmetric=True, asym_encoder_layers=1, asym_up_layers=4),
+    # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
+    # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
+    "tp-ceu0125-daily-hurdle-asym":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=2, asym_up_layers=4),
     "tres-ger-daily-asym":
         exp(["t2max_res", "t2min_res", "dewpoint_res"],
             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
@@ -499,6 +512,8 @@ def cfg_context(cfg):
     ctx["reg"] = cfg_reg(cfg)
     ctx["reg_sfx"] = _sfx(ctx["reg"])
     ctx["other_sfx"] = _sfx(cfg_other(cfg))
+    if (cfg or {}).get("high_res"):
+        ctx["high_res_sfx"] = _sfx(cfg["high_res"])
     return ctx
  
  
@@ -742,6 +757,8 @@ def experiment_fingerprint(key, cfg):
     }
     if cfg.get("steady_region"):
         spec["steady_region"] = cfg["steady_region"]
+    if cfg.get("high_res"):
+        spec["high_res"] = cfg["high_res"]
     if is_native(cfg):
         spec["input_grid"] = "native"
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}

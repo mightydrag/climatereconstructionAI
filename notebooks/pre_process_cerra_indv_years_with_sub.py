@@ -105,6 +105,18 @@ OPTIONS
                                margin as coarse-remap source, so values
                                match a full-grid run exactly.
     --no-lowres                skip the 1deg/2deg products (and their crops).
+    --region NAME              name of the regional crop (file suffix _NAME),
+                               default ger; any other name needs --box.
+    --box LON1,LON2,LAT1,LAT2  crop box of the region (default 4,16,46,56 for
+                               ger). Use whole 2deg cells, e.g. the Central
+                               Europe box --region ceu --box 0,24,42,58.
+    --margin DEG               margin around --box for the coarse-remap source
+                               in --region-only mode (default 3).
+    --fine-grid SUFFIX         ALSO write products on an extra fine grid, e.g.
+                               0125deg (needs europe_0125deg.txt in
+                               CERRA_GRID_DIR); 2deg/0.125deg = 16 fine cells per
+                               coarse cell, a clean power of two for the
+                               downscaling nets. --01deg == --fine-grid 01deg.
     --01deg                    ALSO write products on a 0.1deg grid, on top of
                                the usual ones (cerra_*_01deg and _ger_01deg
                                variants of every product); needs
@@ -654,8 +666,12 @@ class Cfg:
     land_only: bool = False
     mask_only: bool = False
     ger_only: bool = False
-    with01: bool = False        # --01deg: extra 0.1deg target grid
-    residual: bool = False      # --residual: 0.1deg minus blocky 2deg residual targets
+    with01: bool = False        # --01deg: shorthand for --fine-grid 01deg (kept for old calls)
+    fine: str = ""              # --fine-grid: extra fine target grid suffix, e.g. "_01deg", "_0125deg"
+    residual: bool = False      # --residual: fine grid minus blocky 2deg residual targets
+    region: str = "ger"         # --region: name of the regional crop (file suffix _<region>)
+    box: str = ""               # --box: lon1,lon2,lat1,lat2 of the crop (default BOX for ger)
+    margin: float = 3.0         # margin (deg) around the box for the coarse-remap source
     subdaily: bool = False
     daymax: bool = False        # --daymax: daily maximum product
     daymin: bool = False        # --daymin: daily minimum product
@@ -728,6 +744,25 @@ class Cfg:
             return self.base / self.var_min
         return self.out_dir
     @property
+    def reg_sfx(self): return f"_{self.region}"
+
+    @property
+    def crop_box(self): return self.box or BOX
+
+    @property
+    def margin_box(self):
+        # box widened by `margin` degrees on every side (source area of the
+        # coarse remaps in --region-only mode, so values match a full-grid run)
+        if not self.box and self.region == "ger":
+            return GMCROP
+        lon1, lon2, lat1, lat2 = (float(v) for v in self.crop_box.split(","))
+        m = self.margin
+        return f"{lon1 - m:g},{lon2 + m:g},{max(lat1 - m, -90):g},{min(lat2 + m, 90):g}"
+
+    @property
+    def g_fine(self): return self.grid_dir / f"europe{self.fine}.txt"
+
+    @property
     def g005(self): return self.grid_dir / "europe_005deg.txt"
     @property
     def g01(self): return self.grid_dir / "europe_01deg.txt"
@@ -738,7 +773,7 @@ class Cfg:
 
     def coarse_grids(self) -> list:
         """coarse target grids [(suffix, grid description), ...] enabled here"""
-        out = [("_01deg", self.g01)] if self.with01 else []
+        out = [(self.fine, self.g_fine)] if self.fine else []
         if not self.no_lowres:
             out += [("_1deg", self.g1), ("_2deg", self.g2)]
         return out
@@ -776,14 +811,14 @@ class Cfg:
         return self.mask_dir / f"{self.orog_mask_stem}_005deg.nc"
     @property
     def orog_mask_ger(self):
-        return self.orog_mask005.with_name(self.orog_mask_stem + "_ger.nc")
+        return self.orog_mask005.with_name(self.orog_mask_stem + self.reg_sfx + ".nc")
     def orog_coarse_mask(self, suf: str) -> Path:
         """orography-affected mask on a coarse grid"""
         return self.mask_dir / f"{self.orog_mask_stem}{suf}.nc"
     @property
-    def mask_ger(self): return self.mask005.with_name(self.mask005.stem + "_ger.nc")
+    def mask_ger(self): return self.mask005.with_name(self.mask005.stem + self.reg_sfx + ".nc")
     @property
-    def mask_gm(self): return self.mask005.with_name(self.mask005.stem + "_germ.nc")
+    def mask_gm(self): return self.mask005.with_name(self.mask005.stem + self.reg_sfx + "m.nc")
     @property
     def shift_args(self) -> list:
         """['-shifttime,X'] if --shift-time was given, else []"""
@@ -857,10 +892,10 @@ def prepare_mask(cfg: Cfg) -> None:
                 issue(f"land fraction {pct:.1f} % looks implausible -- is the mask variable really the land-sea mask?")
 
         if not cfg.mask_ger.exists() or cfg.force_mask:
-            if not cdo("Germany crop of land mask", [f"sellonlatbox,{BOX}"], [cfg.mask005], cfg.mask_ger):
-                die("failed to write the Germany crop of the land mask")
+            if not cdo(f"{cfg.region} crop of land mask", [f"sellonlatbox,{cfg.crop_box}"], [cfg.mask005], cfg.mask_ger):
+                die(f"failed to write the {cfg.region} crop of the land mask")
         if cfg.ger_only and (not cfg.mask_gm.exists() or cfg.force_mask):
-            if not cdo("margin crop of land mask", [f"sellonlatbox,{GMCROP}"], [cfg.mask005], cfg.mask_gm):
+            if not cdo("margin crop of land mask", [f"sellonlatbox,{cfg.margin_box}"], [cfg.mask005], cfg.mask_gm):
                 die("failed to write the margin crop of the land mask")
         # coarse-grid land masks (--01deg / 1deg / 2deg): for masking EXTERNAL data on
         # those grids; the pipeline's own coarse products inherit the 0.05deg mask
@@ -915,7 +950,7 @@ def prepare_mask(cfg: Cfg) -> None:
                 die(f"0.05deg {kind} mask has no points (threshold?)")
 
         if not cfg.orog_mask_ger.exists() or cfg.force_mask:
-            if not cdo(f"Germany crop of the {kind} mask", [f"sellonlatbox,{BOX}"],
+            if not cdo(f"{cfg.region} crop of the {kind} mask", [f"sellonlatbox,{cfg.crop_box}"],
                        [cfg.orog_mask005], cfg.orog_mask_ger):
                 die("failed to write the Germany crop of the orography mask")
         # coarse-grid copies: binarized remaps of the 0.05deg mask
@@ -948,7 +983,7 @@ def write_var_mask(cfg: Cfg, mask005: Path = None, vtag: str = None) -> None:
     if vtag is None:
         vtag = cfg.remap_tag + cfg.land_tag
     vmask = cfg.out_dir / f"cerra_mask_{cfg.var}_{vtag}.nc"
-    vger = vmask.with_name(vmask.stem + "_ger.nc")
+    vger = vmask.with_name(vmask.stem + cfg.reg_sfx + ".nc")
     for f in (vmask, vger):
         if f.exists():
             clean_axes(f)
@@ -956,7 +991,7 @@ def write_var_mask(cfg: Cfg, mask005: Path = None, vtag: str = None) -> None:
     names: list[str] = []
     if cfg.der_mode != "uv":
         for y in cfg.years:
-            for suf in ("", "_ger"):
+            for suf in ("", cfg.reg_sfx):
                 f = cfg.out_dir / f"cerra_dm_{cfg.var}_{y}_{vtag}{suf}.nc"
                 if f.exists() and not names:
                     names = cdo_query(["showname", f]).split()
@@ -998,7 +1033,7 @@ def write_var_mask(cfg: Cfg, mask005: Path = None, vtag: str = None) -> None:
     if not ok:
         issue(f"failed to write {vmask}")
         return
-    if not cdo("per-variable mask Germany crop", [f"sellonlatbox,{BOX}"], [vmask], vger):
+    if not cdo(f"per-variable mask {cfg.region} crop", [f"sellonlatbox,{cfg.crop_box}"], [vmask], vger):
         issue(f"failed to write {vger}")
     clean_axes(vmask)
     clean_axes(vger)
@@ -1017,8 +1052,8 @@ class YearJob:
         self.c, self.year, self.pre = cfg, year, f"[{year}]"
         t = cfg.tmp_dir
         self.in005 = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_005deg_clean.nc"
-        self.inGER = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_gerbox_005deg.nc"
-        self.inGM = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}_germ_005deg.nc"
+        self.inGER = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}{cfg.reg_sfx}box_005deg.nc"
+        self.inGM = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}{cfg.reg_sfx}m_005deg.nc"
         if cfg.der_mode:
             self.der_in = t / f"cerra_{cfg.var}_from_{cfg.rv1}_{cfg.rv2}_{year}_native.nc"
         elif cfg.depth_avg:
@@ -1064,10 +1099,11 @@ class YearJob:
     def suffixes(self) -> list[str]:
         c = self.c
         coarse = [s for s, _ in c.coarse_grids()]
+        r = c.reg_sfx
         if c.ger_only:
-            s = ["_ger"] + [f"_ger{x}" for x in coarse]
+            s = [r] + [f"{r}{x}" for x in coarse]
         else:
-            s = ["", "_ger"] + coarse + [f"_ger{x}" for x in coarse]
+            s = ["", r] + coarse + [f"{r}{x}" for x in coarse]
         return s
 
     def prod_files(self, pid: str) -> list[Path]:
@@ -1332,8 +1368,9 @@ class YearJob:
 
         # step 1b: germany-only crops of the intermediate
         if c.ger_only:
-            self.log(f"step 1b: crop intermediate (box {BOX} / margin {GMCROP})")
-            for what, box, out in (("Germany box", BOX, self.inGER), ("Germany margin", GMCROP, self.inGM)):
+            self.log(f"step 1b: crop intermediate (box {c.crop_box} / margin {c.margin_box})")
+            for what, box, out in ((f"{c.region} box", c.crop_box, self.inGER),
+                                   (f"{c.region} margin", c.margin_box, self.inGM)):
                 rm(out)
                 if not cdo(f"crop intermediate to {what}", [f"sellonlatbox,{box}"], [self.in005], out, self.pre):
                     self.issue(f"step 1b failed ({what})")
@@ -1347,7 +1384,7 @@ class YearJob:
         # step 2: temporal products on 0.05deg
         for p in prods:
             if c.ger_only:
-                ok_all &= self.make(p.id, p.expts, "_ger", f"step 2: {p.id} Germany 0.05deg",
+                ok_all &= self.make(p.id, p.expts, c.reg_sfx, f"step 2: {p.id} {c.region} 0.05deg",
                                     [p.op, *mfine], [self.inGER])
             else:
                 ok_all &= self.make(p.id, p.expts, "", f"step 2: {p.id} 0.05deg",
@@ -1371,7 +1408,7 @@ class YearJob:
         # step 4: Germany crops (non germany-only)
         if not c.ger_only:
             for p in prods:
-                pairs = [("_ger", "")] + [(f"_ger{suf}", suf) for suf, _ in c.coarse_grids()]
+                pairs = [(c.reg_sfx, "")] + [(f"{c.reg_sfx}{suf}", suf) for suf, _ in c.coarse_grids()]
                 for suf, base in pairs:
                     if self.prod_done(p.id, suf, p.expts):
                         continue
@@ -1381,7 +1418,7 @@ class YearJob:
                         ok_all = False
                         continue
                     ok_all &= self.make(p.id, p.expts, suf, f"step 4: {p.id}{suf}",
-                                        [f"sellonlatbox,{BOX}"], [s])
+                                        [f"sellonlatbox,{c.crop_box}"], [s])
 
         # step 5: residual targets (0.1deg minus the blocky 2deg value)
         if c.residual:
@@ -1413,7 +1450,7 @@ class YearJob:
                     rm(f)
             if c.der_mode == "uv":
                 for p in prods:
-                    for suf in ("", "_1deg", "_2deg", "_ger", "_ger_1deg", "_ger_2deg"):
+                    for suf in ("", "_1deg", "_2deg", c.reg_sfx, f"{c.reg_sfx}_1deg", f"{c.reg_sfx}_2deg"):
                         rm(self.work_path(p.id, suf))
             self.log(f"================= year ok in {fmt_elapsed(time.time() - t0)} =================")
         else:
@@ -1616,9 +1653,9 @@ class YearJob:
         get a residual too. The subtracted base is written next to the residual
         (*_coarsebase.nc) for notebooks/add_coarse_back.py."""
         c, y = self.c, self.year
-        if not c.with01 or c.no_lowres:
-            self.issue("--residual needs the 0.1deg (--01deg) and the 2deg products "
-                       "(no --no-lowres)")
+        if not c.fine or c.no_lowres:
+            self.issue("--residual needs the fine grid (--fine-grid / --01deg) and the "
+                       "2deg products (no --no-lowres)")
             return False
         if c.der_mode == "uv":
             self.issue("--residual is not supported with --uv-from -- skipped")
@@ -1627,12 +1664,12 @@ class YearJob:
         for p in prods:
             if p.id not in ("dm", "dx", "dn"):
                 continue
-            hr = self.work_path(p.id, "_ger_01deg")
-            lo = self.work_path(p.id, "_ger_2deg")
+            hr = self.work_path(p.id, f"{c.reg_sfx}{c.fine}")
+            lo = self.work_path(p.id, f"{c.reg_sfx}_2deg")
             var = self.prod_var(p.id)
             key = f"{var}_res"
             mk(c.base / key)
-            out = c.base / key / f"cerra_{self.out_pid(p.id)}_{key}_{y}_{c.tag}_ger_01deg.nc"
+            out = c.base / key / f"cerra_{self.out_pid(p.id)}_{key}_{y}_{c.tag}{c.reg_sfx}{c.fine}.nc"
             base = out.with_name(out.name[:-3] + "_coarsebase.nc")
             name = (None if dry() else first_name(hr)) or var
             if self.done(out, p.expts) and self.done(base, p.expts):
@@ -1652,17 +1689,21 @@ class YearJob:
     def residual_masks(self, var: str, key: str, res_name: str) -> None:
         """copy the filled (per year) and steady masks of var for its residual
         key, renaming the field; they are written by 2a_grid_change_cerra_ger.py"""
-        mdir = Path(os.environ.get("CERRA_TRAIN_MASK_DIR", self.c.base / "mask"))
-        pairs = ((mdir / f"cerra_dm_{var}_{self.year}_ger_filled_mask_01deg.nc",
-                  mdir / f"cerra_dm_{key}_{self.year}_ger_filled_mask_01deg.nc"),
-                 (mdir / f"cerra_dm_{var}_ger_steady_mask_01deg.nc",
-                  mdir / f"cerra_dm_{key}_ger_steady_mask_01deg.nc"))
-        for src, dst in pairs:
+        c = self.c
+        mdir = Path(os.environ.get("CERRA_TRAIN_MASK_DIR", c.base / "mask"))
+        pairs = [(mdir / f"cerra_dm_{var}_{self.year}{c.reg_sfx}_filled_mask{c.fine}.nc",
+                  mdir / f"cerra_dm_{key}_{self.year}{c.reg_sfx}_filled_mask{c.fine}.nc", True)]
+        # steady masks: default (Germany) and, when present, the box-land variant
+        for ssfx, required in (("", True), ("_boxland", False)):
+            pairs.append((mdir / f"cerra_dm_{var}{c.reg_sfx}{ssfx}_steady_mask{c.fine}.nc",
+                          mdir / f"cerra_dm_{key}{c.reg_sfx}{ssfx}_steady_mask{c.fine}.nc", required))
+        for src, dst, required in pairs:
             if dst.exists() and not self.c.force_data:
                 continue
             if not dry() and not src.exists():
-                self.issue(f"mask {src} missing -- run 2a_grid_change_cerra_ger.py for "
-                           f"{var} first, then rerun with --residual")
+                if required:
+                    self.issue(f"mask {src} missing -- run 2a_grid_change_cerra_ger.py for "
+                               f"{var} first, then rerun with --residual")
                 continue
             src_name = (None if dry() else first_name(src)) or var
             cdo(f"step 5: mask {dst.name}", [f"chname,{src_name},{res_name}"], [src], dst,
@@ -1672,7 +1713,7 @@ class YearJob:
     def coarse_ger_only(self, p: Prod, mgm: list) -> bool:
         c, y = self.c, self.year
         coarse = c.coarse_grids()
-        sufs = [f"_ger{suf}" for suf, _ in coarse]
+        sufs = [f"{c.reg_sfx}{suf}" for suf, _ in coarse]
         if sufs and all(self.prod_done(p.id, s, p.expts) for s in sufs):
             self.log(f"   step 3: {p.id} ger coarse products exist and complete -- skipped")
             return True
@@ -1685,9 +1726,9 @@ class YearJob:
         ok = cdo(f"{p.id} margin product on 0.05deg", [p.op, *mgm], [self.inGM], gm, self.pre)
         for (suf, g), full in zip(coarse, fulls):
             if not (cdo(f"{p.id} remap to {suf}", [f"remap{c.remap},{g}"], [gm], full, self.pre)
-                    and cdo(f"{p.id} Germany crop ({suf})", [f"sellonlatbox,{BOX}"], [full],
-                            self.work_path(p.id, f"_ger{suf}"), self.pre)
-                    and self.finalize(p.id, f"_ger{suf}")):
+                    and cdo(f"{p.id} {c.region} crop ({suf})", [f"sellonlatbox,{c.crop_box}"], [full],
+                            self.work_path(p.id, f"{c.reg_sfx}{suf}"), self.pre)
+                    and self.finalize(p.id, f"{c.reg_sfx}{suf}")):
                 ok = False
         for t in tmps:
             rm(t)
@@ -1724,7 +1765,23 @@ def parse_args() -> tuple[Cfg, int]:
                          "temperature; same grids/crops, naming rule and directory "
                          "('min' appended: t2m -> $BASE/t2min/cerra_dm_t2min_*) and "
                          "skip rules as --daymax")
-    ap.add_argument("--germany-only", action="store_true")
+    ap.add_argument("--germany-only", "--region-only", dest="germany_only", action="store_true",
+                    help="produce ONLY the regional products (*_<region>*), remapping the "
+                         "coarse grids from the box plus --margin")
+    ap.add_argument("--region", default="ger", metavar="NAME",
+                    help="name of the regional crop, file suffix _<NAME> (default ger)")
+    ap.add_argument("--box", default="", metavar="LON1,LON2,LAT1,LAT2",
+                    help="crop box of --region (default: the Germany box 4,16,46,56 for ger). "
+                         "Use whole 2deg cells (even lon/lat edges) so the coarse cells align, "
+                         "e.g. --region ceu --box 0,24,42,58")
+    ap.add_argument("--margin", type=float, default=3.0,
+                    help="margin in degrees around --box used as the source of the coarse "
+                         "remaps in --region-only mode (default 3)")
+    ap.add_argument("--fine-grid", default="", metavar="SUFFIX",
+                    help="ALSO write products on an extra fine grid, e.g. 0125deg "
+                         "(cerra_*_<SUFFIX> / ..._<region>_<SUFFIX> variants); needs "
+                         "europe_<SUFFIX>.txt in CERRA_GRID_DIR. --01deg is the same as "
+                         "--fine-grid 01deg")
     ap.add_argument("--uv-from", metavar="SPD,DIR")
     ap.add_argument("--dewpoint-from", metavar="RH,T")
     ap.add_argument("--depth-average", action="store_true",
@@ -1883,6 +1940,16 @@ def parse_args() -> tuple[Cfg, int]:
     if a.split_from and mode:
         die("--split-from is only supported in direct / depth-average modes")
 
+    fine = a.fine_grid.strip().lstrip("_")
+    if a.with01:
+        if fine and fine != "01deg":
+            die("--01deg and --fine-grid name different grids")
+        fine = "01deg"
+    fine = f"_{fine}" if fine else ""
+    if a.box and len(a.box.split(",")) != 4:
+        die("--box needs LON1,LON2,LAT1,LAT2")
+    if a.region != "ger" and not a.box:
+        die(f"--region {a.region} needs --box LON1,LON2,LAT1,LAT2")
     base = Path(os.environ.get("CERRA_BASE", "/work/uo1075/u244085/cerra_data"))
     lsm = a.lsm or Path(os.environ.get("CERRA_LSM_FILE",
                         base / "download/cerra_subdaily_land_sea_mask_2005_temporary.nc"))
@@ -1896,7 +1963,8 @@ def parse_args() -> tuple[Cfg, int]:
         mask_dir=Path(os.environ.get("CERRA_MASK_DIR", base / "masks")),
         remap=remap, s1_bil=a.step1_remapbil,
         land_only=a.land_only, mask_only=a.mask_only, ger_only=a.germany_only,
-        with01=a.with01, residual=a.residual,
+        with01=a.with01, fine=fine, residual=a.residual,
+        region=a.region, box=a.box, margin=a.margin,
         subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, no_lowres=a.no_lowres,
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
@@ -1927,7 +1995,7 @@ def main() -> int:
          f"interval_h={cfg.interval_h} ger_only={cfg.ger_only} derived={cfg.der_mode or 'none'} "
          f"depth_avg={cfg.depth_avg}{f' weights={cfg.dw}' if cfg.dw else ''}"
          f"{f' out_var={cfg.out_var}' if cfg.out_var != cfg.var else ''} "
-         f"with01={cfg.with01} "
+         f"fine={cfg.fine or '-'} region={cfg.region} box={cfg.crop_box} "
          f"force_data={cfg.force_data} force_mask={cfg.force_mask} thr={cfg.lsm_thr} "
          f"orog={'off' if not cfg.orog_on else f'max{cfg.orog_max:g}m (mask files only)'} "
          f"zip={os.environ.get('CERRA_ZIP') or 'off'} "
