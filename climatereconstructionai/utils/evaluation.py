@@ -13,7 +13,7 @@ import properscoring as ps
 from .netcdfchecker import reformat_dataset
 from .netcdfloader import load_steadymask, input_month_mask
 from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types
-from .sampling import sample_members
+from .sampling import sample_members, sample_gaussian
 from .plotdata import plot_data
 from .. import config as cfg
 from tqdm import tqdm
@@ -288,6 +288,9 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             sigma_norm = data_dict["output"][:, -len(gauss_channels):].to(torch.device("cpu"))
             data_dict["output"] = data_dict["output"][:, :-len(gauss_channels)]
 
+        # --write-sample: one random draw per target in physical units
+        data_dict["sample"] = {} if getattr(cfg, "write_sample", False) else None
+
         data_dict["hurdle_params"] = None
         if getattr(model, "hurdle_head", None) is not None:
             layout = model.hurdle_layout
@@ -307,6 +310,11 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                 data_dict["hurdle_params"][c] = torch.stack(
                     [torch.sigmoid(logit_p), k, mu], dim=1
                 ).float().cpu().clone()
+                if data_dict["sample"] is not None:
+                    data_dict["sample"][c] = sample_members(
+                        logit_p.unsqueeze(1), k.unsqueeze(1), mu.unsqueeze(1), n_members=1,
+                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0),
+                    )[0, :, 0].float().cpu().clone()
                 if n_members > 1:
                     members = sample_members(
                         logit_p.unsqueeze(1), k.unsqueeze(1), mu.unsqueeze(1),
@@ -382,6 +390,24 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                 elif steady_mask is not None:
                     s[:, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
                 data_dict["gauss_params"][c] = s
+                if data_dict["sample"] is not None:
+                    # draw in normalized units around the (constrained) mean;
+                    # denormalized below together with the output
+                    mu_n = data_dict["output"][:, c].float().cpu()
+                    data_dict["sample"][c] = sample_gaussian(
+                        mu_n.unsqueeze(1), sigma_norm[:, k].float().unsqueeze(1),
+                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0))[:, 0].clone()
+                    data_dict["sample"][c] = (
+                        data_dict["sample"][c] * float(data_stats["std"][s_idx + c])
+                        + float(data_stats["mean"][s_idx + c])
+                        if cfg.normalize_data and data_stats is not None
+                        else data_dict["sample"][c])
+        if data_dict["sample"]:
+            for c, smp in data_dict["sample"].items():
+                if channel_masks is not None:
+                    smp[:, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    smp[:, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
 
         # === CORRECTED: Blend FIRST in normalized space, THEN denormalize ===
         data_dict["infilled"] = 1 - data_dict["mask"]
@@ -552,6 +578,22 @@ def create_outputs(
                 "Hurdle-gamma parameters from CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
             )
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # --write-sample: one draw per target, same variable name as the output
+        # so it can be evaluated like an output file -> <eval_path>_sample.nc
+        samples = data_dict.get("sample")
+        if samples and j in samples:
+            rootname = "{}_sample".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            ds = xr_dss[i_data][1].copy()
+            ds[data_type] = xr.DataArray(samples[j].numpy(), dims=xr_dss[i_data][2],
+                                         coords=xr_dss[i_data][3])
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds = reformat_dataset(xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format)
+            ds.attrs["history"] = ("One random draw from the CRAI predictive "
+                                   "distribution (--write-sample)\n")
             ds.to_netcdf(output_names[rootname][i_model][-1])
 
         # Gaussian targets: sigma of the predictive distribution (the mean is

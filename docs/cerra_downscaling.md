@@ -14,7 +14,8 @@ Contents
 6. [Asymmetric U-Net and terrain fields](#6-asymmetric-u-net-and-terrain-fields)
 7. [Gaussian head](#7-gaussian-head)
 8. [Domain: Central Europe at 0.125°](#8-domain-central-europe-at-0125)
-9. [Workflow overview](#9-workflow-overview)
+9. [Options from the reference implementation; paper U-Net baseline](#9-options-from-the-reference-implementation-paper-u-net-baseline)
+10. [Workflow overview](#10-workflow-overview)
 
 ---
 
@@ -431,7 +432,61 @@ script's mask file regardless.
 `AsymmetricNet` prints its stage grids at construction and flags stages that
 are not integer multiples of the coarse grid.
 
-## 9. Workflow overview
+## 9. Options from the reference implementation; paper U-Net baseline
+
+Compared with the reference code of the Spain intercomparison
+(deep4downscaling: `UnetTas`/`UnetPr`, `NLLGaussianLoss`, `NLLBerGammaLoss`,
+`compute_preds_*`), a few choices differed. They are now options; the generator's
+`hurdle` and `gauss` methods switch the recommended ones on.
+
+| option | reference behaviour | default here |
+|---|---|---|
+| `--hurdle-loss-weighting joint\|balanced` | exact joint NLL: mean over all pixels of Bernoulli + wet·gamma | `joint` (the previous behaviour was `balanced`: gamma term averaged over wet pixels only, ≈ 1/wet-fraction upweighting) |
+| `--hurdle-shift` | gamma fitted to the excess over the wet threshold, threshold added back when sampling | off (generator: on) |
+| `--hurdle-k-min` | no floor on the gamma shape | 0.5 (needed by the Wilson–Hilferty sampler); lower it with `--hurdle-sampler exact` |
+| `--hurdle-sampler wh\|exact` | independent exact gamma draws | `wh` (spatially correlated copula); `exact` for any k, no amount correlation |
+| `--write-sample` | predictions are single random draws | off; on: `<name>_sample.nc`, one draw per target (hurdle member or μ + σ·correlated noise), same variable name as the output so the 4a script can evaluate it |
+
+Why the sample file matters: the reference evaluates single draws, our output
+file is the mean (p·μ or the member mean). Means score well on RMSE and
+correlation and badly on variance and extremes; draws the other way round.
+Evaluate both.
+
+To reproduce a hurdle training from before this change exactly, pass
+`--hurdle-loss-weighting balanced` (and `--hurdle-head conv1`).
+
+### `--paper-unet`: the reference U-Net as a baseline
+
+`model/paper_unet.py` ports `UnetTas`/`UnetPr` onto the repository's data
+layout (same inputs as `--asymmetric`: statics first, predictors on their 2°
+grid): UnitConv (2× conv + BN + ReLU) encoder with 3 max-pooling levels
+(64/128/256/512), transposed-conv decoder with skips, super-resolution tail of
+doublings without skips, 1×1 output conv, then the shared output head (so the
+hurdle/Gaussian heads and the temperature constraints apply). The reference
+uses no statics and no time window: `--paper-unet-statics` adds the statics
+(pooled at the coarse grid and before the output layer); with `--lstm-steps`
+the `--recurrent-steps` step is used. Options: `--paper-unet-base`,
+`--paper-unet-levels`, `--paper-unet-kernel`, `--paper-unet-no-batch-norm`,
+`--paper-unet-upsample-conv`. Examples: `tp-ceu0125-daily-hurdle-paper`,
+`t2m-td-ceu0125-daily-gauss-paper`.
+
+Using the reference code directly instead would lose the static fields, the
+time window, the joint targets with Td ≤ T, the masks and the whole
+QDM/loader/evaluation chain; the port gives the published architecture the
+same inputs and metrics as the other two nets.
+
+### Asymmetric net options modelled on it
+
+`--asym-min-channels` (default 64, the reference tail width),
+`--asym-double-conv` (second 3×3 block per decoder stage), `--asym-pad-pow2`
+(zero-pad the coarse grid to powers of two for the encoder, mask 0, so small
+boxes allow more levels), `--asym-static-features N` (learned features per
+pyramid level instead of raw pooled statics). The examples switch all of them on.
+
+Not ported: the `Asym` loss of Doury et al. (2024) for deterministic
+precipitation (L1 + climatological-CDF² penalty on underestimation).
+
+## 10. Workflow overview
 
 ```
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]

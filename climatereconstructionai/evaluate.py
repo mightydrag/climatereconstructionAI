@@ -2,6 +2,7 @@ import os
 
 from .model.net import CRAINet
 from .model.asymmetric_net import AsymmetricNet
+from .model.paper_unet import PaperUNet
 from .utils.evaluation import (
     infill,
     get_batch_size,
@@ -138,11 +139,15 @@ def evaluate(arg_file=None, prog_func=None):
         # the remaining inputs the fusion stream (possibly on a coarser grid)
         n_highres = n_highres_inputs()
         n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
-        if getattr(cfg, "asymmetric", False):
-            # asymmetric U-Net: encoder on the coarse predictor grid, static
-            # high-resolution fields as the decoder's skip pyramid
-            assert n_fusion > 0, "--asymmetric needs coarse predictors after the statics"
-            model = AsymmetricNet(
+        if getattr(cfg, "asymmetric", False) or getattr(cfg, "paper_unet", False):
+            # asymmetric U-Net (encoder on the coarse predictor grid, static
+            # high-resolution fields as the decoder's skip pyramid) or the
+            # reference U-Net of the Spain intercomparison; same constructor
+            assert n_fusion > 0, "--asymmetric/--paper-unet need coarse predictors after the statics"
+            assert not (getattr(cfg, "asymmetric", False) and getattr(cfg, "paper_unet", False)), (
+                "--asymmetric and --paper-unet are mutually exclusive")
+            net_cls = PaperUNet if getattr(cfg, "paper_unet", False) else AsymmetricNet
+            model = net_cls(
                 img_size=image_sizes[0],
                 coarse_img_size=image_sizes[n_highres],
                 in_channels_static=n_highres * cfg.n_channel_steps,

@@ -130,12 +130,16 @@ METHODS = {
                             hurdle_head="direct",      # p, k, mu straight from the decoder;
                                                        # explicit -> new run names, so runs
                                                        # with the old 1x1-conv head are kept
+                            hurdle_loss_weighting="joint",   # exact joint NLL (reference code)
+                            hurdle_shift=True,         # gamma on the excess over the threshold
+                            write_sample=True,         # eval: one random draw -> *_sample.nc
                             hurdle_threshold=0.1,      # mm
                             hurdle_sigma_px=6,         # 60 km at 0.1 deg
                             n_ensemble_members=10),
     # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
     # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
-    "gauss":           dict(loss_criterion=16, lambda_loss=None, gauss_data_types=TARGET),
+    "gauss":           dict(loss_criterion=16, lambda_loss=None, gauss_data_types=TARGET,
+                            write_sample=True),
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
@@ -327,7 +331,8 @@ EXPERIMENTS = {
                    "geopot700", "geopot500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4),
+            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
     # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
     # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
     "tp-ceu0125-daily-hurdle-asym":
@@ -336,7 +341,21 @@ EXPERIMENTS = {
             box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
             asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
-            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4),
+            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
+    # published baseline: the Spain-intercomparison U-Net (model/paper_unet.py) on the
+    # same inputs; predictors only (paper_unet_statics=True adds the statics)
+    "tp-ceu0125-daily-hurdle-paper":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ceu0125", method="hurdle", window=None, input_grid="native",
+            static=["orography"], steady_region="boxland", hurdle_head="features",
+            paper_unet=True),
+    "t2m-td-ceu0125-daily-gauss-paper":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ceu0125", method="gauss", window=None, input_grid="native",
+            static=["orography"], steady_region="boxland", paper_unet=True,
+            dewpoint_depression="dewpoint,2t"),
     "tres-ger-daily-asym":
         exp(["t2max_res", "t2min_res", "dewpoint_res"],
             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],

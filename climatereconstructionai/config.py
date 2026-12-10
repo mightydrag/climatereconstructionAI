@@ -639,6 +639,34 @@ def set_common_args():
         "--gnn-layers",
     )
     arg_parser.add_argument(
+        "--paper-unet",
+        action="store_true",
+        help="Reference U-Net of the Spain downscaling intercomparison "
+        "(model/paper_unet.py: UnitConv/maxpool encoder, transposed-conv "
+        "decoder, super-resolution tail without skips) on the same data layout "
+        "as --asymmetric (statics first, predictors on their coarse grid). "
+        "Baseline; plain convolutions, no time window (the --recurrent-steps "
+        "step of the window is used)",
+    )
+    arg_parser.add_argument(
+        "--paper-unet-statics",
+        action="store_true",
+        help="--paper-unet: use the high-resolution statics (pooled at the coarse "
+        "grid and concatenated before the output layer); off = the reference "
+        "model, predictors only",
+    )
+    arg_parser.add_argument("--paper-unet-base", type=int, default=64,
+                            help="--paper-unet: channels of the first level (default 64)")
+    arg_parser.add_argument("--paper-unet-levels", type=int, default=3,
+                            help="--paper-unet: number of max-pooling levels (default 3)")
+    arg_parser.add_argument("--paper-unet-kernel", type=int, default=3,
+                            help="--paper-unet: kernel size of UnitConv (default 3)")
+    arg_parser.add_argument("--paper-unet-no-batch-norm", action="store_true",
+                            help="--paper-unet: UnitConv without BatchNorm")
+    arg_parser.add_argument("--paper-unet-upsample-conv", action="store_true",
+                            help="--paper-unet: nearest upsampling + 3x3 conv instead of "
+                                 "transposed convolutions")
+    arg_parser.add_argument(
         "--asym-encoder-layers",
         type=int,
         default=1,
@@ -660,6 +688,34 @@ def set_common_args():
         help="--asymmetric: channels at the coarse bottleneck (encoder, "
         "bottleneck and coarse decoder scale from it). The coarse grid is "
         "small, so this can exceed --conv-factor cheaply. Default: --conv-factor",
+    )
+    arg_parser.add_argument(
+        "--asym-min-channels",
+        type=int,
+        default=64,
+        help="--asymmetric: minimum channel width of the upsampling stages "
+        "(channels halve per stage down to this; default 64)",
+    )
+    arg_parser.add_argument(
+        "--asym-double-conv",
+        action="store_true",
+        help="--asymmetric: a second stride-1 3x3 block after every decoder "
+        "stage (two convolutions per stage as in the reference U-Net)",
+    )
+    arg_parser.add_argument(
+        "--asym-pad-pow2",
+        action="store_true",
+        help="--asymmetric: zero-pad the coarse grid to the next powers of two "
+        "for the encoder (mask 0, ignored by the partial convolutions), so small "
+        "boxes can use more encoder levels; cropped back before upsampling",
+    )
+    arg_parser.add_argument(
+        "--asym-static-features",
+        type=int,
+        default=0,
+        help="--asymmetric: number of learned feature maps (one 3x3 conv + "
+        "LeakyReLU per level) computed from the pooled statics and used as the "
+        "decoder skip input instead of the raw pooled fields (0 = raw fields)",
     )
     arg_parser.add_argument(
         "--asym-up-layers",
@@ -847,6 +903,47 @@ def set_common_args():
         type=float,
         default=1e-3,
         help="Lower bound of sigma in normalized units (Gaussian head)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-loss-weighting",
+        choices=("joint", "balanced"),
+        default="joint",
+        help="Hurdle-gamma loss: 'joint' (default) is the exact joint NLL, the "
+        "mean over all pixels of Bernoulli term + wet * gamma term (as in the "
+        "Bernoulli-gamma reference implementations); 'balanced' averages the "
+        "Bernoulli term over all pixels and the gamma term over the wet pixels "
+        "only (the previous behaviour, upweights the amount term by ~1/wet fraction)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-shift",
+        action="store_true",
+        help="Hurdle-gamma: fit the gamma to the excess over --hurdle-threshold "
+        "(amount - threshold) and add the threshold back when sampling, so the "
+        "amount distribution starts at the wet threshold",
+    )
+    arg_parser.add_argument(
+        "--hurdle-k-min",
+        type=float,
+        default=0.5,
+        help="Floor of the gamma shape k of the hurdle head (softplus + k_min). "
+        "0.5 keeps the Wilson-Hilferty sampler accurate; use a lower value (e.g. "
+        "0.05) with --hurdle-sampler exact for very skewed amounts",
+    )
+    arg_parser.add_argument(
+        "--hurdle-sampler",
+        choices=("wh", "exact"),
+        default="wh",
+        help="Amount sampler of the hurdle head: 'wh' (default) Wilson-Hilferty "
+        "quantile of a spatially correlated Gaussian copula; 'exact' independent "
+        "exact gamma draws per cell (any k, no spatial correlation of the amounts)",
+    )
+    arg_parser.add_argument(
+        "--write-sample",
+        action="store_true",
+        help="Evaluation: also write ONE random draw from the predictive "
+        "distribution per target (<name>_sample.nc): hurdle head -> one "
+        "copula member, Gaussian head -> mu + sigma * correlated noise. Use it "
+        "for variance, quantiles and extremes; the output file holds the mean",
     )
     arg_parser.add_argument(
         "--hurdle-threshold",

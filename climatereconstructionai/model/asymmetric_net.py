@@ -31,7 +31,14 @@ stream. Supported: --lstm-steps (ConvLSTM in every block), --hurdle-head,
 the coarse bottleneck). Not supported: --attention, --time-pooling.
 Channels: the coarse side (encoder, bottleneck, coarse decoder) uses
 --asym-coarse-factor channels at the bottleneck (default --conv-factor); it is
-cheap there, so it can be larger than the fine side.
+cheap there, so it can be larger than the fine side. The upsampling stages halve
+the channels down to --asym-min-channels (default 64, the tail width of the
+reference U-Net). Options modelled on the reference U-Net of the Spain
+intercomparison: --asym-double-conv (a second 3x3 block per stage),
+--asym-pad-pow2 (zero-pad the coarse grid to powers of two for the encoder, with
+mask 0 so the partial convolutions ignore the padding) and
+--asym-static-features N (a learned 3x3 conv per level on the pooled statics
+instead of the raw pooled fields as skip input).
 """
 import torch
 import torch.nn as nn
@@ -63,9 +70,13 @@ class AsymmetricNet(CRAINet):
         out_channels=1,
         bounds=None,
         target_stats=None,
-        min_channels=16,
+        min_channels=None,
     ):
         nn.Module.__init__(self)
+        min_channels = int(getattr(cfg, "asym_min_channels", 64) or 64) if min_channels is None else min_channels
+        self.double_conv = bool(getattr(cfg, "asym_double_conv", False))
+        self.pad_pow2 = bool(getattr(cfg, "asym_pad_pow2", False))
+        self.static_features = int(getattr(cfg, "asym_static_features", 0) or 0)
         assert not cfg.attention, "--asymmetric does not support --attention"
         assert not getattr(cfg, "time_pooling", None), (
             "--asymmetric does not support --time-pooling"
@@ -97,8 +108,14 @@ class AsymmetricNet(CRAINet):
         self.n_enc, self.n_up = n_enc, n_up
 
         # ---- encoder on the coarse grid: block 0 stride 1, then stride 2 ----
+        # with --asym-pad-pow2 the encoder works on the coarse grid zero-padded
+        # to the next powers of two (mask 0 in the padding), cropped back after
+        # the coarse decoder
+        self.enc_size = self.coarse_size
+        if self.pad_pow2:
+            self.enc_size = tuple(1 << max(1, (s - 1).bit_length()) for s in self.coarse_size)
         # output size and channels per encoder block
-        enc_sizes = [self.coarse_size]
+        enc_sizes = [self.enc_size]
         for i in range(1, n_enc):
             enc_sizes.append(encoder_level_size(enc_sizes[-1], 1))
         enc_out = [max(min_channels, conv_factor // (2 ** (n_enc - 1 - i))) for i in range(n_enc)]
@@ -110,7 +127,7 @@ class AsymmetricNet(CRAINet):
                 "in_channels": enc_in[i],
                 "out_channels": enc_out[i],
                 "skip_channels": 0,
-                "img_size": list(enc_sizes[i - 1] if i else self.coarse_size),
+                "img_size": list(enc_sizes[i - 1] if i else self.enc_size),
                 "rec_size": list(enc_sizes[i]),
             }
             encoder.append(
@@ -161,9 +178,25 @@ class AsymmetricNet(CRAINet):
             ch = enc_out[skip_level]
         self.decoder_coarse = nn.ModuleList(decoder_coarse)
 
+        # second 3x3 block per coarse decoder stage (--asym-double-conv)
+        self.decoder_coarse_extra = nn.ModuleList([
+            EncoderBlock(conv_config={"bn": True, "in_channels": enc_out[n_enc - 2 - j],
+                                      "out_channels": enc_out[n_enc - 2 - j], "skip_channels": 0,
+                                      "img_size": list(enc_sizes[n_enc - 2 - j]),
+                                      "rec_size": list(enc_sizes[n_enc - 2 - j])},
+                         kernel=(3, 3), stride=(1, 1), activation=nn.ReLU())
+            for j in range(n_enc - 1)
+        ]) if self.double_conv else None
+
         # ---- upsampling decoder with the static pyramid as skips ----
         self.up_sizes = [encoder_level_size(self.target_size, n_up - 1 - s) for s in range(n_up)]
-        decoder_up = []
+        skip_ch = self.static_features or in_channels_static
+        # learned static features per level (--asym-static-features)
+        self.static_feat = nn.ModuleList([
+            nn.Sequential(nn.Conv2d(in_channels_static, skip_ch, 3, padding=1), nn.LeakyReLU())
+            for _ in range(n_up)
+        ]) if self.static_features else None
+        decoder_up, decoder_up_extra = [], []
         in_size = self.coarse_size
         for s in range(n_up):
             last = s == n_up - 1
@@ -172,10 +205,16 @@ class AsymmetricNet(CRAINet):
                 "bn": not last,
                 "in_channels": ch,
                 "out_channels": out_ch,
-                "skip_channels": cfg.skip_layers * in_channels_static,
+                "skip_channels": cfg.skip_layers * skip_ch,
                 "img_size": list(self.up_sizes[s]),
                 "rec_size": list(in_size),
             }
+            if self.double_conv and not last:
+                decoder_up_extra.append(EncoderBlock(
+                    conv_config={"bn": True, "in_channels": out_ch, "out_channels": out_ch,
+                                 "skip_channels": 0, "img_size": list(self.up_sizes[s]),
+                                 "rec_size": list(self.up_sizes[s])},
+                    kernel=(3, 3), stride=(1, 1), activation=nn.ReLU()))
             if last:
                 activation = nn.LeakyReLU() if self.hurdle_head_mode == "features" else None
             else:
@@ -187,14 +226,19 @@ class AsymmetricNet(CRAINet):
             ch = out_ch
             in_size = self.up_sizes[s]
         self.decoder_up = nn.ModuleList(decoder_up)
+        self.decoder_up_extra = nn.ModuleList(decoder_up_extra) if self.double_conv else None
 
         # report the stage grids: a stage whose size is an integer multiple of
         # the coarse grid keeps the coarse cell boundaries aligned with the
         # pooled statics (e.g. 2 deg -> 0.125 deg: 12x8 -> 24x16 -> ... -> 192x128)
-        print("AsymmetricNet: coarse grid {}x{}, encoder {} block(s) {}, bottleneck {} "
-              "block(s) + {} GNN layer(s), {} channels".format(
-                  *self.coarse_size, n_enc, [f"{h}x{w}" for h, w in enc_sizes], n_mid,
-                  self.gnn_layers, enc_out[-1]))
+        print("AsymmetricNet: coarse grid {}x{}{}, encoder {} block(s) {}, bottleneck {} "
+              "block(s) + {} GNN layer(s), {} channels; double conv {}, static features {}, "
+              "min channels {}".format(
+                  *self.coarse_size,
+                  f" padded to {self.enc_size[0]}x{self.enc_size[1]}" if self.pad_pow2 else "",
+                  n_enc, [f"{h}x{w}" for h, w in enc_sizes], n_mid,
+                  self.gnn_layers, enc_out[-1], self.double_conv,
+                  self.static_features or "raw", min_channels))
         for s, (h, w) in enumerate(self.up_sizes):
             aligned = h % self.coarse_size[0] == 0 and w % self.coarse_size[1] == 0
             print("  up stage {}: {}x{} ({})".format(
@@ -220,6 +264,10 @@ class AsymmetricNet(CRAINet):
         # encoder input: predictors + statics pooled to the coarse grid
         x = torch.cat([coarse, _pool(static, self.coarse_size)], dim=2)
         m = torch.cat([coarse_mask, _pool(static_mask, self.coarse_size, is_mask=True)], dim=2)
+        if self.pad_pow2:
+            ph, pw = self.enc_size[0] - hc, self.enc_size[1] - wc
+            x = F.pad(x, (0, pw, 0, ph))
+            m = F.pad(m, (0, pw, 0, ph))          # mask 0: the padding is ignored
         hs, hs_mask, states = [], [], []
         for enc in self.encoder:
             x, m, state = enc(x, m, None)
@@ -240,10 +288,21 @@ class AsymmetricNet(CRAINet):
             level = self.n_enc - 2 - j
             state = states[level + 1] if cfg.recurrent_steps else None
             h, h_mask, _ = dec(h, hs[level], h_mask, hs_mask[level], state)
+            if self.decoder_coarse_extra is not None:
+                h, h_mask, _ = self.decoder_coarse_extra[j](h, h_mask, None)
+        if self.pad_pow2:
+            h, h_mask = h[..., :hc, :wc], h_mask[..., :hc, :wc]
 
         for s, dec in enumerate(self.decoder_up):
             skip = _pool(static, self.up_sizes[s])
             skip_mask = _pool(static_mask, self.up_sizes[s], is_mask=True)
+            if self.static_feat is not None:
+                b, t = skip.shape[:2]
+                skip = self.static_feat[s](skip.reshape(b * t, *skip.shape[2:]))
+                skip = skip.reshape(b, t, *skip.shape[1:])
+                skip_mask = skip_mask.amax(dim=2, keepdim=True).expand(-1, -1, skip.shape[2], -1, -1)
             h, h_mask, _ = dec(h, skip, h_mask, skip_mask, None)
+            if self.decoder_up_extra is not None and s < len(self.decoder_up_extra):
+                h, h_mask, _ = self.decoder_up_extra[s](h, h_mask, None)
 
         return self._apply_output(h, coarse_up=coarse_up)

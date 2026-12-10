@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .. import config as cfg
+
 
 def gauss_sigma(raw, sigma_min=1e-3):
     # Gaussian head (--gauss-data-types): standard deviation from the raw
@@ -46,11 +48,14 @@ class HurdleGammaHead(nn.Module):
     # mode 'conv1' (legacy): a 1x1 conv maps the decoder output (one channel
     #   per target) to the parameters, so all three are affine functions of
     #   the same single channel; kept for old checkpoints.
-    def __init__(self, in_channels, n_hurdle, k_min=0.5, mode="direct"):
+    def __init__(self, in_channels, n_hurdle, k_min=None, mode="direct"):
         super().__init__()
         assert mode in ("direct", "features", "conv1"), mode
         self.n_hurdle = n_hurdle
-        self.k_min = k_min
+        # floor of the gamma shape: 0.5 keeps the Wilson-Hilferty sampler
+        # accurate; lower values (dry sites, very skewed amounts) need
+        # --hurdle-sampler exact
+        self.k_min = float(getattr(cfg, "hurdle_k_min", 0.5) if k_min is None else k_min)
         self.mode = mode
         self.direct = mode == "direct"
         if mode == "conv1":
