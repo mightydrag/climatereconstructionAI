@@ -170,6 +170,12 @@ for tv in "${TARGET_VARS[@]}"; do
         --mask-mode       "${MASK_MODE:-keep}" \
         --point-radius-km "${POINT_RADIUS_KM:-0}" \
         --roc-quantiles   "${ROC_QUANTILES:-0.5,0.9,0.95,0.99}" \
+        --pct-bias-quantiles "${PCT_BIAS_QUANTILES:-0.02,0.5,0.98}" \
+        --pct-bias-norm   "${PCT_BIAS_NORM:-mean}" \
+        --rocss-quantiles "${ROCSS_QUANTILES-0.9}" \
+        --wet-threshold   "${WET_THRESHOLD:-auto}" \
+        --map-thresholds  "${MAP_THRESHOLDS:-}" \
+        --map-threshold-mode "${MAP_THRESHOLD_MODE:-replace}" \
         ${DESEASONALIZE_FLAG}
     then
         echo "=== FAILED target ${tv} ==="

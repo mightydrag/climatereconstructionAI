@@ -314,6 +314,15 @@ POINT_RADIUS_KM="0"                         # Hamburg point stats: >0 pools them
                                             #     0 = only the nearest grid cell (e.g. 50)
 ROC_QUANTILES="0.5,0.9,0.95,0.99"            # reference quantiles for the ROC/AUC/PSS
                                             #     exceedance analysis
+PCT_BIAS_QUANTILES="0.02,0.5,0.98"          # percentile biases P_q(NN) - P_q(ref)
+PCT_BIAS_NORM="mean"                        # mean = divide by the ref. mean (unitless);
+                                            #     none = keep variable units (use for degC)
+ROCSS_QUANTILES="0.9"                       # per-cell ROCSS events ref > P_q(ref); "" = off
+WET_THRESHOLD="auto"                        # rain-frequency metrics: auto = precip only,
+                                            #     1 mm/day; a number forces it; off = never
+MAP_THRESHOLDS=""                           # binary above/below maps, e.g.
+                                            #     "bias=abs:0.5,r2=0.8,spearman=0.9"
+MAP_THRESHOLD_MODE="replace"                # replace = binary only; both = add *_thr.png
 
 # File-name patterns passed to the analysis script (overridable via the
 # environment). Defaults = newest CERRA product naming:
@@ -387,6 +396,8 @@ LOG_FILE="${LOG_DIR}/${JOB_NAME}_%j.log"    # %j -> Slurm job ID
 export PYTHON_SCRIPT PATH_ORIGINAL PATH_NN VAR VAR_FILE YEAR_MIN YEAR_MAX
 export OUTPUT_DIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
+export PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
+export MAP_THRESHOLDS MAP_THRESHOLD_MODE
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
