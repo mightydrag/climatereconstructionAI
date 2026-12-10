@@ -13,8 +13,12 @@
 #   ./submit.sh --config NAME --years 2016 2020        # config + overrides
 #   ./submit.sh --args-file <eval args file>           # config-file mode: the analysis
 #                                                      # script reads variable, paths,
-#                                                      # reference files (last --test-names
-#                                                      # JSON) and mask from the args file
+#                                                      # reference files (per-variable
+#                                                      # --test-names JSON) and mask from
+#                                                      # the args file
+#   ./submit.sh --config <eval args file with --test-names>   # same: --config of an
+#                                                      # eval args file implies
+#                                                      # config-file mode
 #   ./submit.sh --no-config                            # ignore the standard config file
 #   ./submit.sh --var t2m --data-tag <tag> --years 2016 2020   # classic mode
 #
@@ -208,6 +212,14 @@ if [[ -n "${ARGS_FILE}" && ! -f "${ARGS_FILE}" ]]; then
 fi
 if [[ -n "${ARGS_FILE}" ]]; then
     CONFIG_FILE="${ARGS_FILE}"
+fi
+
+# --config pointing at an eval args file (one with --test-names): use it as
+# ARGS_FILE too, so the job runs in config-file mode and the analysis reads
+# the reference/coarse files from the JSON lists instead of name patterns.
+if [[ -z "${ARGS_FILE}" && -n "${CONFIG_FILE}" && -f "${CONFIG_FILE}" ]] \
+   && grep -q "^--test-names[[:space:]]" "${CONFIG_FILE}"; then
+    ARGS_FILE="${CONFIG_FILE}"
 fi
 
 if [[ -n "${CONFIG_FILE}" ]]; then
