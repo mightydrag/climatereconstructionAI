@@ -114,10 +114,13 @@ OPTIONS
                                coarse grids; the land mask is inherited.
     --residual                 ALSO write residual targets: the Germany 0.1deg
                                product MINUS its blocky 2deg value (cdo remapnn
-                               of the _ger_2deg product = the value the model
-                               gets as input), for dm / daymax / daymin:
+                               of the _ger_2deg product, all-sea 2deg cells
+                               filled from the nearest valid cell), for dm /
+                               daymax / daymin:
                                $BASE/<VAR>_res/cerra_dm_<VAR>_res_<year>_<TAG>_ger_01deg.nc
-                               holding '<name>_res'. Needs --01deg and the 2deg
+                               holding '<name>_res', plus the base that was
+                               subtracted (same name + _coarsebase.nc, needed by
+                               notebooks/add_coarse_back.py). Needs --01deg and the 2deg
                                products. The filled/steady masks of <VAR>
                                (written by 2a_grid_change_cerra_ger.py into
                                $CERRA_TRAIN_MASK_DIR, default $BASE/mask) are
@@ -1606,7 +1609,12 @@ class YearJob:
         """--residual: Germany 0.1deg product minus its blocky 2deg value, for
         the daily products (dm, dx, dn). remapnn of the 2deg file onto the 0.1deg
         grid gives every fine cell the value of the coarse cell it lies in -- the
-        same blocky value 2a_grid_change_cerra_ger.py writes into the model input."""
+        blocky value 2a_grid_change_cerra_ger.py writes into the model input.
+        2deg cells that are missing in the land-only product (mostly sea) are
+        first filled from the nearest valid cell (setmisstonn, as the native
+        2deg inputs of cerra_experiment_config.py), so coastal 0.1deg land cells
+        get a residual too. The subtracted base is written next to the residual
+        (*_coarsebase.nc) for notebooks/add_coarse_back.py."""
         c, y = self.c, self.year
         if not c.with01 or c.no_lowres:
             self.issue("--residual needs the 0.1deg (--01deg) and the 2deg products "
@@ -1625,12 +1633,16 @@ class YearJob:
             key = f"{var}_res"
             mk(c.base / key)
             out = c.base / key / f"cerra_{self.out_pid(p.id)}_{key}_{y}_{c.tag}_ger_01deg.nc"
+            base = out.with_name(out.name[:-3] + "_coarsebase.nc")
             name = (None if dry() else first_name(hr)) or var
-            if self.done(out, p.expts):
+            if self.done(out, p.expts) and self.done(base, p.expts):
                 self.log(f"   step 5: {out.name} exists and complete -- skipped")
-            elif not cdo(f"step 5: residual {key}",
-                         [f"chname,{name},{name}_res", "-sub", hr, f"-remapnn,{hr}"],
-                         [lo], out, self.pre):
+            elif not (cdo(f"step 5: residual {key}",
+                          [f"chname,{name},{name}_res", "-sub", hr, f"-remapnn,{hr}",
+                           "-setmisstonn"], [lo], out, self.pre)
+                      and cdo(f"step 5: coarse base of {key}",
+                              ["ifthen", hr, f"-remapnn,{hr}", "-setmisstonn"], [lo],
+                              base, self.pre)):
                 self.issue(f"step 5 failed (residual {key})")
                 ok = False
                 continue

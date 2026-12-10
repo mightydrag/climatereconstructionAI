@@ -9,12 +9,19 @@ evaluated like any other output (4a_analysis_script.py, manual mode):
 
     python3 notebooks/add_coarse_back.py \\
         --residual evaluations/t2max_res/<run>/data/<name>_output.nc \\
-        --coarse-template "/work/uo1075/u244085/cerra_data/t2max/cerra_dm_t2max_{year}_ger_lowres_values_2deg_filled_highres_grid_01deg.nc" \\
+        --coarse-template "/work/uo1075/u244085/cerra_data/t2max_res/cerra_dm_t2max_res_{year}_remapcon_land_thr0.5_ger_01deg_coarsebase.nc" \\
         --var-coarse 2tmax \\
         --out evaluations/t2max_res/<run>/data/<name>_output_abs.nc
 
-For MPI-GE output use the MPI-GE input files the model actually saw (after the
-QDM). If the QDM was applied only inside the loader (--qdm-input-file), first
+Use the *_coarsebase.nc files written by the --residual step: they hold exactly
+the field that was subtracted (nearest-filled 2 deg value on the 0.1 deg grid),
+so residual + base reproduces the 0.1 deg field. The blocky input files of
+2a_grid_change_cerra_ger.py differ from it in all-sea 2 deg cells (0 there).
+
+For MPI-GE output, build the base from the (QDM-corrected) MPI-GE 2 deg inputs
+the model saw, with the same operators:
+    cdo ifthen <0.1deg target> -remapnn,<0.1deg target> -setmisstonn <mpi 2deg file> base.nc
+If the QDM was applied only inside the loader (--qdm-input-file), first
 pre-apply it to the files (python -m climatereconstructionai.quantile_mapping
 apply) so the same corrected values are added back here.
 """

@@ -114,9 +114,15 @@ python3 notebooks/pre_process_cerra_indv_years_with_sub.py t2m 1985-2025 \
 ```
 
 - For each daily product (daily mean, `--daymax`, `--daymin`):
-  `cdo -sub <_ger_01deg product> -remapnn,<_ger_01deg> <_ger_2deg product>`
+  `cdo -sub <_ger_01deg product> -remapnn,<_ger_01deg> -setmisstonn <_ger_2deg product>`
   → `$BASE/<var>_res/cerra_dm_<var>_res_<year>_<tag>_ger_01deg.nc`, field `<name>_res`
   (e.g. `t2max_res/cerra_dm_t2max_res_2016_remapcon_land_thr0.5_ger_01deg.nc`, `2tmax_res`).
+  2° cells that are missing in the land-only product (mostly sea, but they can
+  contain 0.1° land cells along the coast) are first filled from the nearest
+  valid 2° cell, the same fill the native inputs use (section 4). The blocky
+  0.1° input files of the 2a script hold 0 in those cells instead.
+- The subtracted base is written next to the residual as
+  `..._ger_01deg_coarsebase.nc`; `add_coarse_back.py` needs it.
 - Needs `--01deg` and the 2° products (no `--no-lowres`). Existing complete
   products are skipped, so it can be added to an earlier run.
 - The filled and steady masks of `<var>` (written by
@@ -147,15 +153,18 @@ head).
 ```bash
 python3 notebooks/add_coarse_back.py \
     --residual evaluations/<config>/<run>/data/<name>_output.nc \
-    --coarse-template "/work/.../cerra_data/t2max/cerra_dm_t2max_{year}_ger_lowres_values_2deg_filled_highres_grid_01deg.nc" \
+    --coarse-template "/work/.../cerra_data/t2max_res/cerra_dm_t2max_res_{year}_remapcon_land_thr0.5_ger_01deg_coarsebase.nc" \
     --var-coarse 2tmax \
     --out evaluations/<config>/<run>/data/<name>_output_abs.nc
 ```
 
-The result is evaluated like any other output (4a script, manual mode). For
-MPI-GE output, add back the MPI-GE inputs the model actually saw: if the QDM was
-applied only in the loader (`--qdm-input-file`), pre-apply it to the files first
-(`python -m climatereconstructionai.quantile_mapping apply`).
+Use the `_coarsebase.nc` files: residual + base reproduces the 0.1° field
+exactly. The result is evaluated like any other output (4a script, manual
+mode). For MPI-GE output, build the base from the (QDM-corrected) 2° MPI-GE
+inputs the model saw with the same operators
+(`cdo ifthen <0.1° target> -remapnn,<0.1° target> -setmisstonn <mpi 2° file>`);
+if the QDM was applied only in the loader (`--qdm-input-file`), pre-apply it to
+the files first (`python -m climatereconstructionai.quantile_mapping apply`).
 
 ## 4. Native coarse-grid inputs
 
@@ -206,9 +215,13 @@ only enter the hash of native experiments.
   the model much more context.
 - 2° → 0.1° is a factor of 20, not a power of 2, so the 2° grid is resized to the
   size of the encoder level it joins.
-- The eval config's `--data-file-template` points to the 2° files; the 4a script
-  interpolates them onto the target grid for the coarse baseline. For a
-  blocky baseline, point it at the filled 0.1° files instead.
+- The eval config's `--data-file-template` points to the 2° input files, which
+  the evaluation job needs. The 4a script uses the same template, with `{var}`
+  = the target, for its coarse baseline; for a native run (and for a residual
+  target) that file does not exist, so the script now warns and falls back to
+  the climatology baseline. Pass `--coarse-template` to name the baseline
+  files, e.g. the blocky 0.1° file of the target:
+  `--coarse-template "/work/.../cerra_data/{var}/cerra_dm_{var}_{year}_{reg}_lowres_values_2deg_filled_highres_grid_01deg.nc"`.
 - MPI-GE: `notebooks/mpige_preprocess.py` already writes the MPI fields on this
   2° grid, so no extra 0.1° fill step is needed at inference.
 

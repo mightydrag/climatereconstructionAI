@@ -197,6 +197,11 @@ def parse_args() -> argparse.Namespace:
                    help="[manual mode] coarse-input file name pattern relative to "
                         "--path-coarse (default: --path-original); same tokens as "
                         "--file-pattern-nn")
+    p.add_argument("--coarse-template", default=None,
+                   help="[config mode] file template of the coarse input used as the gap "
+                        "baseline (tokens {var} {year} {reg}, glob chars ok); overrides "
+                        "the args file's --data-file-template, e.g. for runs whose "
+                        "inputs are native 2 deg files or whose target is a residual")
     p.add_argument("--var-file-coarse", default=None,
                    help="NetCDF variable name in the coarse-input files "
                         "(default: same as --var-file)")
@@ -511,12 +516,23 @@ def resolve_inputs(args):
         # closed): --data-file-template as in the run's args file (same
         # tokens/globs as the target template), else --input-file-template
         coarse_files = {}
-        coarse_template = cfg_get("data-file-template") or cfg_get("input-file-template")
+        coarse_template = (args.coarse_template or cfg_get("data-file-template")
+                           or cfg_get("input-file-template"))
         if coarse_template:
             for y in files:
                 coarse_files[y] = Path(template_file(coarse_template, year=y))
-            print(f"coarse input: {len(coarse_files)} years from "
-                  f"{coarse_template}")
+            absent = [str(f) for f in coarse_files.values() if not f.is_file()]
+            if absent:
+                # e.g. native 2 deg inputs or a residual target: the template
+                # names no file for the TARGET variable -> no coarse baseline
+                print(f"WARNING: {len(absent)} coarse input file(s) from "
+                      f"{coarse_template} are missing, e.g.\n  {absent[0]}\n"
+                      "  -> fraction of gap closed falls back to the climatology "
+                      "baseline (pass --coarse-template to name the coarse files)")
+                coarse_files = {}
+            else:
+                print(f"coarse input: {len(coarse_files)} years from "
+                      f"{coarse_template}")
         else:
             # no template: fall back to this variable's INPUT JSON of
             # --test-names (the target JSONs are the last --n-target-data
