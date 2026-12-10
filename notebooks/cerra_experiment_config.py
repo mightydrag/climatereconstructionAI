@@ -185,6 +185,13 @@ MODEL_DEFAULTS = {
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
     "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
+    # validation and early stopping: the validation loss is averaged over
+    # n_iters_val batches per check (one check per log_interval iterations);
+    # training stops after early_stopping_patience checks without a new best
+    # (25 x 200 = 5000 iterations); best.pth is the lowest-validation-loss model
+    "n_iters_val": 20,
+    "early_stopping_mode": "best",
+    "early_stopping_patience": 25,
 }
  
  

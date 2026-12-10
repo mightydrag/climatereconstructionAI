@@ -1211,6 +1211,16 @@ def set_train_args(arg_file=None):
         help="Number of log-interval iterations used for the termination criterion",
     )
     arg_parser.add_argument(
+        "--early-stopping-mode",
+        choices=("plateau", "best"),
+        default="plateau",
+        help="Early stopping criterion (active when --early-stopping-patience or "
+        "--early-stopping-delta is given): 'plateau' stops when the mean relative "
+        "improvement of the last patience validation losses falls below delta; "
+        "'best' stops when there was no new lowest validation loss for patience "
+        "checks (one check per --log-interval iterations)",
+    )
+    arg_parser.add_argument(
         "--n-iters-val",
         type=int,
         default=1,

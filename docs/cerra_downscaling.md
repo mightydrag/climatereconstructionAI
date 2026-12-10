@@ -505,6 +505,14 @@ different run names). The example grid `tp-ceu0125-daily-{mse,sqr,asym}-paper`
 has 3 seeds each; pick one replica at random and report the spread, as in the
 paper.
 
+Early stopping: the generator's defaults now average the validation loss
+over 20 batches per check (`n_iters_val`, one check per `log_interval` = 200
+iterations) and stop after 25 checks without a new lowest validation loss
+(`--early-stopping-mode best`, the intercomparison's rule; `plateau` is the
+original relative-slope criterion). `best.pth` is the lowest-validation-loss
+model in both cases. These defaults are part of every experiment's hash, so all
+regenerated configs get new run names; existing runs are not overwritten.
+
 What was not copied from the protocol: the random 10 % validation split (the
 repository's temporal split, 20 training + 10 validation years, avoids
 autocorrelated leakage) and the exact epoch counts / learning rate / batch
