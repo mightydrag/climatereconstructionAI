@@ -13,8 +13,12 @@
 #   ./submit.sh --config NAME --years 2016 2020        # config + overrides
 #   ./submit.sh --args-file <eval args file>           # config-file mode: the analysis
 #                                                      # script reads variable, paths,
-#                                                      # reference files (last --test-names
-#                                                      # JSON) and mask from the args file
+#                                                      # reference files (per-variable
+#                                                      # --test-names JSON) and mask from
+#                                                      # the args file
+#   ./submit.sh --config <eval args file with --test-names>   # same: --config of an
+#                                                      # eval args file implies
+#                                                      # config-file mode
 #   ./submit.sh --no-config                            # ignore the standard config file
 #   ./submit.sh --var t2m --data-tag <tag> --years 2016 2020   # classic mode
 #
@@ -61,6 +65,20 @@ declare -A VAR_FILE_MAP=(
     ["v"]="v"
     ["mslp"]="msl"
     ["dewpoint"]="dewpoint"
+    ["t2max"]="2tmax"
+    ["t2min"]="2tmin"
+    ["vpd"]="vpd"
+    ["geopot700"]="z700"
+    ["geopot500"]="z"
+    ["rh850"]="rh850"
+    ["t850"]="t850"
+    ["u850"]="u850"
+    ["v850"]="v850"
+    ["rh700"]="rh700"
+    ["t700"]="t700"
+    ["u700"]="u700"
+    ["v700"]="v700"
+    ["dewpoint850"]="dewpoint850"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # folder of this script
@@ -196,6 +214,14 @@ if [[ -n "${ARGS_FILE}" ]]; then
     CONFIG_FILE="${ARGS_FILE}"
 fi
 
+# --config pointing at an eval args file (one with --test-names): use it as
+# ARGS_FILE too, so the job runs in config-file mode and the analysis reads
+# the reference/coarse files from the JSON lists instead of name patterns.
+if [[ -z "${ARGS_FILE}" && -n "${CONFIG_FILE}" && -f "${CONFIG_FILE}" ]] \
+   && grep -q "^--test-names[[:space:]]" "${CONFIG_FILE}"; then
+    ARGS_FILE="${CONFIG_FILE}"
+fi
+
 if [[ -n "${CONFIG_FILE}" ]]; then
     if [[ ! -f "${CONFIG_FILE}" ]]; then
         echo "ERROR: config file not found: ${CONFIG_FILE}" >&2
@@ -214,10 +240,13 @@ if [[ -n "${CONFIG_FILE}" ]]; then
     }
 
     # Evaluation variable: in args-file mode --config-name (the target
-    # variable, e.g. rzwc); else LAST entry of --data-types (reverse lookup)
+    # variable, e.g. rzwc); else LAST entry of --data-types (reverse lookup).
+    # Multi-target runs use a '+'-joined config-name (e.g. "t2max+t2min+dewpoint");
+    # 4a_slurm_evaluation.sh then analyzes every target, here only the first
+    # one names the output/log directories.
     if [[ -z "${VAR}" && -n "${ARGS_FILE}" ]]; then
         v="$(cfg_get --config-name)"
-        [[ -n "${v}" ]] && VAR="${v}"
+        [[ -n "${v}" ]] && VAR="${v%%+*}"
     fi
     if [[ -z "${VAR}" ]]; then
         data_types="$(cfg_get --data-types)"

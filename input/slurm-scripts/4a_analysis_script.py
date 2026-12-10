@@ -108,6 +108,10 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 # inside the data files. Used when --var-file is not given explicitly.
 VAR_FILE_DEFAULTS = {
     "t2m":               "2t",
+    "t2max":             "2tmax",
+    "t2min":             "2tmin",
+    "dewpoint":          "dewpoint",
+    "vpd":               "vpd",
     "orography":         "orog",
     "land_sea_mask":     "lsm",
     "tp":                "tp",
@@ -116,7 +120,19 @@ VAR_FILE_DEFAULTS = {
     "wind_speed":        "10si",
     "wind_direction":    "10wdir",
     "tciwv":             "tciwv",
-    "rzwc":              "rzwc"
+    "rzwc":              "vsw",
+    "mslp":              "msl",
+    "geopot700":         "z700",
+    "geopot500":         "z",
+    "rh850":             "rh850",
+    "t850":              "t850",
+    "u850":              "u850",
+    "v850":              "v850",
+    "rh700":             "rh700",
+    "t700":              "t700",
+    "u700":              "u700",
+    "v700":              "v700",
+    "dewpoint850":       "dewpoint850",
 }
 # generic fallback candidates if the mapping misses
 VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
@@ -127,6 +143,12 @@ VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
 #  other_vars = {"rzwc": "remapcon_s1bil_land_thr0.5"})
 VAR_TAG_DEFAULTS = {
     "rzwc": "remapcon_s1bil_land_thr0.5",
+    # variables.py "other": these target files use the remapcon_d01 variant
+    "dewpoint850": "remapcon_d01",
+    "rh700": "remapcon_d01",
+    "v700": "remapcon_d01",
+    "u700": "remapcon_d01",
+    "t700": "remapcon_d01",
 }
 DEFAULT_TAG = "remapcon_land_thr0.5"
 # target-grid suffix of the newest product files (cerra_experiment_config.py:
@@ -420,13 +442,34 @@ def resolve_inputs(args):
         y0 = args.year_min if args.year_min is not None else cfg_get("start-year")
         y1 = args.year_max if args.year_max is not None else cfg_get("end-year")
 
-        # ---- reference files: --target-file-template when present (glob
-        # chars allowed; tokens {var}/{var_nc}/{year}/{reg}/{tag}/{res}),
-        # else the LAST comma-separated --test-names JSON
+        # ---- reference files: the --test-names JSON of THIS variable when
+        # listed (authoritative names, incl. the per-variable remapcon /
+        # remapcon_d01 tag baked in by write_json_lists), else
+        # --target-file-template when present (glob chars allowed; tokens
+        # {var}/{var_nc}/{year}/{reg}/{tag}/{res}), else the LAST
+        # comma-separated --test-names JSON
         files = {}
         ref_files = []
+        test_names = cfg_get("test-names")
+        var_jsons = ([t.strip() for t in str(test_names).split(",") if t.strip()]
+                     if test_names else [])
+        this_var_jsons = [t for t in var_jsons if t.split("/")[0] == var]
         ref_template = cfg_get("target-file-template")
-        if ref_template:
+        if this_var_jsons:
+            target_json = this_var_jsons[-1]
+            target_p = Path(target_json)
+            if not target_p.is_absolute():
+                target_p = base / target_p
+            ref_files = read_data_list(target_p)
+            print(f"reference : {len(ref_files)} test files from {target_json}")
+            for rf in ref_files:
+                y = extract_year(rf)
+                if y is None:
+                    print(f"WARNING: no year in the file name -> skipped: {rf}")
+                    continue
+                files[y] = (pattern_path(path_nn, args.file_pattern_nn, var, y),
+                            Path(rf))
+        elif ref_template:
             if y0 is None or y1 is None:
                 raise ValueError("--target-file-template is set, but the year range "
                                  "is unknown: pass --year-min/--year-max or set "
@@ -439,11 +482,10 @@ def resolve_inputs(args):
             print(f"reference : {len(files)} years from --target-file-template "
                   f"{ref_template}")
         else:
-            test_names = cfg_get("test-names")
-            if not test_names:
+            if not var_jsons:
                 raise ValueError("--test-names is missing in the args file (and no "
                                  "--target-file-template either)")
-            target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
+            target_json = var_jsons[-1]
             target_p = Path(target_json)
             if not target_p.is_absolute():
                 target_p = base / target_p
@@ -476,8 +518,30 @@ def resolve_inputs(args):
             print(f"coarse input: {len(coarse_files)} years from "
                   f"{coarse_template}")
         else:
-            print("coarse input: no --data-file-template in the args file -> "
-                  "fraction of gap closed falls back to the climatology baseline")
+            # no template: fall back to this variable's INPUT JSON of
+            # --test-names (the target JSONs are the last --n-target-data
+            # entries), when listed
+            n_target = cfg_get("n-target-data")
+            try:
+                n_target = int(n_target)
+            except (TypeError, ValueError):
+                n_target = 1
+            target_json_set = set(var_jsons[-n_target:]) if var_jsons else set()
+            input_jsons = [t for t in this_var_jsons if t not in target_json_set]
+            if input_jsons:
+                jp = Path(input_jsons[-1])
+                if not jp.is_absolute():
+                    jp = base / jp
+                for cf in read_data_list(jp):
+                    y = extract_year(cf)
+                    if y is None:
+                        continue
+                    coarse_files[y] = Path(cf)
+                print(f"coarse input: {len(coarse_files)} years from "
+                      f"{input_jsons[-1]}")
+            else:
+                print("coarse input: no --data-file-template in the args file -> "
+                      "fraction of gap closed falls back to the climatology baseline")
 
         # ---- coarse-GRID input files (only with --coarse-centers: the gap
         # baseline is then the bilinear interpolation of this field onto the
@@ -894,27 +958,37 @@ def read_coarse_centers(path):
 
 
 def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
-    """Open a coarse-input file (lowres values on the high-res grid) and align
-    it to the (already aligned) reference field: same time axis, same grid,
-    the reference NaN pattern and the cell mask."""
+    """Open a coarse-input file (lowres values on a grid) and align it to the
+    (already aligned) reference field: same time axis, same grid (a differing
+    coarse grid is bilinearly interpolated onto the reference grid), the
+    reference NaN pattern and the cell mask."""
     coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     coarse = ensure_datetime_time(coarse, file_coarse)
     coarse = align_time_to_ref(coarse, ref, f"coarse input file\n  {file_coarse}")
     c_lat, c_lon = detect_spatial_names(coarse)
     r_lat, r_lon = detect_spatial_names(ref)
+    same_grid = True
     for c_name, r_name in ((c_lat, r_lat), (c_lon, r_lon)):
         a, b = coarse[c_name], ref[r_name]
         if a.size == b.size and np.allclose(a.values, b.values):
             if not np.array_equal(a.values, b.values):
                 coarse = coarse.assign_coords({c_name: b.values})
         else:
-            raise ValueError(
-                f"Grid mismatch between coarse input and reference along "
-                f"'{c_name}': coarse has {a.size} cells "
-                f"({float(a.values.min()):.4f}..{float(a.values.max()):.4f}), "
-                f"the reference has {b.size} cells "
-                f"({float(b.values.min()):.4f}..{float(b.values.max()):.4f}).\n"
-                f"  coarse input: {file_coarse}\n  reference   : ref field")
+            same_grid = False
+    if not same_grid:
+        # e.g. the coarse pattern matched a 005deg product while the reference
+        # is 01deg: interpolate the coarse field onto the reference grid
+        print(f"WARNING: coarse input grid differs from the reference grid "
+              f"(coarse {coarse.sizes[c_lat]}x{coarse.sizes[c_lon]} cells, "
+              f"reference {ref.sizes[r_lat]}x{ref.sizes[r_lon]}); interpolating "
+              f"the coarse field onto the reference grid\n"
+              f"  coarse input: {file_coarse}")
+        rename = {c: r for c, r in ((c_lat, r_lat), (c_lon, r_lon)) if c != r}
+        if rename:
+            coarse = coarse.rename(rename)
+        coarse = coarse.sortby(r_lat).sortby(r_lon)
+        coarse = coarse.interp({r_lat: ref[r_lat].values, r_lon: ref[r_lon].values},
+                               method="linear")
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
