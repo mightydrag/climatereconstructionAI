@@ -5,7 +5,7 @@
 #               units, CERRA names, rolling variables   (notebooks/mpige_preprocess.py)
 #   fit         pooled QDM: historical EQM + scenario windows
 #   apply       correct every member file
-#   evaluate    raw and corrected members vs CERRA over EVAL (default 2015-2025)
+#   evaluate    raw and corrected members vs CERRA over EVAL (default: after CAL to 2025)
 #
 # Submit from the repository root, each stage after the previous one succeeded:
 #
@@ -155,9 +155,10 @@ apply)
     ;;
 
 evaluate)
-    # raw vs corrected members against CERRA over EVAL (default 2015-2025,
-    # outside a 1985-2014 calibration); distributional, per grid cell
-    EVAL="${EVAL:-2015-2025}"
+    # raw vs corrected members against CERRA over EVAL; distributional, per
+    # grid cell. Default: the year after the calibration period up to 2025, so
+    # no evaluation year was seen by the fit (CAL=1985-2015 -> 2016-2025)
+    EVAL="${EVAL:-$(( ${CAL#*-} + 1 ))-2025}"
     out="$QDM/evaluate_${SSP}_${EVAL}"
     HIST_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_historical_*_qdm.nc"
     SCEN_QDM="$MPI_QDM/{key}/{key}_day_${MODEL}_${SSP}_*_qdm.nc"
