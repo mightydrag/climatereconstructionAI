@@ -120,14 +120,14 @@ distribution**, each next to the coarse input:
   the MAE of the output/sample and of the coarse input. `1 - CRPS / MAE_coarse`
   is the probabilistic counterpart of the fraction of gap closed.
 - **Brier score** for exceedance of `--brier-thresholds` (default
-  `hurdle,1,10,20`, file units; `hurdle` = the run's threshold), for the NN
+  `hurdle,1,10,20` in mm/day, converted to the file unit; `hurdle` = the run's threshold), for the NN
   probability `P(X > t) = p · Q(k, (t - s)/θ)`, the evaluated field and the
   coarse input as 0/1 forecasts, and the per-cell climatology of the
   evaluation period (in-sample). BSS against climatology and coarse input,
   plus a reliability table and `<tag>_reliability.png`.
 
 Spells (`--spell-metrics auto|on|off`, on for precipitation): wet day =
-value ≥ `--spell-threshold` (default 1, the ETCCDI wet day); long spell =
+value ≥ `--spell-threshold` (default `auto`: 1 mm/day in the file unit, the same conversion as `--wet-threshold auto` from PR #96; the ETCCDI wet day); long spell =
 ≥ `--spell-days` (default 10) consecutive days; spells run across consecutive
 years, missing days end them. For the reference, the evaluated field, the
 most likely state of the distribution (`P(wet) > 0.5`) and the coarse input:
@@ -154,6 +154,11 @@ statistic per field) go to `<tag>_prob_spell_maps.nc`; the tables are appended
 to the stats file. `4a_slurm_evaluation.sh` passes `NN_SUFFIX`,
 `BRIER_THRESHOLDS`, `HURDLE_SHIFT`, `SPELL_DAYS`, `SPELL_THRESHOLD` and
 `EXTRA_ARGS` through, and its default NN pattern now uses `{reg}` and `{nn}`.
+`4a_submit_evaluation.sh` sets and exports them next to the VALUE-style options
+of PR #96 (Spearman, percentile biases, ROCSS, rain frequency, threshold maps),
+which run in the same evaluation. The wet-day frequency appears in both
+sections with the same definition (value ≥ 1 mm/day); the spell table adds it
+for the P(wet) > 0.5 state and the coarse input.
 
 ## 3. Residual targets
 

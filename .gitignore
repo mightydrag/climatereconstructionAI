@@ -2,7 +2,8 @@
 logs
 .idea
 Processing_code/*
-
+input/levante
+data/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

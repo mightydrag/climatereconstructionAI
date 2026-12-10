@@ -109,6 +109,7 @@ VAR=""
 DATA_TAG=""
 YEAR_MIN=""
 YEAR_MAX=""
+OUTPUT_DIR=""
 
 # Defaults (used when neither the command line nor the config sets a value):
 DEFAULT_VAR="t2m"
@@ -135,6 +136,9 @@ usage() {
     echo "  --year-min YEAR   first year to evaluate"
     echo "  --year-max YEAR   last year to evaluate"
     echo "  --years Y1 Y2     shorthand for --year-min Y1 --year-max Y2"
+    echo "  --output-dir DIR  write results to DIR instead of the experiment's"
+    echo "                     evaluation dir (<evaluation-dirs>/<config-name>/"
+    echo "                     <run-name>/analysis, next to the NN 'data' dir)"
     echo "  -h, --help        show this help"
     echo ""
     echo "Defaults:  --var ${DEFAULT_VAR}  --data-tag ${DEFAULT_DATA_TAG}  --years ${DEFAULT_YEAR_MIN} ${DEFAULT_YEAR_MAX}"
@@ -164,6 +168,7 @@ while [[ $# -gt 0 ]]; do
         --year-min)    need_value "$1" "$#" 2 "a value (YEAR)";     YEAR_MIN="$2"; shift 2 ;;
         --year-max)    need_value "$1" "$#" 2 "a value (YEAR)";     YEAR_MAX="$2"; shift 2 ;;
         --years)       need_value "$1" "$#" 3 "two values (Y1 Y2)"; YEAR_MIN="$2"; YEAR_MAX="$3"; shift 3 ;;
+        --output-dir|-o) need_value "$1" "$#" 2 "a value (DIR)";    OUTPUT_DIR="$2"; shift 2 ;;
         -h|--help)     usage; exit 0 ;;
         *)             echo "ERROR: unknown option '$1'" >&2; usage >&2; exit 1 ;;
     esac
@@ -289,9 +294,13 @@ SBATCH_SCRIPT="${SCRIPT_DIR}/4a_slurm_evaluation.sh"    # the Slurm script
 PATH_ORIGINAL="/work/uo1075/u244085/cerra_data/${VAR}/"
 PATH_NN="/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions/evaluations/${VAR}/${DATA_TAG}/data/"
 
-# Results are written to  .../results/<VAR>/<run-name>/  (run-name = DATA_TAG),
-# mirroring the structure of the NN evaluations directory.
-OUTPUT_DIR="${SCRIPT_DIR}/results/${VAR}/${DATA_TAG}"   # figures, NetCDF, stats
+# Results (figures, NetCDF, stats) go to the experiment's evaluation
+# directory, next to the NN 'data' dir:
+#   <evaluation-dirs>/<config-name>/<run-name>/${OUTPUT_SUBDIR}/
+# (config mode: from the args file; manual mode: PATH_NN/..). The analysis
+# script resolves it; pass --output-dir DIR to write elsewhere,
+# e.g. the old location "${SCRIPT_DIR}/results/${VAR}/${DATA_TAG}".
+OUTPUT_SUBDIR="analysis"
 LOG_DIR="${SCRIPT_DIR}/logs"                # log folder (auto-created)
 
 # Job name is composed automatically, or hardcode it here:
@@ -314,19 +323,37 @@ POINT_RADIUS_KM="0"                         # Hamburg point stats: >0 pools them
                                             #     0 = only the nearest grid cell (e.g. 50)
 ROC_QUANTILES="0.5,0.9,0.95,0.99"            # reference quantiles for the ROC/AUC/PSS
                                             #     exceedance analysis
+PCT_BIAS_QUANTILES="0.02,0.5,0.98"          # percentile biases P_q(NN) - P_q(ref)
+PCT_BIAS_NORM="mean"                        # mean = divide by the ref. mean (unitless);
+                                            #     none = keep variable units (use for degC)
+ROCSS_QUANTILES="0.9"                       # per-cell ROCSS events ref > P_q(ref); "" = off
+WET_THRESHOLD="auto"                        # rain-frequency metrics: auto = precip only,
+                                            #     1 mm/day; a number forces it; off = never
+MAP_THRESHOLDS=""                           # binary above/below maps, e.g.
+                                            #     "bias=abs:0.5,r2=0.8,spearman=0.9"
+MAP_THRESHOLD_MODE="replace"                # replace = binary only; both = add *_thr.png
+NN_SUFFIX="${NN_SUFFIX:-output}"            # output = mean; sample = one random draw
+                                            #     (--write-sample); fair for spell stats
+BRIER_THRESHOLDS="hurdle,1,10,20"           # Brier/reliability thresholds in mm/day;
+                                            #     hurdle = the run's hurdle threshold
+HURDLE_SHIFT="auto"                         # auto = attribute of *_hurdle_params.nc;
+                                            #     1 for older --hurdle-shift runs
+SPELL_DAYS="10"                             # long dry/wet spell length; 0 = off
+SPELL_THRESHOLD="auto"                      # wet day; auto = 1 mm/day in the file unit
+EXTRA_ARGS="${EXTRA_ARGS:-}"                # further options for the analysis script
 
 # File-name patterns passed to the analysis script (overridable via the
 # environment). Defaults = newest CERRA product naming:
 #   reference : cerra_dm_{var}_{year}_{tag}_ger_{res}.nc  ({res} = target
 #               resolution, default 01deg)
 #               e.g. cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_01deg.nc
-#   NN output : cerra_dm_{var}_ger_{year}_crai_output.nc
+#   NN output : cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc  ({nn} = NN_SUFFIX)
 # In args-file mode the reference files come from the last --test-names
 # JSON of the args file, so FILE_PATTERN_REF is then unused.
 # NOTE: plain if-assignment, not ${VAR:-...}: a '}' inside the default would
 # close the parameter expansion early and mangle the pattern
 if [[ -z "${FILE_PATTERN_NN:-}" ]]; then
-    FILE_PATTERN_NN='cerra_dm_{var}_ger_{year}_crai_output.nc'
+    FILE_PATTERN_NN='cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc'
 fi
 if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
     FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
@@ -378,15 +405,21 @@ MAIL_USER="mats.militzer@studium.uni-hamburg.de"                # your email, us
 # --------------------------------------------------------------------
 # 4. LOG FILES
 # --------------------------------------------------------------------
-mkdir -p "${OUTPUT_DIR}" "${LOG_DIR}"
+mkdir -p "${LOG_DIR}"
+if [[ -n "${OUTPUT_DIR}" ]]; then
+    mkdir -p "${OUTPUT_DIR}"
+fi
 LOG_FILE="${LOG_DIR}/${JOB_NAME}_%j.log"    # %j -> Slurm job ID
 
 # --------------------------------------------------------------------
 # 5. EXPORT VARIABLES FOR job.sbatch
 # --------------------------------------------------------------------
 export PYTHON_SCRIPT PATH_ORIGINAL PATH_NN VAR VAR_FILE YEAR_MIN YEAR_MAX
-export OUTPUT_DIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
+export OUTPUT_DIR OUTPUT_SUBDIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
+export PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
+export MAP_THRESHOLDS MAP_THRESHOLD_MODE
+export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
@@ -424,7 +457,7 @@ echo "  Variable      : ${VAR} (internal name: ${VAR_FILE})"
 echo "  Data tag      : ${DATA_TAG}"
 echo "  Years         : ${YEAR_MIN}-${YEAR_MAX}"
 echo "  Mask file     : ${MASK_FILE:-none}"
-echo "  Output dir    : ${OUTPUT_DIR}"
+echo "  Output dir    : ${OUTPUT_DIR:-<experiment evaluation dir>/${OUTPUT_SUBDIR} (resolved by the analysis script, see log)}"
 echo "  Log file      : ${LOG_DIR}/${JOB_NAME}_<jobid>.log"
 echo ""
 
