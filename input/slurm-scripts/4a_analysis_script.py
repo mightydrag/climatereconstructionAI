@@ -65,6 +65,20 @@ DISTRIBUTION MATCHING:
   with AUC and Peirce skill score (PSS) for exceedance events at the
   reference quantiles given by --roc-quantiles (<var>_roc_<y0>-<y1>.png).
 
+PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
+  for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
+  wet_mean) next to the NN files give the full predictive distribution:
+  closed-form CRPS (vs. the MAE of the evaluated field and of the coarse
+  input -- the CRPS of a single value is its absolute error), Brier score
+  and reliability for exceedance of --brier-thresholds (the NN probability
+  vs. the 0/1 forecasts of the evaluated field and the coarse input and the
+  per-cell climatology; <tag>_reliability.png). Dry/wet spells of at least
+  --spell-days days (wet = value >= --spell-threshold): frequency, length,
+  annual longest spell, and day-by-day hit rate / false alarms / CSI / PSS
+  of 'inside a long spell' for the evaluated field, the most likely state
+  of the distribution (P(wet) > 0.5) and the coarse input. Maps of all of
+  these -> <tag>_prob_spell_maps.nc.
+
 File-name patterns and --mask-file support these placeholders:
     {var}    -> the variable/config name, e.g. 'relative_humidity'
     {var_nc} -> the NetCDF variable name, e.g. '2r' (VAR_FILE_DEFAULTS;
@@ -278,6 +292,31 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--roc-max-points", type=int, default=200000,
                    help="Max number of pooled samples used for the ROC "
                         "curve / AUC computation")
+    p.add_argument("--prob-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="Probabilistic scores of the hurdle-gamma distribution "
+                        "(CRPS, Brier score, reliability) from the "
+                        "<name>_hurdle_params.nc files next to the NN files; auto: "
+                        "on when these files exist")
+    p.add_argument("--hurdle-params-suffix", default="hurdle_params",
+                   help="Suffix that replaces output/sample in the NN file name "
+                        "to find the hurdle parameter file")
+    p.add_argument("--hurdle-shift", choices=("auto", "0", "1"), default="auto",
+                   help="Whether the gamma models the excess over the hurdle "
+                        "threshold (the run's --hurdle-shift); auto: the "
+                        "'hurdle_shift' attribute of the parameter file")
+    p.add_argument("--brier-thresholds", default="hurdle,1,10,20",
+                   help="Exceedance thresholds (file units, e.g. mm/day) for "
+                        "the Brier score and reliability; 'hurdle' = the "
+                        "run's hurdle threshold")
+    p.add_argument("--spell-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="Dry/wet spell metrics; auto: on for precipitation "
+                        "(hurdle parameter files or tp/pr variable)")
+    p.add_argument("--spell-days", type=int, default=10,
+                   help="Minimum length (days) of a long dry/wet spell; 0 "
+                        "disables the spell metrics")
+    p.add_argument("--spell-threshold", type=float, default=1.0,
+                   help="Wet-day threshold (file units) for the spell "
+                        "metrics: wet = value >= threshold (ETCCDI: 1 mm)")
     return p.parse_args()
 
 
@@ -1329,6 +1368,402 @@ def roc_analysis(scores, events, threshold, max_points=200000):
 # ------------------------------------------------------------------
 # Main
 # ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# Probabilistic scores (hurdle-gamma parameters) and wet/dry spells
+# ------------------------------------------------------------------
+PRECIP_NAMES = ("tp", "pr", "precip", "precipitation", "total_precipitation")
+
+
+def hurdle_params_file(nn_file, suffix):
+    """The <name>_hurdle_params.nc file written next to an output/sample file:
+    the evaluated suffix (output/sample) is replaced by `suffix`."""
+    name = Path(nn_file).name
+    for kind in (NN_SUFFIX, "output", "sample"):
+        i = name.rfind(f"_{kind}")
+        if i >= 0:
+            return Path(nn_file).with_name(name[:i] + f"_{suffix}"
+                                           + name[i + len(kind) + 1:])
+    return None
+
+
+def hurdle_exceedance(t, p, k, mu, thr, shift):
+    """P(X > t) of the hurdle-gamma predictive distribution: X = 0 with
+    probability 1 - p, else s + Gamma(shape k, mean mu) with s = thr if the
+    gamma models the excess over the threshold (--hurdle-shift), else 0."""
+    from scipy import special
+    s = thr if shift else 0.0
+    k = np.maximum(k, 1e-3)
+    theta = np.maximum(mu, 1e-6) / k
+    return p * special.gammaincc(k, np.maximum(t - s, 0.0) / theta)
+
+
+def hurdle_crps(y, p, k, mu, thr, shift):
+    """Closed-form CRPS of the hurdle-gamma distribution (same definition as
+    hurdle_exceedance), CRPS = E|X - y| - E|X - X'| / 2 with
+      E|X - y|  = (1-p) |y| + p E|G - (y - s)|
+      E|G - z|  = z (2 F_k(z) - 1) - mu (2 F_k+1(z) - 1)     (F = 0 for z < 0)
+      E|X - X'| = 2 p (1-p) (s + mu) + p^2 2 theta / B(1/2, k)
+    For a single-valued forecast the CRPS reduces to the absolute error."""
+    from scipy import special
+    s = thr if shift else 0.0
+    k = np.maximum(k, 1e-3)
+    mu = np.maximum(mu, 1e-6)
+    theta = mu / k
+    q = 1.0 - p
+    z = y - s
+    zc = np.maximum(z, 0.0) / theta
+    e_gz = z * (2 * special.gammainc(k, zc) - 1) - mu * (2 * special.gammainc(k + 1, zc) - 1)
+    return (q * np.abs(y) + p * e_gz - p * q * (s + mu)
+            - p * p * theta / special.beta(0.5, k))
+
+
+def spell_runs(state, value):
+    """Runs of `value` along time in state (T, N) (1 wet, 0 dry, -1 missing;
+    missing days end a run). Returns cell index, start and end (exclusive)."""
+    m = state == value
+    pad = np.zeros((1, m.shape[1]), dtype=bool)
+    d = np.diff(np.concatenate([pad, m, pad]).astype(np.int8), axis=0).T
+    n_s, t_s = np.nonzero(d == 1)
+    _, t_e = np.nonzero(d == -1)
+    return n_s, t_s, t_e
+
+
+def spell_stats(state, value, min_len, year_idx, n_years):
+    """Per-cell spell statistics of `value` (0 dry, 1 wet) and the (T, N)
+    mask of days inside a spell of at least min_len days."""
+    T, N = state.shape
+    n, s, e = spell_runs(state, value)
+    length = e - s
+    long_ = length >= min_len
+    events = np.bincount(n[long_], minlength=N) / n_years
+    days = np.bincount(n[long_], weights=length[long_], minlength=N) / n_years
+    annmax = np.zeros((n_years, N))
+    # a spell counts for the year in which it ends (like a running CDD/CWD)
+    np.maximum.at(annmax, (year_idx[e - 1], n), length)
+    in_long = np.zeros((T + 1, N), dtype=np.int8)
+    np.add.at(in_long, (s[long_], n[long_]), 1)
+    np.add.at(in_long, (e[long_], n[long_]), -1)
+    in_long = np.cumsum(in_long, axis=0, dtype=np.int8)[:-1] > 0
+    valid = state >= 0
+    freq = np.where(valid.any(0), (state == value).sum(0) / np.maximum(valid.sum(0), 1),
+                    np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean_len = np.where(events > 0, days / events, np.nan)
+    none = ~valid.any(0)  # cells without any valid day of this field
+    annmax = annmax.mean(0)
+    for a in (events, days, annmax):
+        a[none] = np.nan
+    return {"freq": freq, "events": events, "days": days,
+            "annmax": annmax, "mean_len": mean_len}, in_long
+
+
+def contingency(pred, obs, valid):
+    """POD, FAR, CSI, frequency bias and PSS of a yes/no event."""
+    h = float((pred & obs & valid).sum())
+    m = float((~pred & obs & valid).sum())
+    f = float((pred & ~obs & valid).sum())
+    c = float((~pred & ~obs & valid).sum())
+    nan = float("nan")
+    pod = h / (h + m) if h + m else nan
+    pofd = f / (f + c) if f + c else nan
+    return {"pod": pod,
+            "far": f / (h + f) if h + f else nan,
+            "csi": h / (h + m + f) if h + m + f else nan,
+            "fbias": (h + f) / (h + m) if h + m else nan,
+            "pss": pod - pofd}
+
+
+def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_files,
+                           clon, clat, chunks, var_file, var_file_nn,
+                           var_file_coarse, keep_mask, out_dir, tag):
+    """PASS 3 (per year): probabilistic scores of the hurdle-gamma predictive
+    distribution (CRPS, Brier score, reliability) and wet/dry spell metrics,
+    each next to the coarse input. Returns the lines for the stats file."""
+    lines = []
+
+    def out(s=""):
+        print(s)
+        lines.append(s)
+
+    param_files = {y: hurdle_params_file(files[y][0], args.hurdle_params_suffix)
+                   for y in years}
+    have_params = all(f is not None and f.exists() for f in param_files.values())
+    if args.prob_metrics == "on" and not have_params:
+        missing = [str(f) for f in param_files.values() if f is None or not f.exists()]
+        print(f"WARNING: --prob-metrics on, but hurdle parameter files are missing "
+              f"(e.g. {missing[:2]}); probabilistic scores skipped.")
+    do_prob = have_params and args.prob_metrics != "off"
+    is_precip = var.lower() in PRECIP_NAMES or var_file.lower() in PRECIP_NAMES
+    do_spell = args.spell_days > 0 and (
+        args.spell_metrics == "on"
+        or (args.spell_metrics == "auto" and (have_params or is_precip)))
+    if not (do_prob or do_spell):
+        return lines
+
+    thr = 0.1
+    shift = False
+    if do_prob:
+        with xr.open_dataset(str(param_files[years[0]])) as ds0:
+            thr = float(ds0.attrs.get("hurdle_threshold", 0.1))
+            shift_attr = ds0.attrs.get("hurdle_shift")
+        if args.hurdle_shift != "auto":
+            shift = args.hurdle_shift == "1"
+        elif shift_attr is not None:
+            shift = bool(int(shift_attr))
+        else:
+            print("WARNING: the hurdle parameter files carry no 'hurdle_shift' "
+                  "attribute (written before it was recorded). Assuming no shift; "
+                  "pass --hurdle-shift 1 if the run used --hurdle-shift.")
+    brier_thr = []
+    for tok in args.brier_thresholds.split(","):
+        tok = tok.strip()
+        if tok:
+            brier_thr.append(thr if tok == "hurdle" else float(tok))
+    brier_thr = sorted(set(brier_thr))
+    nb = 10
+    edges = np.linspace(0, 1, nb + 1)
+
+    have_coarse = bool(coarse_files or coarse_grid_files)
+    nn_label = f"NN {NN_SUFFIX}"
+    fields = ["reference", nn_label] + (["NN P(wet)>0.5"] if do_prob else []) \
+        + (["coarse input"] if have_coarse else [])
+    states = {f: [] for f in fields}
+    year_idx = []
+    cells = None
+    grid = None
+    prev_last = None
+
+    acc = None  # per-cell sums (probabilistic scores)
+    rel = {t: np.zeros((3, nb)) for t in brier_thr}  # count, sum p, sum obs
+    for iy, year in enumerate(years):
+        print(f"--- year {year} (pass 3: probabilistic / spell metrics) ---")
+        nn, ref = load_pair(str(files[year][0]), str(files[year][1]), chunks, var_file,
+                            var_file_nn=var_file_nn, keep_mask=keep_mask,
+                            rename_nn=args.rename_nn)
+        coarse = None
+        if year in coarse_grid_files:
+            coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat, ref,
+                                          chunks, var_file_coarse, keep_mask=keep_mask)
+        elif year in coarse_files:
+            coarse = load_coarse(str(coarse_files[year]), ref, chunks, var_file_coarse,
+                                 keep_mask=keep_mask)
+        if grid is None:
+            lat_n, lon_n = detect_spatial_names(ref)
+            grid = (lat_n, lon_n, ref[lat_n].values, ref[lon_n].values)
+        ref_v = ref.transpose("time", grid[0], grid[1]).values
+        T = ref_v.shape[0]
+        if cells is None:
+            cells = np.flatnonzero(np.isfinite(ref_v).any(axis=0).ravel())
+            acc = {"n": np.zeros(cells.size), "crps_nn": np.zeros(cells.size),
+                   "ae_nn": np.zeros(cells.size), "ae_c": np.zeros(cells.size)}
+            for t in brier_thr:
+                for key in ("o", "bs_nn", "bs_det", "bs_c"):
+                    acc[f"{key}_{t}"] = np.zeros(cells.size)
+
+        def flat(da):
+            return da.transpose("time", grid[0], grid[1]).values.reshape(T, -1)[:, cells]
+
+        y = ref_v.reshape(T, -1)[:, cells]
+        x_nn = flat(nn)
+        x_c = flat(coarse) if coarse is not None else None
+        if do_prob:
+            prm = {}
+            for name in ("p_wet", "gamma_shape", "wet_mean"):
+                prm[name] = flat(load_pair(str(param_files[year]), str(files[year][1]),
+                                           chunks, var_file, var_file_nn=name,
+                                           keep_mask=keep_mask,
+                                           rename_nn=args.rename_nn)[0])
+            p, k, mu = prm["p_wet"], prm["gamma_shape"], prm["wet_mean"]
+            valid = np.isfinite(y) & np.isfinite(p) & np.isfinite(k) & np.isfinite(mu) \
+                & np.isfinite(x_nn)
+            if x_c is not None:
+                valid &= np.isfinite(x_c)
+            yv = np.where(valid, y, 0.0)
+            pv = np.where(valid, p, 0.0)
+            kv = np.where(valid, k, 1.0)
+            mv = np.where(valid, mu, 1.0)
+            acc["n"] += valid.sum(0)
+            acc["crps_nn"] += np.where(valid, hurdle_crps(yv, pv, kv, mv, thr, shift), 0).sum(0)
+            acc["ae_nn"] += np.where(valid, np.abs(x_nn - y), 0).sum(0)
+            if x_c is not None:
+                acc["ae_c"] += np.where(valid, np.abs(x_c - y), 0).sum(0)
+            for t in brier_thr:
+                obs = (y > t) & valid
+                prob = hurdle_exceedance(t, pv, kv, mv, thr, shift)
+                acc[f"o_{t}"] += obs.sum(0)
+                acc[f"bs_nn_{t}"] += np.where(valid, (prob - obs) ** 2, 0).sum(0)
+                acc[f"bs_det_{t}"] += np.where(valid, ((x_nn > t) != obs), 0).sum(0)
+                if x_c is not None:
+                    acc[f"bs_c_{t}"] += np.where(valid, ((x_c > t) != obs), 0).sum(0)
+                b = np.clip(np.digitize(prob[valid], edges) - 1, 0, nb - 1)
+                rel[t][0] += np.bincount(b, minlength=nb)
+                rel[t][1] += np.bincount(b, weights=prob[valid], minlength=nb)
+                rel[t][2] += np.bincount(b, weights=obs[valid], minlength=nb)
+        if do_spell:
+            st = args.spell_threshold
+            vals = {"reference": y, nn_label: x_nn}
+            if do_prob:
+                # most likely state: wet if P(X >= threshold) > 0.5
+                pw = hurdle_exceedance(st, np.nan_to_num(p), np.nan_to_num(k, nan=1.0),
+                                       np.nan_to_num(mu, nan=1.0), thr, shift)
+                vals["NN P(wet)>0.5"] = np.where(np.isfinite(p),
+                                                 np.where(pw > 0.5, st + 1.0, st - 1.0),
+                                                 np.nan)
+            if x_c is not None:
+                vals["coarse input"] = x_c
+            # a missing year in between breaks the spells
+            first = pd.Timestamp(str(ref["time"].values[0])[:10])
+            gap = prev_last is not None and (first - prev_last).days > 1
+            prev_last = pd.Timestamp(str(ref["time"].values[-1])[:10])
+            ok = np.isfinite(y)
+            for f in fields:
+                v = vals[f]
+                s = np.where(ok & np.isfinite(v), (v >= st).astype(np.int8), -1).astype(np.int8)
+                if gap:
+                    states[f].append(np.full((1, cells.size), -1, dtype=np.int8))
+                states[f].append(s)
+            if gap:
+                year_idx.append(np.array([iy]))
+            year_idx.append(np.full(T, iy))
+
+    # ---- probabilistic scores ---------------------------------------
+    maps = {}
+    nlat, nlon = grid[2].size, grid[3].size
+
+    def to_map(v):
+        m = np.full(nlat * nlon, np.nan)
+        m[cells] = v
+        return xr.DataArray(m.reshape(nlat, nlon), dims=(grid[0], grid[1]),
+                            coords={grid[0]: grid[2], grid[1]: grid[3]})
+
+    if do_prob:
+        n = acc["n"]
+        N = n.sum()
+        cell_ok = n > 0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out()
+            out("=== Probabilistic scores of the hurdle-gamma predictive distribution ===")
+            out(f"hurdle threshold {thr:g}, gamma on the excess over it: "
+                f"{'yes' if shift else 'no'}; {int(N)} space-time points "
+                + ("(common to NN, reference and coarse input)" if have_coarse else ""))
+            crps_nn = acc["crps_nn"].sum() / N
+            mae_nn = acc["ae_nn"].sum() / N
+            mae_c = acc["ae_c"].sum() / N if have_coarse else np.nan
+            out(f"{'':44s}{'NN distribution':>16s}{nn_label:>16s}"
+                + (f"{'coarse input':>16s}" if have_coarse else ""))
+            out(f"{'CRPS (= MAE for a single value):':44s}{crps_nn:16.4f}{mae_nn:16.4f}"
+                + (f"{mae_c:16.4f}" if have_coarse else ""))
+            if have_coarse:
+                out(f"{'CRPS skill vs coarse input (1-CRPS/MAE_c):':44s}"
+                    f"{1 - crps_nn / mae_c:16.4f}{1 - mae_nn / mae_c:16.4f}")
+            out(f"{'CRPS skill vs ' + nn_label + ':':44s}{1 - crps_nn / mae_nn:16.4f}")
+            maps["crps_nn"] = to_map(np.where(cell_ok, acc["crps_nn"] / n, np.nan))
+            maps["mae_nn"] = to_map(np.where(cell_ok, acc["ae_nn"] / n, np.nan))
+            if have_coarse:
+                maps["mae_coarse"] = to_map(np.where(cell_ok, acc["ae_c"] / n, np.nan))
+                maps["crpss_vs_coarse"] = to_map(1 - acc["crps_nn"] / acc["ae_c"])
+
+            out()
+            out("Brier score of exceedance events (lower is better; BSS = 1 - BS/BS_ref).")
+            out("Climatology = per-cell event frequency of the evaluation period "
+                "(in-sample, slightly favours it); single values count as 0/1 "
+                "probabilities.")
+            hdr = f"{'threshold':>10s}{'freq':>8s}{'BS NN prob':>12s}{'BS ' + NN_SUFFIX + ' 0/1':>14s}"
+            hdr += f"{'BS coarse':>11s}" if have_coarse else ""
+            hdr += f"{'BS clim':>10s}{'BSS clim':>10s}" + (f"{'BSS coarse':>12s}" if have_coarse else "")
+            out(hdr)
+            for t in brier_thr:
+                o = acc[f"o_{t}"]
+                obar = np.where(cell_ok, o / np.maximum(n, 1), 0.0)
+                bs_clim = (n * obar * (1 - obar)).sum() / N
+                bs_nn = acc[f"bs_nn_{t}"].sum() / N
+                bs_det = acc[f"bs_det_{t}"].sum() / N
+                bs_c = acc[f"bs_c_{t}"].sum() / N if have_coarse else np.nan
+                row = (f"{t:10g}{o.sum() / N:8.4f}{bs_nn:12.4f}{bs_det:14.4f}"
+                       + (f"{bs_c:11.4f}" if have_coarse else "")
+                       + f"{bs_clim:10.4f}{1 - bs_nn / bs_clim:10.4f}"
+                       + (f"{1 - bs_nn / bs_c:12.4f}" if have_coarse else ""))
+                out(row)
+                maps[f"bss_clim_{t:g}"] = to_map(
+                    1 - acc[f"bs_nn_{t}"] / (n * obar * (1 - obar)))
+            out()
+            out("Reliability (forecast probability bin -> mean forecast / observed "
+                "frequency / share of points):")
+            out(f"{'bin':>12s}" + "".join(f"{f'> {t:g}':>22s}" for t in brier_thr))
+            for i in range(nb):
+                row = f"{edges[i]:5.1f}-{edges[i + 1]:<5.1f} "
+                for t in brier_thr:
+                    c, sp, so = rel[t][:, i]
+                    row += (f"{sp / c:7.3f}/{so / c:6.3f}/{c / rel[t][0].sum():6.3f} "
+                            if c else f"{'-':>22s}")
+                out(row)
+            fig, ax = plt.subplots(figsize=(5.5, 5))
+            ax.plot([0, 1], [0, 1], color="0.6", lw=0.8)
+            for t in brier_thr:
+                c, sp, so = rel[t]
+                m = c > 0
+                ax.plot(sp[m] / c[m], so[m] / c[m], marker="o", label=f"> {t:g}")
+            ax.set_xlabel("forecast probability")
+            ax.set_ylabel("observed frequency")
+            ax.set_title(f"Reliability, {tag}")
+            ax.legend(title="threshold")
+            fig.tight_layout()
+            fig.savefig(out_dir / f"{tag}_reliability.png", dpi=150)
+            plt.close(fig)
+
+    # ---- spell metrics ------------------------------------------------
+    if do_spell:
+        L = args.spell_days
+        yi = np.concatenate(year_idx)
+        st = {f: np.concatenate(states[f]) for f in fields}
+        ref_valid = st["reference"] >= 0
+        out()
+        out(f"=== Dry / wet spells (wet day: value >= {args.spell_threshold:g}; "
+            f"long spell: >= {L} consecutive days) ===")
+        out("Spells run across consecutive years; missing days end a spell. The "
+            "skill rows score each day as 'inside a long spell' against the "
+            "reference. Note: a mean field (output) rarely falls below the "
+            "threshold on drizzle days -> use --nn-suffix sample or the "
+            "P(wet)>0.5 column for spells.")
+        col_w = 16
+        map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
+                     "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
+        out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
+        for kind, value in (("dry", 0), ("wet", 1)):
+            res, masks = {}, {}
+            for f in fields:
+                res[f], masks[f] = spell_stats(st[f], value, L, yi, len(years))
+            rows = (("freq", f"{kind}-day frequency"),
+                    ("events", f"{kind} spells >= {L} d per year"),
+                    ("days", f"days per year in {kind} spells >= {L} d"),
+                    ("mean_len", f"mean length of {kind} spells >= {L} d"),
+                    ("annmax", f"mean annual longest {kind} spell (d)"))
+            for key, label in rows:
+                out(f"{label + ':':46s}" + "".join(
+                    f"{np.nanmean(res[f][key]):{col_w}.3f}" for f in fields))
+                for f in fields:
+                    maps[f"{kind}_{key}_{map_names[f]}"] = to_map(res[f][key])
+            skill = {f: contingency(masks[f], masks["reference"],
+                                    ref_valid & (st[f] >= 0)) for f in fields[1:]}
+            for key, label in (("pod", "hit rate (POD)"), ("far", "false alarm ratio"),
+                               ("csi", "critical success index"),
+                               ("fbias", "frequency bias"), ("pss", "Peirce skill score")):
+                out(f"{f'days in {kind} spells: {label}:':46s}{'':>{col_w}s}" + "".join(
+                    f"{skill[f][key]:{col_w}.3f}" for f in fields[1:]))
+            out()
+
+    if maps:
+        nc = out_dir / f"{tag}_prob_spell_maps.nc"
+        ds = xr.Dataset(maps)
+        ds.attrs.update({"hurdle_threshold": thr, "hurdle_shift": int(shift),
+                         "spell_threshold": args.spell_threshold,
+                         "spell_days": args.spell_days,
+                         "brier_thresholds": ",".join(f"{t:g}" for t in brier_thr)})
+        ds.to_netcdf(nc)
+        print(f"Probabilistic / spell maps written to {nc}")
+    return lines
+
+
 def main() -> None:
     args = parse_args()
     global NN_SUFFIX
@@ -1708,6 +2143,11 @@ def main() -> None:
                      f"PSS={r['coarse']['pss']:.4f}")
         print(line)
 
+    # ---------------- PASS 3: probabilistic scores, dry/wet spells -------
+    prob_lines = prob_and_spell_metrics(
+        args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
+        chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag)
+
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
     anom_rows = []
@@ -2048,6 +2488,8 @@ def main() -> None:
                     f.write(stat_line(label, point_results_anom[key],
                                       point_c_anom.get(key), pca_show,
                                       prec=6) + "\n")
+        if prob_lines:
+            f.write("\n" + "\n".join(prob_lines) + "\n")
     print(f"Stats written to {stats_path}")
 
     # ---------------- figures ------------------------------------------

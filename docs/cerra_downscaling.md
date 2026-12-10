@@ -94,10 +94,66 @@ For every hurdle target the evaluation now also writes
 |---|---|
 | `p_wet` | probability that the value exceeds `--hurdle-threshold` |
 | `gamma_shape` | gamma shape k of the wet-day amount |
-| `wet_mean` | mean on wet days (raw units); the point forecast is `p_wet * wet_mean` |
+| `wet_mean` | gamma mean μ (raw units). Without `--hurdle-shift` it is the wet-day mean and the point forecast is `p_wet * wet_mean`; with `--hurdle-shift` the gamma models the excess over the threshold, the wet-day mean is `wet_mean + hurdle_threshold` and the point forecast `p_wet * (wet_mean + hurdle_threshold)` |
+
+The file attributes `hurdle_threshold` and `hurdle_shift` (0/1) record the
+definition. Files written before `hurdle_shift` was recorded lack it: the 4a
+script then assumes no shift unless given `--hurdle-shift 1` (the generator's
+`hurdle` method uses the shift).
+
+Fix in the same change: with `--hurdle-shift` and `--n-ensemble-members 1` the
+output (mean) omitted the threshold on wet days (`p * μ` instead of
+`p * (μ + threshold)`); with more members the mean was already right because
+the members add the threshold.
 
 This makes it possible to see whether a bias comes from occurrence or intensity,
 and to draw members offline.
+
+## 2b. Probabilistic scores and dry/wet spells (4a, pass 3)
+
+For hurdle runs the 4a script reads the parameter files next to the evaluated
+files (`--prob-metrics auto|on|off`) and scores the **full predictive
+distribution**, each next to the coarse input:
+
+- **CRPS** in closed form for the hurdle-gamma (point mass at 0 + gamma). The
+  CRPS of a single value is its absolute error, so it compares directly with
+  the MAE of the output/sample and of the coarse input. `1 - CRPS / MAE_coarse`
+  is the probabilistic counterpart of the fraction of gap closed.
+- **Brier score** for exceedance of `--brier-thresholds` (default
+  `hurdle,1,10,20`, file units; `hurdle` = the run's threshold), for the NN
+  probability `P(X > t) = p · Q(k, (t - s)/θ)`, the evaluated field and the
+  coarse input as 0/1 forecasts, and the per-cell climatology of the
+  evaluation period (in-sample). BSS against climatology and coarse input,
+  plus a reliability table and `<tag>_reliability.png`.
+
+Spells (`--spell-metrics auto|on|off`, on for precipitation): wet day =
+value ≥ `--spell-threshold` (default 1, the ETCCDI wet day); long spell =
+≥ `--spell-days` (default 10) consecutive days; spells run across consecutive
+years, missing days end them. For the reference, the evaluated field, the
+most likely state of the distribution (`P(wet) > 0.5`) and the coarse input:
+
+| row | meaning |
+|---|---|
+| dry/wet-day frequency | share of days below/above the threshold |
+| spells ≥ N d per year | number of long spells per grid cell and year |
+| days per year in spells ≥ N d | days that lie inside a long spell |
+| mean length | of the long spells |
+| mean annual longest spell | CDD / CWD-like (a spell counts for the year it ends in) |
+| POD, FAR, CSI, frequency bias, PSS | each day scored as "inside a long spell" against the reference |
+
+Which column to trust: the **sample** (`--nn-suffix sample`) is the fair one
+for spell *statistics* (frequency, length, longest spell), because it has
+realistic day-to-day variability. The mean output almost never drops below
+1 mm on days with some rain chance, so it has too few dry and too many wet
+days. `P(wet) > 0.5` is a yes/no forecast: good for the day-by-day skill rows,
+but it is dry whenever rain is less likely than not, so it overstates dry
+spells. The coarse input is smooth for the same reason as the mean.
+
+All maps (CRPS, CRPS skill vs. coarse input, BSS per threshold, every spell
+statistic per field) go to `<tag>_prob_spell_maps.nc`; the tables are appended
+to the stats file. `4a_slurm_evaluation.sh` passes `NN_SUFFIX`,
+`BRIER_THRESHOLDS`, `HURDLE_SHIFT`, `SPELL_DAYS`, `SPELL_THRESHOLD` and
+`EXTRA_ARGS` through, and its default NN pattern now uses `{reg}` and `{nn}`.
 
 ## 3. Residual targets
 

@@ -323,7 +323,11 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     )
                     point[:, c] = members.mean(dim=0).squeeze(1)
                 else:
-                    point[:, c] = torch.sigmoid(logit_p) * mu
+                    # with --hurdle-shift the gamma models the excess over the
+                    # threshold, so the wet-day mean is mu + threshold
+                    wet_mean = mu + float(getattr(cfg, "hurdle_threshold", 0.1)) \
+                        if getattr(cfg, "hurdle_shift", False) else mu
+                    point[:, c] = torch.sigmoid(logit_p) * wet_mean
             # hurdle point forecasts are raw; express them in the normalized
             # space of the other channels (log1p + z-norm for precip types)
             if cfg.normalize_data and data_stats is not None:
@@ -554,7 +558,9 @@ def create_outputs(
         # hurdle targets: the predictive distribution behind the output, in
         # raw units -> <eval_path>_hurdle_params.nc (merged over the splits
         # like the output files). p_wet = P(value > --hurdle-threshold),
-        # wet_mean = mean on wet days, so the point forecast is p_wet * wet_mean
+        # wet_mean = gamma mean (of the excess over the threshold with
+        # --hurdle-shift, attr hurdle_shift = 1), so the point forecast is
+        # p_wet * (wet_mean + shift * threshold)
         params = data_dict.get("hurdle_params")
         if params and j in params:
             rootname = "{}_hurdle_params".format(eval_path[j])
@@ -566,7 +572,10 @@ def create_outputs(
             for p_idx, (name, long_name, p_units) in enumerate((
                 ("p_wet", f"probability of {data_type} above the hurdle threshold", "1"),
                 ("gamma_shape", f"gamma shape of the wet-day {data_type} amount", "1"),
-                ("wet_mean", f"mean {data_type} on wet days", units),
+                ("wet_mean", (f"gamma mean of the wet-day {data_type} excess over "
+                              "the hurdle threshold (wet-day mean = wet_mean + "
+                              "hurdle_threshold)") if getattr(cfg, "hurdle_shift", False)
+                 else f"mean {data_type} on wet days", units),
             )):
                 ds[name] = xr.DataArray(
                     prm[:, p_idx], dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
@@ -574,6 +583,9 @@ def create_outputs(
                 )
             ds["time"] = xr_dss[i_data][0]["time"].values[index]
             ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
+            # 1: wet amounts = hurdle_threshold + Gamma(gamma_shape, wet_mean)
+            # 0: wet amounts = Gamma(gamma_shape, wet_mean)
+            ds.attrs["hurdle_shift"] = int(bool(getattr(cfg, "hurdle_shift", False)))
             ds.attrs["history"] = (
                 "Hurdle-gamma parameters from CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
