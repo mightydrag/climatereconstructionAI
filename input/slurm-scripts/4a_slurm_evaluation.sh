@@ -43,10 +43,12 @@ echo "=============================================================="
 
 # ------------------------------------------------------------------
 # Safety check: everything submit.sh exports must be present.
-# In config-file mode only PYTHON_SCRIPT and OUTPUT_DIR are required;
-# in manual mode the data variables are required as well.
+# In config-file mode only PYTHON_SCRIPT is required; in manual mode the
+# data variables are required as well. OUTPUT_DIR is optional: empty ->
+# the analysis script writes to the experiment's evaluation directory
+# (<evaluation-dirs>/<config-name>/<run-name>/${OUTPUT_SUBDIR:-analysis}).
 # ------------------------------------------------------------------
-REQUIRED=(PYTHON_SCRIPT OUTPUT_DIR)
+REQUIRED=(PYTHON_SCRIPT)
 if [[ -z "${ARGS_FILE:-}" ]]; then
     REQUIRED+=(PATH_ORIGINAL PATH_NN VAR YEAR_MIN YEAR_MAX)
 fi
@@ -117,7 +119,11 @@ if [[ ! -f "${PYTHON_SCRIPT}" ]]; then
     exit 1
 fi
 
-mkdir -p "${OUTPUT_DIR}"
+OUTPUT_ARGS=(--output-subdir "${OUTPUT_SUBDIR:-analysis}")
+if [[ -n "${OUTPUT_DIR:-}" ]]; then
+    mkdir -p "${OUTPUT_DIR}"
+    OUTPUT_ARGS+=(--output-dir "${OUTPUT_DIR}")
+fi
 
 # ------------------------------------------------------------------
 # Run the Python evaluation script
@@ -156,7 +162,7 @@ for tv in "${TARGET_VARS[@]}"; do
     if ! python3 "${PYTHON_SCRIPT}" \
         "${INPUT_ARGS[@]}" \
         --var             "${tv}" \
-        --output-dir      "${OUTPUT_DIR}" \
+        "${OUTPUT_ARGS[@]}" \
         --var-file-nn     "${VAR_FILE_NN:-}" \
         --file-pattern-nn  "${FILE_PATTERN_NN}" \
         --file-pattern-ref "${FILE_PATTERN_REF}" \
@@ -185,7 +191,7 @@ done
 
 echo "=============================================================="
 echo " Finished at : $(date)"
-echo " Results in  : ${OUTPUT_DIR}"
+echo " Results in  : ${OUTPUT_DIR:-experiment evaluation dir/${OUTPUT_SUBDIR:-analysis} (see log)}"
 echo " Targets     : ${TARGET_VARS[*]} (failed: ${failed})"
 echo "=============================================================="
 [ "${failed}" -eq 0 ] || exit 1

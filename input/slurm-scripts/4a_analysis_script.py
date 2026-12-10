@@ -204,7 +204,15 @@ def parse_args() -> argparse.Namespace:
                    help="[manual mode] first year (config mode: optional filter)")
     p.add_argument("--year-max", type=int, default=None,
                    help="[manual mode] last year (config mode: optional filter)")
-    p.add_argument("--output-dir", required=True, help="Results/figures directory")
+    p.add_argument("--output-dir", default=None,
+                   help="Results/figures directory. Default: the experiment's "
+                        "evaluation directory, i.e. the parent of the NN 'data' "
+                        "dir (<evaluation-dirs>/<config-name>/<run-name>/ in "
+                        "config mode, --path-nn/.. in manual mode) + "
+                        "--output-subdir")
+    p.add_argument("--output-subdir", default="analysis",
+                   help="Sub-directory of the experiment's evaluation directory "
+                        "used when --output-dir is not given (default: analysis)")
     p.add_argument("--file-pattern-nn", default="cerra_dm_{var}_ger_{year}_crai_output.nc",
                    help="NN file name pattern relative to the NN output dir. "
                         "Tokens: {var} config name (e.g. 'relative_humidity'), "
@@ -1460,8 +1468,7 @@ def main() -> None:
     args.var_file = args.var_file or None
     args.var_file_nn = args.var_file_nn or None
     args.mask_file = args.mask_file or None
-    out_dir = Path(args.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir = args.output_dir or None
 
     # dask: use the CPUs Slurm gave us
     n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 4))
@@ -1473,6 +1480,19 @@ def main() -> None:
     # ---- resolve inputs (config file or manual) ------------------------
     var, path_original, path_nn, files, mask_file, config_name, coarse_files, \
         coarse_grid_files = resolve_inputs(args)
+
+    # ---- output directory: --output-dir, else the experiment's evaluation
+    # directory (<evaluation-dirs>/<config-name>/<run-name>/<output-subdir>,
+    # i.e. next to the NN 'data' directory)
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+    else:
+        exp_dir = Path(path_nn)
+        if exp_dir.name == "data":
+            exp_dir = exp_dir.parent
+        out_dir = exp_dir / args.output_subdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"output dir: {out_dir}")
     bilinear_coarse = args.coarse_centers is not None
     clon = clat = None
     if bilinear_coarse:
@@ -2123,6 +2143,7 @@ def main() -> None:
         f.write(f"NN variable:    {var_file_nn}\n")
         f.write(f"reference dir:  {path_original}\n")
         f.write(f"NN dir:         {path_nn}\n")
+        f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
         f.write(f"quantiles:      {args.quantiles}\n")
