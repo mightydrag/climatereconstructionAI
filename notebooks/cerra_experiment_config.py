@@ -327,7 +327,7 @@ EXPERIMENTS = {
                    "geopot700", "geopot500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=1, asym_up_layers=4),
+            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4),
     # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
     # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
     "tp-ceu0125-daily-hurdle-asym":
@@ -335,17 +335,20 @@ EXPERIMENTS = {
                    "geopot700", "geopot500", "mslp"],
             box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=2, asym_up_layers=4),
+            asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
+            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4),
     "tres-ger-daily-asym":
         exp(["t2max_res", "t2min_res", "dewpoint_res"],
             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
             box="ger", method="l1", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_up_layers=4),
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4),
     # Gaussian head, joint T/Td with Td <= T by construction (depression), asymmetric
     "t2m-td-ger-daily-gauss-asym":
         exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
             box="ger", method="gauss", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_up_layers=4,
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4,
             dewpoint_depression="dewpoint,2t"),
     # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
     # coarse input back after the evaluation (notebooks/add_coarse_back.py)

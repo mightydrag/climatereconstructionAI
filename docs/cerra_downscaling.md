@@ -272,7 +272,9 @@ high-resolution fields take the place of the encoder skips:
 ```
 2° predictors (+ statics pooled to 2°)
   → encoder block 0 (3×3, stride 1)            --asym-encoder-layers (default 1;
-  → encoder blocks 1.. (stride 2)                 >1 only useful for larger boxes)
+  → encoder blocks 1.. (stride 2)                 2 for the Germany box, 3 for ceu)
+  → bottleneck on the coarsest grid             --asym-bottleneck-blocks (default 1)
+      stride-1 3×3 blocks + optional --gnn-layers graph convolutions
   → coarse decoder back to 2° (U-Net skips)
   → upsampling decoder, --asym-up-layers stages (default 4)
       stage s ends on ceil(target / 2**(n-1-s)) cells and gets the statics
@@ -296,11 +298,20 @@ Data layout and generator: identical to the native inputs of section 4
         hurdle_head="features", asymmetric=True, asym_encoder_layers=1, asym_up_layers=4),
 ```
 
+Coarse feature extraction is where this net needs capacity, and it is almost
+free there (a 2° grid has tens to a few hundred cells): deepen the encoder
+(`asym_encoder_layers`), add bottleneck blocks (`asym_bottleneck_blocks`), give
+the coarse side more channels (`--asym-coarse-factor`, independent of
+`--conv-factor`, which sets the fine side), and add `--gnn-layers` at the
+bottleneck for long-range dependencies across the box. The examples use 2
+encoder blocks + 2 bottleneck blocks for the Germany box, and 3 + 2 with 512
+coarse channels and one GNN layer for Central Europe.
+
 Supported with it: `--lstm-steps` (ConvLSTM in every block), all hurdle head
-modes, `--temperature-range`/`--dewpoint-depression`, `--decoder-upsample`. Not
-supported: `--attention`, `--time-pooling`, `--gnn-layers`. `evaluate.py` picks
-the model class from `--asymmetric` in the config, so evaluation and the 4a
-analysis are unchanged.
+modes, `--temperature-range`/`--dewpoint-depression`, `--decoder-upsample`,
+`--gnn-layers`. Not supported: `--attention`, `--time-pooling`. `evaluate.py`
+picks the model class from `--asymmetric` in the config, so evaluation and the
+4a analysis are unchanged.
 
 ### Terrain fields (`notebooks/terrain_features.py`)
 
