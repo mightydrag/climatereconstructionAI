@@ -119,6 +119,14 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         STEADY_MASK+="$(subst "$STEADY_TPL" "" "$tv"),"
     done
     STEADY_MASK="${STEADY_MASK%,}"
+    # one eval name per target variable: create_outputs writes target j to
+    # eval_path[j], so all targets need their own entry or only the first
+    # target is saved
+    EVAL_NAMES=""
+    for tv in "${TARGET_VARS[@]}"; do
+        EVAL_NAMES+="cerra_dm_${tv}_${REG}_${year}_crai,"
+    done
+    EVAL_NAMES="${EVAL_NAMES%,}"
 
     N_TYPES=$(echo "$DT" | awk -F',' '{print NF}')
     N_NAMES=$(echo "$DATA_NAMES" | awk -F',' '{print NF}')
@@ -134,7 +142,7 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         --mask-names "$MASK_NAMES" \
         --steady-masks "$STEADY_MASK" \
         --xrdss-paths "$XRDSS_PATHS" \
-        --eval-names "cerra_dm_${TARGET_VAR}_${REG}_${year}_crai" \
+        --eval-names "$EVAL_NAMES" \
         --model-names "$MODEL_NAMES"
     then
         echo "=== Completed year $year ==="
