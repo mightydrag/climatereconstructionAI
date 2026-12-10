@@ -118,6 +118,18 @@ VARIABLES = {
     "orography": dict(short="orog", qdm=None, mpi=None, note="static, from CERRA"),
     "land_sea_mask": dict(short="lsm", qdm=None, mpi=None, note="static, from CERRA"),
     "vwp": dict(short="vwiltm", qdm=None, mpi=None, note="static, from CERRA"),
+    # derived terrain fields (notebooks/terrain_features.py), static 0.1 deg
+    "dz": dict(short="dz", qdm=None, mpi=None,
+               note="static: 0.1 deg orography minus the 2 deg cell's orography [m]"),
+    "slope": dict(short="slope", qdm=None, mpi=None, note="static: slope angle [deg]"),
+    "aspect_sin": dict(short="aspect_sin", qdm=None, mpi=None,
+                       note="static: sin of the downslope azimuth"),
+    "aspect_cos": dict(short="aspect_cos", qdm=None, mpi=None,
+                       note="static: cos of the downslope azimuth"),
+    "tpi": dict(short="tpi", qdm=None, mpi=None,
+                note="static: terrain position index (orography minus 50 km mean) [m]"),
+    "coast_dist": dict(short="coast_dist", qdm=None, mpi=None,
+                       note="static: distance to the nearest sea cell [km]"),
     "vtso": dict(short="voltso", qdm=None, mpi=None, note="static, from CERRA"),
 }
 

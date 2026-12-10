@@ -119,35 +119,7 @@ class CRAINet(nn.Module):
         # all input variables) belong to the primary input
         self.has_fusion_input = fusion_in_channels > 0
 
-        # hurdle head mode (see --hurdle-head): 'direct' (default) lets the
-        # last decoder layer output the three parameters (logit p, raw k,
-        # log mu) of every hurdle variable itself, so they are independent
-        # functions of the decoder features; 'conv1' is the original head (one
-        # decoder channel per target, mapped by a 1x1 conv to the three
-        # parameters, i.e. p, k and mu all depend on ONE number per cell) and is
-        # only kept to load checkpoints trained with it
-        if getattr(cfg, "data_types", None) is not None:
-            head_target_types = target_data_types()
-        else:
-            head_target_types = []
-        head_types = [
-            t for t in (getattr(cfg, "hurdle_data_types", None) or [])
-            if t in head_target_types
-        ]
-        self.hurdle_head_mode = (
-            (getattr(cfg, "hurdle_head", None) or "direct") if head_types else None
-        )
-        dec_out_channels = out_channels
-        if self.hurdle_head_mode == "direct":
-            head_layout = hurdle_output_layout(head_target_types, head_types)
-            dec_out_channels = head_layout[-1][2] + head_layout[-1][3]
-        elif self.hurdle_head_mode == "features":
-            # last decoder layer -> N features (with activation) -> 1x1 convs
-            assert len(head_types) == len(head_target_types), (
-                "--hurdle-head features needs every target to be a hurdle "
-                "variable (--hurdle-data-types); use 'direct' for mixed targets"
-            )
-            dec_out_channels = int(getattr(cfg, "hurdle_head_features", None) or 64)
+        dec_out_channels = self._resolve_head_mode(out_channels)
 
         # initialize channel inputs and outputs and image size for encoder and decoder
         if cfg.n_filters is None:
@@ -331,6 +303,51 @@ class CRAINet(nn.Module):
                 ]
             )
 
+        self._build_output_head(
+            dec_conv_configs[self.net_depth - 1]["out_channels"], bounds, target_stats
+        )
+
+    # ------------------------------------------------------------------
+    # output head (shared with AsymmetricNet)
+    # ------------------------------------------------------------------
+    def _resolve_head_mode(self, out_channels):
+        """Set self.hurdle_head_mode from --hurdle-head/--hurdle-data-types and
+        return the number of channels the last decoder layer must produce."""
+        # hurdle head mode (see --hurdle-head): 'direct' (default) lets the
+        # last decoder layer output the three parameters (logit p, raw k,
+        # log mu) of every hurdle variable itself, so they are independent
+        # functions of the decoder features; 'conv1' is the original head (one
+        # decoder channel per target, mapped by a 1x1 conv to the three
+        # parameters, i.e. p, k and mu all depend on ONE number per cell) and is
+        # only kept to load checkpoints trained with it
+        if getattr(cfg, "data_types", None) is not None:
+            head_target_types = target_data_types()
+        else:
+            head_target_types = []
+        head_types = [
+            t for t in (getattr(cfg, "hurdle_data_types", None) or [])
+            if t in head_target_types
+        ]
+        self.hurdle_head_mode = (
+            (getattr(cfg, "hurdle_head", None) or "direct") if head_types else None
+        )
+        dec_out_channels = out_channels
+        if self.hurdle_head_mode == "direct":
+            head_layout = hurdle_output_layout(head_target_types, head_types)
+            dec_out_channels = head_layout[-1][2] + head_layout[-1][3]
+        elif self.hurdle_head_mode == "features":
+            # last decoder layer -> N features (with activation) -> 1x1 convs
+            assert len(head_types) == len(head_target_types), (
+                "--hurdle-head features needs every target to be a hurdle "
+                "variable (--hurdle-data-types); use 'direct' for mixed targets"
+            )
+            dec_out_channels = int(getattr(cfg, "hurdle_head_features", None) or 64)
+        return dec_out_channels
+
+    def _build_output_head(self, head_in_channels, bounds, target_stats):
+        """Bounds scaling, hurdle-gamma head and the physical-ordering
+        parameterisations of the targets; head_in_channels is the channel
+        count of the last decoder layer."""
         # optional distributional head for selected target variables; when
         # disabled (default) the output is a single bounds-scaled channel per
         # variable, exactly as before
@@ -348,7 +365,7 @@ class CRAINet(nn.Module):
         if self.hurdle_types:
             self.hurdle_layout = hurdle_output_layout(target_types, self.hurdle_types)
             self.hurdle_head = HurdleGammaHead(
-                dec_conv_configs[self.net_depth - 1]["out_channels"],
+                head_in_channels,
                 len(self.hurdle_types),
                 mode=self.hurdle_head_mode,
             )
@@ -410,6 +427,32 @@ class CRAINet(nn.Module):
             self.register_buffer("dewpoint_depression_on", torch.ones(1))
             # the soft depression replaces the hard Td <= T clamp
             self.binder.td_t_pairs = []
+
+    def _apply_output(self, h, coarse_up=None):
+        """Decoder output (B, T, C, H, W) -> model output: hurdle parameters
+        or bounds-scaled, physically constrained target channels."""
+        if self.hurdle_head is not None:
+            h = self._apply_hurdle_head(h, coarse_up=coarse_up)
+        else:
+            if hasattr(self, "target_mean"):
+                h = self.binder.scale(h, self.target_mean, self.target_std)
+            else:
+                h = self.binder.scale(h)
+            # range first, so the depression references the constrained
+            # temperatures (midpoint of Tmax/Tmin)
+            if self.temperature_range is not None:
+                tmax_idx, tmin_idx = self.temperature_range
+                h = apply_temperature_range(
+                    h, tmax_idx, tmin_idx, self.target_mean, self.target_std,
+                    self.dtr_scale,
+                )
+            if self.depression is not None:
+                td_idx, ref_idx = self.depression
+                h = apply_dewpoint_depression(
+                    h, td_idx, ref_idx, self.target_mean, self.target_std,
+                    self.depression_scale,
+                )
+        return h
 
     def _apply_hurdle_head(self, h, coarse_up=None):
         # h: (B, T, C, H, W) decoder output; returns (B, T, C_out, H, W) where
@@ -642,27 +685,7 @@ class CRAINet(nn.Module):
                     None,
                 )
 
-        if self.hurdle_head is not None:
-            h = self._apply_hurdle_head(h, coarse_up=coarse_up)
-        else:
-            if hasattr(self, "target_mean"):
-                h = self.binder.scale(h, self.target_mean, self.target_std)
-            else:
-                h = self.binder.scale(h)
-            # range first, so the depression references the constrained
-            # temperatures (midpoint of Tmax/Tmin)
-            if self.temperature_range is not None:
-                tmax_idx, tmin_idx = self.temperature_range
-                h = apply_temperature_range(
-                    h, tmax_idx, tmin_idx, self.target_mean, self.target_std,
-                    self.dtr_scale,
-                )
-            if self.depression is not None:
-                td_idx, ref_idx = self.depression
-                h = apply_dewpoint_depression(
-                    h, td_idx, ref_idx, self.target_mean, self.target_std,
-                    self.depression_scale,
-                )
+        h = self._apply_output(h, coarse_up=coarse_up)
 
         # return last element of output from last decoding layer
         return h

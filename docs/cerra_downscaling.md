@@ -11,7 +11,8 @@ Contents
 3. [Residual targets](#3-residual-targets)
 4. [Native coarse-grid inputs](#4-native-coarse-grid-inputs)
 5. [Known data issue: zeros over sea in the filled inputs](#5-known-data-issue-zeros-over-sea-in-the-filled-inputs)
-6. [Workflow overview](#6-workflow-overview)
+6. [Asymmetric U-Net and terrain fields](#6-asymmetric-u-net-and-terrain-fields)
+7. [Workflow overview](#7-workflow-overview)
 
 ---
 
@@ -259,7 +260,69 @@ the main encoder; all other inputs — including orography — go through the
 attention side branch (from 0.2° down) plus a raw copy at the last, linear decoder
 layer.
 
-## 6. Workflow overview
+## 6. Asymmetric U-Net and terrain fields
+
+`--asymmetric` (`climatereconstructionai/model/asymmetric_net.py`) replaces the
+symmetric U-Net by one whose encoder works on the native coarse grid of the
+predictors and whose decoder only upsamples to the target grid. Static
+high-resolution fields take the place of the encoder skips:
+
+```
+2° predictors (+ statics pooled to 2°)
+  → encoder block 0 (3×3, stride 1)            --asym-encoder-layers (default 1;
+  → encoder blocks 1.. (stride 2)                 >1 only useful for larger boxes)
+  → coarse decoder back to 2° (U-Net skips)
+  → upsampling decoder, --asym-up-layers stages (default 4)
+      stage s ends on ceil(target / 2**(n-1-s)) cells and gets the statics
+      average-pooled to that grid as its skip input; the last stage ends on
+      the target grid and produces the output channels
+  → shared output head (bounds, hurdle-gamma head, Tmin ≤ Tmax, …)
+```
+
+With 4 stages the decoder does 2° → ~1.6° → 0.8° → 0.4° → 0.2° → 0.1°: the
+first stage carries the non-power-of-two part of the 20× ratio (bilinear
+resize-convolution, like every decoder stage). The static pyramid is computed
+on the fly from the primary stream, so no extra files per level are needed.
+
+Data layout and generator: identical to the native inputs of section 4
+(`input_grid="native"`), plus `asymmetric=True` and the `asym_*` flags:
+
+```python
+"tp-ger-daily-hurdle-asym":
+    exp("tp", [...11 upper-air/mslp predictors...], box="ger", method="hurdle",
+        window=(1, 1), input_grid="native", static=TERRAIN_STATIC,
+        hurdle_head="features", asymmetric=True, asym_encoder_layers=1, asym_up_layers=4),
+```
+
+Supported with it: `--lstm-steps` (ConvLSTM in every block), all hurdle head
+modes, `--temperature-range`/`--dewpoint-depression`, `--decoder-upsample`. Not
+supported: `--attention`, `--time-pooling`, `--gnn-layers`. `evaluate.py` picks
+the model class from `--asymmetric` in the config, so evaluation and the 4a
+analysis are unchanged.
+
+### Terrain fields (`notebooks/terrain_features.py`)
+
+Because the decoder has to invent all fine-scale structure, the quality of the
+static inputs matters more than in the symmetric net. The script derives, once,
+from the 0.1° orography (and land-sea mask):
+
+| key | field |
+|---|---|
+| `dz` | orography minus the 2° cell's orography (nearest-filled) [m]; what lapse-rate corrections act on |
+| `slope` | slope angle [deg] |
+| `aspect_sin`, `aspect_cos` | sin/cos of the downslope azimuth |
+| `tpi` | terrain position index, orography minus its 50 km mean [m] |
+| `coast_dist` | distance to the nearest sea cell [km], capped at 500 km |
+
+They are written as static files that follow the static template
+(`{base}/{key}/cerra_dm_{key}_2005_remapcon_land_thr0.5_ger_01deg.nc`) plus a
+copy of the orography's filled mask, and are registered in `variables.py`, so
+`static=TERRAIN_STATIC` (defined in the generator) adds them to any experiment,
+symmetric or asymmetric. The fields are NaN where the orography is NaN (sea in
+the land-only product); the loader turns that into 0 with a valid mask, which
+slightly biases the pooled statics along the coast.
+
+## 7. Workflow overview
 
 ```
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
@@ -271,7 +334,10 @@ pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residua
 cerra_experiment_config.py                JSON lists + train/eval configs
         │   input_grid="native" → make_native_inputs_<exp>.sh if files are missing
         ▼
+terrain_features.py (once)                dz, slope, aspect, tpi, coast_dist statics
+        ▼
 train / evaluate                          --hurdle-head direct|features|conv1
+        │                                 --asymmetric (encoder on 2°, static pyramid)
         │                                 <name>_hurdle_params.nc for hurdle targets
         ▼
 add_coarse_back.py (residual runs)  →  4a_analysis_script.py (NN | coarse input)
@@ -283,4 +349,5 @@ Python files compile; the new head's channel mapping and the experiment
 generator's native mode (data-types order, templates, JSON lists, prep script)
 were checked offline. The PyTorch and cdo paths were **not** run: before a full
 training, run a short job (e.g. `--max-iter 200`) plus an evaluation for one
-hurdle run (`direct` and `features`), one residual run and one native run.
+hurdle run (`direct` and `features`), one residual run, one native run and one
+asymmetric run (`tp-ger-daily-hurdle-asym`).

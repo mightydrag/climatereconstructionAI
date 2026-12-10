@@ -15,6 +15,7 @@ from . import config as cfg
 from .loss import get_loss
 from .metrics.get_metrics import get_metrics
 from .model.net import CRAINet
+from .model.asymmetric_net import AsymmetricNet
 from .utils import twriter, early_stopping
 from .utils.evaluation import create_snapshot_image
 from .utils.io import load_ckpt, load_model, save_ckpt
@@ -127,7 +128,21 @@ def train(arg_file=None):
     # the remaining inputs the fusion stream (possibly on a coarser grid)
     n_highres = n_highres_inputs()
     n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
-    if n_fusion > 0:
+    if getattr(cfg, "asymmetric", False):
+        # asymmetric U-Net: encoder on the coarse predictor grid, static
+        # high-resolution fields as the decoder's skip pyramid
+        assert n_fusion > 0, "--asymmetric needs coarse predictors after the statics"
+        model = AsymmetricNet(
+            img_size=image_sizes[0],
+            coarse_img_size=image_sizes[n_highres],
+            in_channels_static=n_highres * cfg.n_channel_steps,
+            in_channels_coarse=n_fusion * cfg.n_channel_steps
+            + getattr(cfg, "n_time_channels", 0),
+            out_channels=cfg.out_channels,
+            bounds=dataset_train.bounds,
+            target_stats=train_stats,
+        ).to(cfg.device)
+    elif n_fusion > 0:
         model = CRAINet(
             img_size=image_sizes[0],
             enc_dec_layers=cfg.encoding_layers[0],

@@ -618,6 +618,33 @@ def set_common_args():
         "inputs after the first) are stored on their native coarse grid",
     )
     arg_parser.add_argument(
+        "--asymmetric",
+        action="store_true",
+        help="Asymmetric U-Net (model/asymmetric_net.py): the encoder works on "
+        "the native coarse grid of the predictors (inputs after the first "
+        "--n-highres-inputs entries), the decoder only upsamples to the target "
+        "grid, and the static high-resolution fields (first --n-highres-inputs "
+        "entries, e.g. orography) are average-pooled to every upsampling stage "
+        "and used as its skip input. Requires the predictors on a coarser grid "
+        "than the statics; not combinable with --attention, --time-pooling, "
+        "--gnn-layers",
+    )
+    arg_parser.add_argument(
+        "--asym-encoder-layers",
+        type=int,
+        default=1,
+        help="--asymmetric: number of encoder blocks on the coarse grid (the "
+        "first has stride 1, the others stride 2; default 1)",
+    )
+    arg_parser.add_argument(
+        "--asym-up-layers",
+        type=int,
+        default=4,
+        help="--asymmetric: number of upsampling decoder stages from the coarse "
+        "to the target grid; stage s ends on ceil(target / 2**(n-1-s)) cells "
+        "(default 4, i.e. 16x plus the remaining ratio in the first stage)",
+    )
+    arg_parser.add_argument(
         "--fusion-resize",
         choices=("nearest", "bilinear"),
         default="nearest",

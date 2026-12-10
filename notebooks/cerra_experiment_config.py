@@ -169,6 +169,11 @@ MODEL_DEFAULTS = {
 }
  
  
+# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
+# writes all but orography)
+TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+
+
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
         input_grid="filled", **flags):
@@ -209,6 +214,9 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         model["lstm_steps"] = list(window)
     if input_grid not in ("filled", "native"):
         raise ValueError(f"input_grid must be 'filled' or 'native', got {input_grid!r}")
+    if flags.get("asymmetric") and input_grid != "native":
+        raise ValueError("asymmetric=True needs input_grid='native' (predictors on their "
+                         "own coarse grid, statics as the 0.1 deg stream)")
     if input_grid == "native":
         if not static:
             raise ValueError("input_grid='native' needs a 0.1 deg static field "
@@ -303,6 +311,20 @@ EXPERIMENTS = {
                    "geopot700", "geopot500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             hurdle_head="features"),
+    # asymmetric U-Net (model/asymmetric_net.py): encoder on the 2 deg grid, decoder
+    # upsamples to 0.1 deg with the statics (orography + terrain fields from
+    # notebooks/terrain_features.py) as its skip pyramid
+    "tp-ger-daily-hurdle-asym":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=1, asym_up_layers=4),
+    "tres-ger-daily-asym":
+        exp(["t2max_res", "t2min_res", "dewpoint_res"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_up_layers=4),
     # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
     # coarse input back after the evaluation (notebooks/add_coarse_back.py)
     "tres-ger-daily-native":
