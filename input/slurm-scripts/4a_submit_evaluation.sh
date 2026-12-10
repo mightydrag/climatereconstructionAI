@@ -61,6 +61,20 @@ declare -A VAR_FILE_MAP=(
     ["v"]="v"
     ["mslp"]="msl"
     ["dewpoint"]="dewpoint"
+    ["t2max"]="2tmax"
+    ["t2min"]="2tmin"
+    ["vpd"]="vpd"
+    ["geopot700"]="z700"
+    ["geopot500"]="z"
+    ["rh850"]="rh850"
+    ["t850"]="t850"
+    ["u850"]="u850"
+    ["v850"]="v850"
+    ["rh700"]="rh700"
+    ["t700"]="t700"
+    ["u700"]="u700"
+    ["v700"]="v700"
+    ["dewpoint850"]="dewpoint850"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # folder of this script
@@ -214,10 +228,13 @@ if [[ -n "${CONFIG_FILE}" ]]; then
     }
 
     # Evaluation variable: in args-file mode --config-name (the target
-    # variable, e.g. rzwc); else LAST entry of --data-types (reverse lookup)
+    # variable, e.g. rzwc); else LAST entry of --data-types (reverse lookup).
+    # Multi-target runs use a '+'-joined config-name (e.g. "t2max+t2min+dewpoint");
+    # 4a_slurm_evaluation.sh then analyzes every target, here only the first
+    # one names the output/log directories.
     if [[ -z "${VAR}" && -n "${ARGS_FILE}" ]]; then
         v="$(cfg_get --config-name)"
-        [[ -n "${v}" ]] && VAR="${v}"
+        [[ -n "${v}" ]] && VAR="${v%%+*}"
     fi
     if [[ -z "${VAR}" ]]; then
         data_types="$(cfg_get --data-types)"

@@ -74,18 +74,42 @@ DESEASONALIZE_FLAG=""
 # 'prediction' when the reference uses '2t') is valid in BOTH modes;
 # empty -> auto-detected by analysis.py.
 # ------------------------------------------------------------------
+# get_cfg <key> — value of "--<key> <value>" from the args file (config mode)
+get_cfg() {
+    sed -n "s/^--$1[[:space:]]\+\(.*\)$/\1/p" "${ARGS_FILE}" | head -1
+}
+
 INPUT_ARGS=()
 if [[ -n "${ARGS_FILE:-}" ]]; then
     INPUT_ARGS+=(--args-file "${ARGS_FILE}")
+    # Target variables of the run: the last --n-target-data entries of
+    # --data-types, mapped from short names to folder keys via the single
+    # variable table (variables.py). Multi-target runs (e.g. vpd, whose
+    # config-name is "t2max+t2min+dewpoint") yield several entries;
+    # fallback: --config-name split on '+'. The analysis runs once per
+    # target below (--var overrides --config-name inside the script).
+    SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    REPO_ROOT="$(cd "${SCRIPT_DIR_LOCAL}/../.." && pwd)"
+    DT="$(get_cfg data-types)"
+    NT="$(get_cfg n-target-data)"; NT="${NT:-1}"
+    TARGET_VARS=()
+    if [[ -n "${DT}" && -f "${REPO_ROOT}/climatereconstructionai/variables.py" ]]; then
+        mapfile -t TARGET_VARS < <(python3 "${REPO_ROOT}/climatereconstructionai/variables.py" keys "${DT}" | tr ',' '\n' | tail -n "${NT}")
+    fi
+    if [[ ${#TARGET_VARS[@]} -eq 0 ]]; then
+        CN="$(get_cfg config-name)"
+        [[ -z "${CN}" ]] && { echo "ERROR: no --data-types/--config-name in ${ARGS_FILE}"; exit 1; }
+        IFS='+' read -ra TARGET_VARS <<< "${CN}"
+    fi
 else
     INPUT_ARGS+=(--path-original "${PATH_ORIGINAL}")
     INPUT_ARGS+=(--path-nn "${PATH_NN}")
-    INPUT_ARGS+=(--var "${VAR}")
     INPUT_ARGS+=(--year-min "${YEAR_MIN}")
     INPUT_ARGS+=(--year-max "${YEAR_MAX}")
     [[ -n "${VAR_FILE:-}"  ]] && INPUT_ARGS+=(--var-file "${VAR_FILE}")
     [[ -n "${MASK_FILE:-}" ]] && INPUT_ARGS+=(--mask-file "${MASK_FILE}")
     [[ -n "${MASK_VAR:-}"  ]] && INPUT_ARGS+=(--mask-var "${MASK_VAR}")
+    TARGET_VARS=("${VAR}")
 fi
 
 if [[ ! -f "${PYTHON_SCRIPT}" ]]; then
@@ -124,25 +148,38 @@ if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
     FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
 fi
 
-python3 "${PYTHON_SCRIPT}" \
-    "${INPUT_ARGS[@]}" \
-    --output-dir      "${OUTPUT_DIR}" \
-    --var-file-nn     "${VAR_FILE_NN:-}" \
-    --file-pattern-nn  "${FILE_PATTERN_NN}" \
-    --file-pattern-ref "${FILE_PATTERN_REF}" \
-    --rename-nn       "${RENAME_NN:-}" \
-    --quantiles       "${QUANTILES:-0.05,0.25,0.5,0.75,0.95}" \
-    --quantile-stride "${QUANTILE_STRIDE:-1}" \
-    --qq-stride       "${QQ_STRIDE:-10}" \
-    --scale           "${SCALE:-1.0}" \
-    --chunk-time      "${CHUNK_TIME:-30}" \
-    --mask-value      "${MASK_VALUE:-1}" \
-    --mask-mode       "${MASK_MODE:-keep}" \
-    --point-radius-km "${POINT_RADIUS_KM:-0}" \
-    --roc-quantiles   "${ROC_QUANTILES:-0.5,0.9,0.95,0.99}" \
-    ${DESEASONALIZE_FLAG}
+# one analysis run per target variable; outputs are named <var>_*, so all
+# targets can share ${OUTPUT_DIR}
+failed=0
+for tv in "${TARGET_VARS[@]}"; do
+    echo "=== target variable: ${tv} ==="
+    if ! python3 "${PYTHON_SCRIPT}" \
+        "${INPUT_ARGS[@]}" \
+        --var             "${tv}" \
+        --output-dir      "${OUTPUT_DIR}" \
+        --var-file-nn     "${VAR_FILE_NN:-}" \
+        --file-pattern-nn  "${FILE_PATTERN_NN}" \
+        --file-pattern-ref "${FILE_PATTERN_REF}" \
+        --rename-nn       "${RENAME_NN:-}" \
+        --quantiles       "${QUANTILES:-0.05,0.25,0.5,0.75,0.95}" \
+        --quantile-stride "${QUANTILE_STRIDE:-1}" \
+        --qq-stride       "${QQ_STRIDE:-10}" \
+        --scale           "${SCALE:-1.0}" \
+        --chunk-time      "${CHUNK_TIME:-30}" \
+        --mask-value      "${MASK_VALUE:-1}" \
+        --mask-mode       "${MASK_MODE:-keep}" \
+        --point-radius-km "${POINT_RADIUS_KM:-0}" \
+        --roc-quantiles   "${ROC_QUANTILES:-0.5,0.9,0.95,0.99}" \
+        ${DESEASONALIZE_FLAG}
+    then
+        echo "=== FAILED target ${tv} ==="
+        failed=$((failed+1))
+    fi
+done
 
 echo "=============================================================="
 echo " Finished at : $(date)"
 echo " Results in  : ${OUTPUT_DIR}"
+echo " Targets     : ${TARGET_VARS[*]} (failed: ${failed})"
 echo "=============================================================="
+[ "${failed}" -eq 0 ] || exit 1

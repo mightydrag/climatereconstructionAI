@@ -108,6 +108,10 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 # inside the data files. Used when --var-file is not given explicitly.
 VAR_FILE_DEFAULTS = {
     "t2m":               "2t",
+    "t2max":             "2tmax",
+    "t2min":             "2tmin",
+    "dewpoint":          "dewpoint",
+    "vpd":               "vpd",
     "orography":         "orog",
     "land_sea_mask":     "lsm",
     "tp":                "tp",
@@ -116,7 +120,19 @@ VAR_FILE_DEFAULTS = {
     "wind_speed":        "10si",
     "wind_direction":    "10wdir",
     "tciwv":             "tciwv",
-    "rzwc":              "rzwc"
+    "rzwc":              "vsw",
+    "mslp":              "msl",
+    "geopot700":         "z700",
+    "geopot500":         "z",
+    "rh850":             "rh850",
+    "t850":              "t850",
+    "u850":              "u850",
+    "v850":              "v850",
+    "rh700":             "rh700",
+    "t700":              "t700",
+    "u700":              "u700",
+    "v700":              "v700",
+    "dewpoint850":       "dewpoint850",
 }
 # generic fallback candidates if the mapping misses
 VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
@@ -127,6 +143,12 @@ VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
 #  other_vars = {"rzwc": "remapcon_s1bil_land_thr0.5"})
 VAR_TAG_DEFAULTS = {
     "rzwc": "remapcon_s1bil_land_thr0.5",
+    # variables.py "other": these target files use the remapcon_d01 variant
+    "dewpoint850": "remapcon_d01",
+    "rh700": "remapcon_d01",
+    "v700": "remapcon_d01",
+    "u700": "remapcon_d01",
+    "t700": "remapcon_d01",
 }
 DEFAULT_TAG = "remapcon_land_thr0.5"
 # target-grid suffix of the newest product files (cerra_experiment_config.py:
