@@ -446,7 +446,18 @@ def resolve_inputs(args):
             target_json = [t for t in str(test_names).split(",") if t.strip()][-1].strip()
             target_p = Path(target_json)
             if not target_p.is_absolute():
-                target_p = base / target_p
+                # --test-names entries are relative to --data-root-dir (as in
+                # the train/eval pipeline: relative to the working directory,
+                # i.e. the repo root), not to the args file's directory
+                data_root = str(cfg_get("data-root-dir", "data")).split(",")[0].strip()
+                dr = Path(data_root)
+                if not dr.is_absolute():
+                    cand = Path.cwd() / dr / target_p
+                    if not cand.is_file():
+                        cand = base / dr / target_p
+                    target_p = cand
+                else:
+                    target_p = dr / target_p
             ref_files = read_data_list(target_p)
             print(f"reference : {len(ref_files)} test files from {target_json}")
             for rf in ref_files:
