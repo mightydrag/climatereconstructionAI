@@ -40,7 +40,10 @@ type2var() {
     case "$1" in
         2t) echo t2m ;; orog) echo orography ;; lsm) echo land_sea_mask ;;
         tp) echo tp ;; 2r) echo relative_humidity ;; sp) echo surface_pressure ;;
-        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;*) return 1 ;;
+        10si) echo wind_speed ;; 10wdir) echo wind_direction ;; tciwv) echo tciwv ;;
+        2tmax) echo t2max ;; 2tmin) echo t2min ;; dewpoint) echo dewpoint ;;
+        t850) echo t850 ;; rh850) echo rh850 ;; rh700) echo rh700 ;;
+        msl) echo mslp ;; u) echo u ;; v) echo v ;; *) return 1 ;;
     esac
 }
 
@@ -64,7 +67,8 @@ for t in "${TYPES[@]}"; do
     VARS+=("$v")
 done
 n=${#VARS[@]}
-TARGET_VAR="${VARS[$((n-N_TARGET))]}"
+TARGET_VARS=("${VARS[@]:$((n-N_TARGET))}")
+TARGET_VAR="${TARGET_VARS[0]}"
 INPUT_VARS=$(printf '%s ' "${VARS[@]:0:$((n-N_TARGET))}")
 
 STATIC_VARS=""
@@ -104,15 +108,18 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         if [ ! -f "$f" ]; then echo "=== SKIP $year: missing $f ==="; skip=1; break; fi
         DATA_NAMES+="${f},"
     done
-    TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$TARGET_VAR")
-    if [ $skip -eq 0 ] && [ ! -f "$TARGET_FILE" ]; then
-        echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1
-    fi
+    for tv in "${TARGET_VARS[@]}"; do
+        TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$tv")
+        if [ ! -f "$TARGET_FILE" ]; then
+            echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1; break
+        fi
+        DATA_NAMES+="${TARGET_FILE},"
+    done
     [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
-    DATA_NAMES+="${TARGET_FILE}"
+    DATA_NAMES="${DATA_NAMES%,}"
 
     MASK_NAMES=""
-    for v in $INPUT_VARS $TARGET_VAR; do
+    for v in $INPUT_VARS "${TARGET_VARS[@]}"; do
         if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_MASK_TPL" "" "$v")
         else f=$(subst "$MASK_TPL" "$year" "$v"); fi
         if [ ! -f "$f" ]; then echo "=== SKIP $year: missing mask $f ==="; skip=1; break; fi
@@ -120,7 +127,11 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
     done
     [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
     MASK_NAMES="${MASK_NAMES%,}"
-    STEADY_MASK=$(subst "$STEADY_TPL" "" "$TARGET_VAR")
+    STEADY_MASK=""
+    for tv in "${TARGET_VARS[@]}"; do
+        STEADY_MASK+="$(subst "$STEADY_TPL" "" "$tv"),"
+    done
+    STEADY_MASK="${STEADY_MASK%,}"
 
     N_TYPES=$(echo "$DT" | awk -F',' '{print NF}')
     N_NAMES=$(echo "$DATA_NAMES" | awk -F',' '{print NF}')
