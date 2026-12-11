@@ -132,6 +132,7 @@ ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "rzwc": "_remapcon_s1bil_land_thr0.5",
     "orography": "_remapcon_land_thr0.5",
+    "land_sea_mask": "_remapcon",   # land fraction over the whole box (no land mask)
     "rh850": "_remapcon",
     "v850": "_remapcon",
     "u850": "_remapcon",

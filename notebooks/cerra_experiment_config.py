@@ -287,7 +287,11 @@ TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi",
 # ---- shared settings of the new-domain experiments (section 3, "new domains") ----
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
 # asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
-ASYM = dict(input_grid="native", static=TERRAIN_STATIC, asymmetric=True,
+# CERRA land-sea fraction as an extra static input of the new-domain runs
+# (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
+# cerra_dm_land_sea_mask_2005_remapcon_d01_<box>_01deg.nc, i.e. processed without --land-only)
+LSM = ["land_sea_mask"]
+ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
 # Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
 VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
@@ -448,7 +452,7 @@ EXPERIMENTS = {
     # the same with specific humidity (ERA5) instead of relative humidity aloft
     **{f"vpd-{bx}-daily-joint-upper-atmo-q-boxland":
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850"] + UPPER_ATMO_Q + ["mslp","u","v"],  box=bx, window=(1, 1),
-        steady_region="boxland",
+        steady_region="boxland", static=["orography"] + LSM,
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
@@ -481,7 +485,7 @@ EXPERIMENTS = {
     # rzwc: rolling precipitation sums and T / RH means, soil statics, symmetric CRAINet
     **{f"rzwc-{bx}-daily-sums-boxland":
         exp("rzwc", ["tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
-            box=bx, static=SOIL_STATIC, method="l1_style", window=(2, 0),
+            box=bx, static=SOIL_STATIC + LSM, method="l1_style", window=(2, 0),
             steady_region="boxland")
        for bx in NEW_BOXES},
 

@@ -134,7 +134,10 @@ VARIABLES = {
                          note="residual target (HR - blocky coarse dewpoint), only a target"),
     # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
     "orography": dict(short="orog", qdm=None, mpi=None, note="static, from CERRA"),
-    "land_sea_mask": dict(short="lsm", qdm=None, mpi=None, note="static, from CERRA"),
+    # land fraction 0..1 over the whole box: processed WITHOUT --land-only
+    # (tag remapcon, e.g. cerra_dm_land_sea_mask_2005_remapcon_d01_ger16_01deg.nc)
+    "land_sea_mask": dict(short="lsm", other="remapcon", qdm=None, mpi=None,
+                          note="static, from CERRA"),
     "vwp": dict(short="vwiltm", qdm=None, mpi=None, note="static, from CERRA"),
     # derived terrain fields (notebooks/terrain_features.py), static 0.1 deg
     "dz": dict(short="dz", qdm=None, mpi=None,
