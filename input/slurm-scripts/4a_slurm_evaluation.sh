@@ -148,7 +148,8 @@ fi
 # NOTE: plain if-assignment, not ${VAR:-...}: a '}' inside the default would
 # close the parameter expansion early and mangle the pattern
 if [[ -z "${FILE_PATTERN_NN:-}" ]]; then
-    FILE_PATTERN_NN='cerra_dm_{var}_ger_{year}_crai_output.nc'
+    # {nn}: output (mean) or sample (one random draw), see NN_SUFFIX below
+    FILE_PATTERN_NN='cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc'
 fi
 if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
     FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
@@ -176,13 +177,21 @@ for tv in "${TARGET_VARS[@]}"; do
         --mask-mode       "${MASK_MODE:-keep}" \
         --point-radius-km "${POINT_RADIUS_KM:-0}" \
         --roc-quantiles   "${ROC_QUANTILES:-0.5,0.9,0.95,0.99}" \
+        --fgc-error       "${FGC_ERROR:-mae}" \
+        --fgc-aggregate   "${FGC_AGGREGATE:-ratio-of-sums}" \
         --pct-bias-quantiles "${PCT_BIAS_QUANTILES:-0.02,0.5,0.98}" \
         --pct-bias-norm   "${PCT_BIAS_NORM:-mean}" \
         --rocss-quantiles "${ROCSS_QUANTILES-0.9}" \
         --wet-threshold   "${WET_THRESHOLD:-auto}" \
         --map-thresholds  "${MAP_THRESHOLDS:-}" \
         --map-threshold-mode "${MAP_THRESHOLD_MODE:-replace}" \
-        ${DESEASONALIZE_FLAG}
+        --nn-suffix       "${NN_SUFFIX:-output}" \
+        --brier-thresholds "${BRIER_THRESHOLDS:-hurdle,1,10,20}" \
+        --hurdle-shift    "${HURDLE_SHIFT:-auto}" \
+        --spell-days      "${SPELL_DAYS:-10}" \
+        --spell-threshold "${SPELL_THRESHOLD:-auto}" \
+        ${DESEASONALIZE_FLAG} \
+        ${EXTRA_ARGS:-}
     then
         echo "=== FAILED target ${tv} ==="
         failed=$((failed+1))

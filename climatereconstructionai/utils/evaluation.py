@@ -12,8 +12,8 @@ import properscoring as ps
 
 from .netcdfchecker import reformat_dataset
 from .netcdfloader import load_steadymask, input_month_mask
-from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types
-from .sampling import sample_members
+from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types, precip_forward
+from .sampling import sample_members, sample_gaussian
 from .plotdata import plot_data
 from .. import config as cfg
 from tqdm import tqdm
@@ -51,6 +51,9 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
         data_dict[key] = data_dict[key][
             :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
         ]
+    n_gauss = len(getattr(model, "gauss_channels", None) or [])
+    if n_gauss:   # Gaussian head: the trailing sigma channels are not plotted
+        data_dict["output"] = data_dict["output"][:, :, :-n_gauss]
 
     # Blending is only meaningful for infilling, where inputs and targets share
     # the same channels. With --n-target-data > 0 (downscaling) image/mask hold
@@ -275,17 +278,43 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
         # (raw units); with --n-ensemble-members > 1 the mean of a copula-sampled
         # ensemble is used instead, which also gives the two sampling flags a
         # live code path at eval time.
+        # Gaussian head (--gauss-data-types): split the trailing sigma
+        # channels off (normalized units); converted to physical units and
+        # written by create_outputs after the output is denormalized
+        data_dict["gauss_params"] = None
+        gauss_channels = list(getattr(model, "gauss_channels", None) or [])
+        sigma_norm = None
+        if gauss_channels:
+            sigma_norm = data_dict["output"][:, -len(gauss_channels):].to(torch.device("cpu"))
+            data_dict["output"] = data_dict["output"][:, :-len(gauss_channels)]
+
+        # --write-sample: one random draw per target in physical units
+        data_dict["sample"] = {} if getattr(cfg, "write_sample", False) else None
+
+        data_dict["hurdle_params"] = None
         if getattr(model, "hurdle_head", None) is not None:
             layout = model.hurdle_layout
             target_types = target_data_types()
             out = data_dict["output"]
             n_members = getattr(cfg, "n_ensemble_members", 1)
             point = out.new_zeros(out.shape[0], len(layout), *out.shape[-2:])
+            # raw distribution parameters per hurdle target, written next to
+            # the output (see create_outputs): wet probability p, gamma shape
+            # k and wet-day mean mu, each (B, H, W) -> stacked (B, 3, H, W)
+            data_dict["hurdle_params"] = {}
             for c, is_hurdle, start, n in layout:
                 if not is_hurdle:
                     point[:, c] = out[:, start]
                     continue
                 logit_p, k, mu = out[:, start], out[:, start + 1], out[:, start + 2]
+                data_dict["hurdle_params"][c] = torch.stack(
+                    [torch.sigmoid(logit_p), k, mu], dim=1
+                ).float().cpu().clone()
+                if data_dict["sample"] is not None:
+                    data_dict["sample"][c] = sample_members(
+                        logit_p.unsqueeze(1), k.unsqueeze(1), mu.unsqueeze(1), n_members=1,
+                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0),
+                    )[0, :, 0].float().cpu().clone()
                 if n_members > 1:
                     members = sample_members(
                         logit_p.unsqueeze(1), k.unsqueeze(1), mu.unsqueeze(1),
@@ -294,7 +323,11 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     )
                     point[:, c] = members.mean(dim=0).squeeze(1)
                 else:
-                    point[:, c] = torch.sigmoid(logit_p) * mu
+                    # with --hurdle-shift the gamma models the excess over the
+                    # threshold, so the wet-day mean is mu + threshold
+                    wet_mean = mu + float(getattr(cfg, "hurdle_threshold", 0.1)) \
+                        if getattr(cfg, "hurdle_shift", False) else mu
+                    point[:, c] = torch.sigmoid(logit_p) * wet_mean
             # hurdle point forecasts are raw; express them in the normalized
             # space of the other channels (log1p + z-norm for precip types)
             if cfg.normalize_data and data_stats is not None:
@@ -304,7 +337,7 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                         continue
                     v = point[:, c]
                     if is_precip_data_type(target_types[c]):
-                        v = torch.log1p(v.clamp_min(0.0))
+                        v = precip_forward(v)
                     point[:, c] = (v - data_stats["mean"][start_idx + c]) / data_stats["std"][start_idx + c]
             data_dict["output"] = point
 
@@ -339,6 +372,46 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     spatial_mask = steady_mask
 
                 data_dict[key][:, cfg.gt_channels, (spatial_mask == 0).type(torch.bool)] = np.nan
+
+        # same masking for the hurdle distribution parameters
+        if data_dict["hurdle_params"]:
+            for c, prm in data_dict["hurdle_params"].items():
+                if channel_masks is not None:
+                    prm[:, :, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    prm[:, :, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
+
+        if sigma_norm is not None:
+            data_dict["gauss_params"] = {}
+            if cfg.normalize_data and data_stats is not None:
+                s_idx = len(data_stats["mean"]) - cfg.n_target_data
+            for k, c in enumerate(gauss_channels):
+                s = sigma_norm[:, k].float().clone()
+                if cfg.normalize_data and data_stats is not None:
+                    s = s * float(data_stats["std"][s_idx + c])
+                if channel_masks is not None:
+                    s[:, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    s[:, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
+                data_dict["gauss_params"][c] = s
+                if data_dict["sample"] is not None:
+                    # draw in normalized units around the (constrained) mean;
+                    # denormalized below together with the output
+                    mu_n = data_dict["output"][:, c].float().cpu()
+                    data_dict["sample"][c] = sample_gaussian(
+                        mu_n.unsqueeze(1), sigma_norm[:, k].float().unsqueeze(1),
+                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0))[:, 0].clone()
+                    data_dict["sample"][c] = (
+                        data_dict["sample"][c] * float(data_stats["std"][s_idx + c])
+                        + float(data_stats["mean"][s_idx + c])
+                        if cfg.normalize_data and data_stats is not None
+                        else data_dict["sample"][c])
+        if data_dict["sample"]:
+            for c, smp in data_dict["sample"].items():
+                if channel_masks is not None:
+                    smp[:, channel_masks[c]] = np.nan
+                elif steady_mask is not None:
+                    smp[:, (spatial_mask == 0).type(torch.bool).cpu()] = np.nan
 
         # === CORRECTED: Blend FIRST in normalized space, THEN denormalize ===
         data_dict["infilled"] = 1 - data_dict["mask"]
@@ -479,6 +552,81 @@ def create_outputs(
                 "Infilled using CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
                 # + ds.attrs["history"] only if history already exists
+            )
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # hurdle targets: the predictive distribution behind the output, in
+        # raw units -> <eval_path>_hurdle_params.nc (merged over the splits
+        # like the output files). p_wet = P(value > --hurdle-threshold),
+        # wet_mean = gamma mean (of the excess over the threshold with
+        # --hurdle-shift, attr hurdle_shift = 1), so the point forecast is
+        # p_wet * (wet_mean + shift * threshold)
+        params = data_dict.get("hurdle_params")
+        if params and j in params:
+            rootname = "{}_hurdle_params".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            prm = params[j].numpy()
+            units = str(xr_dss[i_data][0][data_type].attrs.get("units", ""))
+            ds = xr_dss[i_data][1].copy()
+            for p_idx, (name, long_name, p_units) in enumerate((
+                ("p_wet", f"probability of {data_type} above the hurdle threshold", "1"),
+                ("gamma_shape", f"gamma shape of the wet-day {data_type} amount", "1"),
+                ("wet_mean", (f"gamma mean of the wet-day {data_type} excess over "
+                              "the hurdle threshold (wet-day mean = wet_mean + "
+                              "hurdle_threshold)") if getattr(cfg, "hurdle_shift", False)
+                 else f"mean {data_type} on wet days", units),
+            )):
+                ds[name] = xr.DataArray(
+                    prm[:, p_idx], dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
+                    attrs={"long_name": long_name, "units": p_units},
+                )
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
+            # 1: wet amounts = hurdle_threshold + Gamma(gamma_shape, wet_mean)
+            # 0: wet amounts = Gamma(gamma_shape, wet_mean)
+            ds.attrs["hurdle_shift"] = int(bool(getattr(cfg, "hurdle_shift", False)))
+            ds.attrs["history"] = (
+                "Hurdle-gamma parameters from CRAI (Climate Reconstruction AI: "
+                "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
+            )
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # --write-sample: one draw per target, same variable name as the output
+        # so it can be evaluated like an output file -> <eval_path>_sample.nc
+        samples = data_dict.get("sample")
+        if samples and j in samples:
+            rootname = "{}_sample".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            ds = xr_dss[i_data][1].copy()
+            ds[data_type] = xr.DataArray(samples[j].numpy(), dims=xr_dss[i_data][2],
+                                         coords=xr_dss[i_data][3])
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds = reformat_dataset(xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format)
+            ds.attrs["history"] = ("One random draw from the CRAI predictive "
+                                   "distribution (--write-sample)\n")
+            ds.to_netcdf(output_names[rootname][i_model][-1])
+
+        # Gaussian targets: sigma of the predictive distribution (the mean is
+        # the output file) -> <eval_path>_gauss_params.nc
+        gparams = data_dict.get("gauss_params")
+        if gparams and j in gparams:
+            rootname = "{}_gauss_params".format(eval_path[j])
+            output_names.setdefault(rootname, {}).setdefault(i_model, [])
+            output_names[rootname][i_model] += [rootname + suffix + ".nc"]
+            units = str(xr_dss[i_data][0][data_type].attrs.get("units", ""))
+            ds = xr_dss[i_data][1].copy()
+            ds["sigma"] = xr.DataArray(
+                gparams[j].numpy(), dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
+                attrs={"long_name": f"predictive standard deviation of {data_type} "
+                                    "(Gaussian head); the mean is the output file",
+                       "units": units},
+            )
+            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            ds.attrs["history"] = (
+                "Gaussian head sigma from CRAI (Climate Reconstruction AI: "
+                "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
             )
             ds.to_netcdf(output_names[rootname][i_model][-1])
 

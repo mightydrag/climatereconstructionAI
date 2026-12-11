@@ -26,6 +26,12 @@ class early_stopping():
 
         self.terminate = False
         self.best_loss = False
+        # --early-stopping-mode: 'plateau' (default, original criterion: mean
+        # relative improvement over the last `patience` checks < delta) or
+        # 'best' (no new lowest validation loss for `patience` checks, the
+        # usual early stopping of e.g. the Spain intercomparison)
+        self.mode = getattr(cfg, "early_stopping_mode", None) or "plateau"
+        self.checks_since_best = 0
 
     def eval_termination(self):
         delta = np.diff(self.patience_ar)
@@ -66,4 +72,13 @@ class early_stopping():
     def update(self, value, global_iter, model_save=None):
 
         self.update_best_iter(value, global_iter, model_save=model_save)
-        self.update_patience_array(value)
+        if self.mode == "best":
+            # any lower validation loss counts as a new best (update_best_iter)
+            if self.best_loss:
+                self.checks_since_best = 0
+            else:
+                self.checks_since_best += 1
+            self.criterion_diff = float(self.checks_since_best)
+            self.terminate = self.checks_since_best >= self.patience
+        else:
+            self.update_patience_array(value)

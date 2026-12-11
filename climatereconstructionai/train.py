@@ -15,6 +15,8 @@ from . import config as cfg
 from .loss import get_loss
 from .metrics.get_metrics import get_metrics
 from .model.net import CRAINet
+from .model.asymmetric_net import AsymmetricNet
+from .model.paper_unet import PaperUNet
 from .utils import twriter, early_stopping
 from .utils.evaluation import create_snapshot_image
 from .utils.io import load_ckpt, load_model, save_ckpt
@@ -93,6 +95,7 @@ def train(arg_file=None):
         "val",
         cfg.data_types,
         cfg.time_steps,
+        local_stats=dataset_train.local_stats,
     )
     iterator_train = iter(
         DataLoader(
@@ -120,6 +123,9 @@ def train(arg_file=None):
         cfg.conv_factor = max(image_sizes[0])
 
     train_stats = {"mean": dataset_train.img_mean, "std": dataset_train.img_std}
+    if dataset_train.local_stats is not None:
+        # --local-norm climatology of the training inputs, reused at evaluation
+        train_stats["local"] = dataset_train.local_stats
 
     # define network model
     # Temporarily disabled fusion channels for input streams with depth channels
@@ -127,7 +133,25 @@ def train(arg_file=None):
     # the remaining inputs the fusion stream (possibly on a coarser grid)
     n_highres = n_highres_inputs()
     n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
-    if n_fusion > 0:
+    if getattr(cfg, "asymmetric", False) or getattr(cfg, "paper_unet", False):
+        # asymmetric U-Net (encoder on the coarse predictor grid, static
+        # high-resolution fields as the decoder's skip pyramid) or the
+        # reference U-Net of the Spain intercomparison; same constructor
+        assert n_fusion > 0, "--asymmetric/--paper-unet need coarse predictors after the statics"
+        assert not (getattr(cfg, "asymmetric", False) and getattr(cfg, "paper_unet", False)), (
+            "--asymmetric and --paper-unet are mutually exclusive")
+        net_cls = PaperUNet if getattr(cfg, "paper_unet", False) else AsymmetricNet
+        model = net_cls(
+            img_size=image_sizes[0],
+            coarse_img_size=image_sizes[n_highres],
+            in_channels_static=n_highres * cfg.n_channel_steps,
+            in_channels_coarse=n_fusion * cfg.n_channel_steps
+            + getattr(cfg, "n_time_channels", 0),
+            out_channels=cfg.out_channels,
+            bounds=dataset_train.bounds,
+            target_stats=train_stats,
+        ).to(cfg.device)
+    elif n_fusion > 0:
         model = CRAINet(
             img_size=image_sizes[0],
             enc_dec_layers=cfg.encoding_layers[0],
