@@ -425,6 +425,41 @@ stopping, so a run trained before these changes differs in more than the
 architecture. Evaluate all four with the same `--coarse-template` and the same
 `NN_SUFFIX`.
 
+**Predictor area larger than the target area (optional).** As in
+CORDEX-ML-Bench (16×16 predictor cells at 2° around a smaller target area), the
+asymmetric net can take predictors from a larger box than the target:
+`--asym-target-window ROW0,COL0,ROWS,COLS` gives the target area's cell edges
+on the coarse grid, in 2° cells along the array axes. The encoder, bottleneck
+and coarse decoder run on the whole predictor grid; the target area is then cut
+out of the coarse features and only that part is upsampled with the statics.
+
+- Whole-cell windows (e.g. `4,4,8,8`: the central 8×8 of 16×16) are sliced.
+  Fractional windows are resampled bilinearly at the positions of a regular
+  grid spanning exactly the window, e.g. the old Germany box in the 16×16 box,
+  `5.475,4.975,5.05,6.05` (it covers half 2° rows), giving a 5×6 cut-out.
+- The encoder still gets the statics, averaged over the target area's cells
+  and placed there (mask 0 elsewhere; fractional windows at the nearest whole
+  cells). Fine terrain enters fully in the upsampling stages, as before.
+- Predictor and target files must have the same axis orientation (both written
+  by cdo on lonlat grids with ascending latitude).
+- In the experiment file: `exp(..., predictor_box="ceu16")` with
+  `PREDICTOR_BOXES["ceu16"]` = −6–26°E, 35–67°N. The generator reads the
+  predictors from `*_ceu16_2deg*` files and computes the window from the
+  predictor extent and the target grid's cell edges (`TARGET_GRID_EDGES`).
+  The predictors are made with
+  `pre_process_cerra_indv_years_with_sub.py ... --region-only --region ceu16 --box -6,26,35,67`
+  (2° products only are needed). Edges must be even longitudes and odd
+  latitudes (the 2° grid has `xfirst = -15`, `yfirst = 34`; check
+  `europe_2deg.txt`).
+- Ladder step "+ context": `tp-ger-daily-hurdle-upper-atmo-asym-context` and
+  `vpd-ger-daily-joint-upper-atmo-asym-context` (same target, statics and
+  settings as the `-asym` steps, predictors from `ceu16`).
+
+Checked on CPU with PyTorch: the cut-out positions match the window (resampled
+positions to 1e-4 cells; whole-cell corners exact), output shapes 101×121 and
+160×160, gradients reach the encoder, and the output has non-zero gradients
+with respect to predictor rows outside the target area. Not trained.
+
 `--gnn-layers` defaults to 0 (off). Only `tp-ceu0125-daily-hurdle-asym` sets
 `gnn_layers=1`; compare it with the same run without the GNN.
 

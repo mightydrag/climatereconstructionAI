@@ -28,7 +28,9 @@ on their coarse grid (fusion stream, zero-padded by the loader to the target
 grid and cropped back here); --time-encoding channels belong to the coarse
 stream. Supported: --lstm-steps (ConvLSTM in every block), --hurdle-head,
 --temperature-range/--dewpoint-depression, --decoder-upsample, --gnn-layers (at
-the coarse bottleneck). Not supported: --attention, --time-pooling.
+the coarse bottleneck), --asym-target-window (predictor area larger than the
+target area: the coarse part runs on the whole predictor grid, then the target
+area is cut out and upsampled). Not supported: --attention, --time-pooling.
 Channels: the coarse side (encoder, bottleneck, coarse decoder) uses
 --asym-coarse-factor channels at the bottleneck (default --conv-factor); it is
 cheap there, so it can be larger than the fine side. The upsampling stages halve
@@ -48,6 +50,51 @@ from .encoder_decoder import EncoderBlock, DecoderBlock, sequence_to_batch, batc
 from .graph_conv_module import GraphConvBlock
 from .net import CRAINet, encoder_level_size
 from .. import config as cfg
+
+
+def parse_target_window(spec):
+    """--asym-target-window 'ROW0,COL0,ROWS,COLS' -> 4 floats (None if unset)."""
+    if spec in (None, "", "none"):
+        return None
+    vals = [float(v) for v in str(spec).split(",")]
+    if len(vals) != 4 or vals[2] <= 0 or vals[3] <= 0:
+        raise ValueError("--asym-target-window must be 'ROW0,COL0,ROWS,COLS' with "
+                         "ROWS, COLS > 0, got {!r}".format(spec))
+    return tuple(vals)
+
+
+def _is_whole(window, tol=1e-6):
+    return all(abs(v - round(v)) < tol for v in window)
+
+
+def window_crop_size(window):
+    """Grid of the cut-out: one cell per coarse cell of the target area."""
+    return (max(1, int(round(window[2]))), max(1, int(round(window[3]))))
+
+
+def cut_window(x, window, coarse_size, is_mask=False):
+    """(B, T, C, H, W) on the coarse grid -> the target area (B, T, C, h, w).
+    Whole-cell windows are sliced; fractional ones are resampled bilinearly at
+    the centres of a regular grid spanning exactly the window (cell-edge
+    coordinates: coarse cell j spans [j, j+1])."""
+    r0, c0, nr, nc = window
+    h, w = window_crop_size(window)
+    if _is_whole(window):
+        r0, c0 = int(round(r0)), int(round(c0))
+        return x[..., r0:r0 + h, c0:c0 + w]
+    b, t, c, hh, ww = x.shape
+    rows = r0 + (torch.arange(h, device=x.device, dtype=x.dtype) + 0.5) * nr / h
+    cols = c0 + (torch.arange(w, device=x.device, dtype=x.dtype) + 0.5) * nc / w
+    # grid_sample (align_corners=False): normalised = 2 * edge_coordinate / size - 1
+    gy = 2 * rows / coarse_size[0] - 1
+    gx = 2 * cols / coarse_size[1] - 1
+    grid = torch.stack(torch.meshgrid(gy, gx, indexing="ij")[::-1], dim=-1)
+    grid = grid.unsqueeze(0).expand(b * t, h, w, 2)
+    y = F.grid_sample(x.reshape(b * t, c, hh, ww), grid, mode="bilinear",
+                      padding_mode="border", align_corners=False)
+    if is_mask:
+        y = (y > 0.5).to(x.dtype)
+    return y.reshape(b, t, c, h, w)
 
 
 def _pool(x, size, is_mask=False):
@@ -91,6 +138,18 @@ class AsymmetricNet(CRAINet):
         self.target_size = tuple(int(s) for s in img_size[-2:])
         self.coarse_size = tuple(int(s) for s in coarse_img_size[-2:])
         self.fusion_crop = self.coarse_size
+        # optional: predictor area larger than the target area
+        self.window = parse_target_window(getattr(cfg, "asym_target_window", None))
+        if self.window is not None:
+            r0, c0, nr, nc = self.window
+            if (r0 < 0 or c0 < 0 or r0 + nr > self.coarse_size[0] + 1e-6
+                    or c0 + nc > self.coarse_size[1] + 1e-6):
+                raise ValueError(
+                    "--asym-target-window {} lies outside the coarse grid {}".format(
+                        self.window, self.coarse_size))
+            self.crop_size = window_crop_size(self.window)
+        else:
+            self.crop_size = self.coarse_size
         if (self.coarse_size[0] > self.target_size[0]
                 or self.coarse_size[1] > self.target_size[1]):
             raise ValueError(
@@ -197,7 +256,7 @@ class AsymmetricNet(CRAINet):
             for _ in range(n_up)
         ]) if self.static_features else None
         decoder_up, decoder_up_extra = [], []
-        in_size = self.coarse_size
+        in_size = self.crop_size
         for s in range(n_up):
             last = s == n_up - 1
             out_ch = dec_out_channels if last else max(min_channels, ch // 2)
@@ -239,8 +298,14 @@ class AsymmetricNet(CRAINet):
                   n_enc, [f"{h}x{w}" for h, w in enc_sizes], n_mid,
                   self.gnn_layers, enc_out[-1], self.double_conv,
                   self.static_features or "raw", min_channels))
+        if self.window is not None:
+            print("  target window {} on the {}x{} predictor grid -> cut-out {}x{} ({})".format(
+                self.window, *self.coarse_size, *self.crop_size,
+                "whole cells, sliced" if _is_whole(self.window)
+                else "fractional edges, resampled bilinearly"))
         for s, (h, w) in enumerate(self.up_sizes):
-            aligned = h % self.coarse_size[0] == 0 and w % self.coarse_size[1] == 0
+            aligned = (h % self.crop_size[0] == 0 and w % self.crop_size[1] == 0
+                       and (self.window is None or _is_whole(self.window)))
             print("  up stage {}: {}x{} ({})".format(
                 s + 1, h, w, "aligned with the coarse cells" if aligned
                 else "NOT an integer multiple of the coarse grid"))
@@ -261,9 +326,24 @@ class AsymmetricNet(CRAINet):
             )
         )
 
-        # encoder input: predictors + statics pooled to the coarse grid
-        x = torch.cat([coarse, _pool(static, self.coarse_size)], dim=2)
-        m = torch.cat([coarse_mask, _pool(static_mask, self.coarse_size, is_mask=True)], dim=2)
+        # encoder input: predictors + statics pooled to the coarse grid; with a
+        # target window the statics exist only over the target area: pooled to
+        # its cells and placed there (mask 0 elsewhere; fractional windows at
+        # the nearest whole cells)
+        if self.window is None:
+            st = _pool(static, self.coarse_size)
+            st_m = _pool(static_mask, self.coarse_size, is_mask=True)
+        else:
+            ch_, cw_ = self.crop_size
+            r0 = min(max(int(round(self.window[0])), 0), hc - ch_)
+            c0 = min(max(int(round(self.window[1])), 0), wc - cw_)
+            st = static.new_zeros(*static.shape[:3], hc, wc)
+            st_m = static_mask.new_zeros(*static_mask.shape[:3], hc, wc)
+            st[..., r0:r0 + ch_, c0:c0 + cw_] = _pool(static, self.crop_size)
+            st_m[..., r0:r0 + ch_, c0:c0 + cw_] = _pool(static_mask, self.crop_size,
+                                                       is_mask=True)
+        x = torch.cat([coarse, st], dim=2)
+        m = torch.cat([coarse_mask, st_m], dim=2)
         if self.pad_pow2:
             ph, pw = self.enc_size[0] - hc, self.enc_size[1] - wc
             x = F.pad(x, (0, pw, 0, ph))
@@ -292,6 +372,10 @@ class AsymmetricNet(CRAINet):
                 h, h_mask, _ = self.decoder_coarse_extra[j](h, h_mask, None)
         if self.pad_pow2:
             h, h_mask = h[..., :hc, :wc], h_mask[..., :hc, :wc]
+        if self.window is not None:
+            # only the target area is upsampled
+            h = cut_window(h, self.window, self.coarse_size)
+            h_mask = cut_window(h_mask, self.window, self.coarse_size, is_mask=True)
 
         for s, dec in enumerate(self.decoder_up):
             skip = _pool(static, self.up_sizes[s])
