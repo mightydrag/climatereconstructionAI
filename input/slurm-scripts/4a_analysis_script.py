@@ -92,7 +92,11 @@ FRACTION OF GAP CLOSED:
   per cell before dividing; mean-of-ratios averages yearly ratios (old
   behaviour, unstable where the baseline error is tiny, e.g. dry cells).
   FGC is also reported PER METRIC (MAE, delta mean, variance ratio,
-  delta p98, EMD, PSS): printed, written to the stats file and plotted as
+  delta p98, EMD, PSS; with pass 3 also CRPS (1 - CRPS/MAE_coarse), Brier
+  (mean BSS vs the coarse input over --brier-thresholds), dry / wet spells
+  (days per year in spells >= --spell-days: 1 - |NN-ref|/|coarse-ref|) and
+  Spell PSS (day-by-day PSS of being in a long spell, as a skill score vs the
+  coarse input)): printed, written to the stats file and plotted as
   a variable x metric heatmap <var>_<y0>-<y1>_fgc_metrics.png with each
   cell annotated mean ± std (across grid cells for the per-cell metrics,
   across ROC quantiles for PSS). Bias, variance-ratio and p98 FGCs are NaN
@@ -1730,8 +1734,13 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                            var_file_coarse, keep_mask, out_dir, tag, unit=""):
     """PASS 3 (per year): probabilistic scores of the hurdle-gamma predictive
     distribution (CRPS, Brier score, reliability) and wet/dry spell metrics,
-    each next to the coarse input. Returns the lines for the stats file."""
+    each next to the coarse input. Returns the lines for the stats file and
+    the fraction-of-gap-closed rows of these scores (vs the coarse input) for
+    the per-metric FGC table and heatmap: (label, pooled, per-cell map or
+    None, list of components or None)."""
     lines = []
+    fgc_extra = []
+    m_gap = getattr(args, "fgc_min_gap", 0.05)
 
     def out(s=""):
         print(s)
@@ -1755,7 +1764,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     spell_thr = (mm_day if str(args.spell_threshold).strip().lower() == "auto"
                  else float(args.spell_threshold))
     if not (do_prob or do_spell):
-        return lines
+        return lines, fgc_extra
 
     thr = 0.1
     shift = False
@@ -1920,6 +1929,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             if have_coarse:
                 maps["mae_coarse"] = to_map(np.where(cell_ok, acc["ae_c"] / n, np.nan))
                 maps["crpss_vs_coarse"] = to_map(1 - acc["crps_nn"] / acc["ae_c"])
+                # CRPS of the distribution vs the coarse input's absolute error
+                fgc_extra.append(("CRPS", 1 - crps_nn / mae_c if mae_c > 0 else np.nan,
+                                  maps["crpss_vs_coarse"], None))
 
             out()
             out("Brier score of exceedance events (lower is better; BSS = 1 - BS/BS_ref).")
@@ -1930,6 +1942,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             hdr += f"{'BS coarse':>11s}" if have_coarse else ""
             hdr += f"{'BS clim':>10s}{'BSS clim':>10s}" + (f"{'BSS coarse':>12s}" if have_coarse else "")
             out(hdr)
+            bss_coarse = []
             for t in brier_thr:
                 o = acc[f"o_{t}"]
                 obar = np.where(cell_ok, o / np.maximum(n, 1), 0.0)
@@ -1942,8 +1955,14 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                        + f"{bs_clim:10.4f}{1 - bs_nn / bs_clim:10.4f}"
                        + (f"{1 - bs_nn / bs_c:12.4f}" if have_coarse else ""))
                 out(row)
+                if have_coarse and bs_c > 0:
+                    bss_coarse.append(1 - bs_nn / bs_c)
                 maps[f"bss_clim_{t:g}"] = to_map(
                     1 - acc[f"bs_nn_{t}"] / (n * obar * (1 - obar)))
+            if bss_coarse:
+                # Brier skill of the NN probability vs the coarse input's 0/1
+                # forecast, one value per threshold
+                fgc_extra.append(("Brier", float(np.mean(bss_coarse)), None, bss_coarse))
             out()
             out("Reliability (forecast probability bin -> mean forecast / observed "
                 "frequency / share of points):")
@@ -1987,6 +2006,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
         map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
                      "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
         out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
+        spell_pss_fgc = []
         for kind, value in (("dry", 0), ("wet", 1)):
             res, masks = {}, {}
             for f in fields:
@@ -2010,7 +2030,32 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                                ("fbias", "frequency bias"), ("pss", "Peirce skill score")):
                 out(f"{f'days in {kind} spells: {label}:':46s}{'':>{col_w}s}" + "".join(
                     f"{skill[f][key]:{col_w}.3f}" for f in fields[1:]))
+            # fraction of gap closed of the evaluated field vs the coarse input:
+            # days per year in long spells (1 - |NN - ref| / |coarse - ref|,
+            # only where the coarse input misses by >= --fgc-min-gap x ref)
+            # and the day-by-day PSS as a skill score ((S - S_c) / (1 - S_c))
+            if "coarse input" in fields:
+                r_ = res["reference"]["days"]
+                n_ = res[nn_label]["days"]
+                c_ = res["coarse input"]["days"]
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    gap = np.abs(c_ - r_)
+                    cell = np.where(gap >= m_gap * np.abs(r_) + 1e-9,
+                                    1 - np.abs(n_ - r_) / gap, np.nan)
+                    rm, nm, cm = (float(np.nanmean(v)) for v in (r_, n_, c_))
+                    pooled = (1 - abs(nm - rm) / abs(cm - rm)
+                              if abs(cm - rm) >= m_gap * abs(rm) + 1e-9 else np.nan)
+                label_ = f"{kind.capitalize()} spells"
+                fgc_extra.append((label_, pooled, to_map(cell), None))
+                maps[f"{kind}_days_fgc"] = to_map(cell)
+                p_nn, p_c = skill[nn_label]["pss"], skill["coarse input"]["pss"]
+                if np.isfinite(p_nn) and np.isfinite(p_c) and p_c < 1 - 1e-12:
+                    spell_pss_fgc.append((p_nn - p_c) / (1 - p_c))
+                out(f"{f'fraction of gap closed, days in {kind} spells:':46s}"
+                    f"{pooled:{col_w}.3f}")
             out()
+        if spell_pss_fgc:
+            fgc_extra.append(("Spell PSS", float(np.mean(spell_pss_fgc)), None, spell_pss_fgc))
 
     if maps:
         nc = out_dir / f"{tag}_prob_spell_maps.nc"
@@ -2021,7 +2066,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                          "brier_thresholds": ",".join(f"{t:g}" for t in brier_thr)})
         ds.to_netcdf(nc)
         print(f"Probabilistic / spell maps written to {nc}")
-    return lines
+    return lines, fgc_extra
 
 
 def main() -> None:
@@ -2650,10 +2695,16 @@ def main() -> None:
               f"ROCSS wet = {rocss_wet_s:.4f}")
 
     # ---------------- PASS 3: probabilistic scores, dry/wet spells -------
-    prob_lines = prob_and_spell_metrics(
+    prob_lines, prob_fgc = prob_and_spell_metrics(
         args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
         chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag,
         unit=unit)
+    # CRPS, Brier, spell scores join the per-metric FGC table and heatmap
+    if prob_fgc and show_c:
+        fgc_rows.extend(prob_fgc)
+        print("Fraction of gap closed per metric, probabilistic / spell scores:")
+        for label, pooled, _, _ in prob_fgc:
+            print(f"  {label:<12s} {pooled:.4f}")
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
@@ -2990,8 +3041,10 @@ def main() -> None:
                         "EMD favour --nn-suffix sample)\n")
             for label, pooled, cmap_, extra in fgc_rows:
                 if extra is not None:
+                    over = {"PSS": "ROC quantiles", "Brier": "thresholds",
+                            "Spell PSS": "dry and wet spells"}.get(label, "components")
                     f.write(f"  {label:<12s} {pooled:.6f}  "
-                            f"(mean+-std over ROC quantiles: "
+                            f"(mean+-std over {over}: "
                             f"{float(np.mean(extra)):.6f} +- "
                             f"{float(np.std(extra)):.6f})\n")
                 elif cmap_ is not None:

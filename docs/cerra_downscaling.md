@@ -83,6 +83,31 @@ maps of precipitation runs evaluated before and after this change are not
 directly comparable; rerun the old evaluation with `--fgc-aggregate
 mean-of-ratios` for a like-for-like comparison.
 
+**Fraction of gap closed per metric** (PR #98 and this extension): besides
+MAE, the same "how much of the coarse input's error is removed" is computed
+for several scores, printed, written to the stats file and drawn as a heatmap
+(`<tag>_fgc_metrics.png`, each cell mean ± std over grid cells or components):
+
+| column | definition (1 = gap closed, 0 = no gain, < 0 = worse than the coarse input) |
+|---|---|
+| MAE | `1 - MAE_NN / MAE_coarse` (`--fgc-error`, `--fgc-aggregate`) |
+| Delta mean | `1 - |bias_NN| / |bias_coarse|` |
+| Var ratio | `1 - |vr_NN - 1| / |vr_coarse - 1|` |
+| Delta p98 | `1 - |Δp98_NN| / |Δp98_coarse|` |
+| EMD | `1 - W1_NN / W1_coarse` (distance between the distributions) |
+| PSS | `(PSS_NN - PSS_c) / (1 - PSS_c)`, mean over the ROC quantiles |
+| CRPS | `1 - CRPS_NN / MAE_coarse`: the whole hurdle-gamma distribution (the CRPS of a single value is its absolute error); hurdle runs |
+| Brier | `1 - BS_NN / BS_coarse`, mean over `--brier-thresholds` (NN probability vs the coarse input's 0/1 forecast); hurdle runs |
+| Dry spells, Wet spells | `1 - |d_NN - d_ref| / |d_coarse - d_ref|`, d = days per year in spells ≥ `--spell-days`; per cell and pooled |
+| Spell PSS | `(PSS_NN - PSS_c) / (1 - PSS_c)` of "inside a long spell", mean of dry and wet |
+
+Bias, variance-ratio, p98 and spell-day values are NaN where the coarse input
+has no real gap (`--fgc-min-gap`, default 0.05 × the reference value). The
+distribution and spell columns are meant for `--nn-suffix sample`; a mean
+output is too smooth by construction. AUC/ROCSS/PSS of exceedance events
+(`--roc-quantiles`), the reliability diagram and all spell tables stay in the
+stats file as before.
+
 **VALUE-style metrics** (PR #96, merged into `main`), in the stats file and as
 maps, each with the coarse input next to it where it applies:
 
