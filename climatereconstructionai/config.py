@@ -953,6 +953,17 @@ def set_common_args():
         "--hurdle-data-types on the same variable or --hurdle-head features",
     )
     arg_parser.add_argument(
+        "--gauss-sample-corr",
+        type=float,
+        default=0.0,
+        help="Gaussian head, --write-sample: correlation of the drawn errors "
+        "across the Gaussian targets (0 = independent draws per target, 1 = "
+        "one shared noise field). Estimate it from a validation evaluation "
+        "with notebooks/estimate_gauss_corr.py. Independently of this, drawn "
+        "Tmax/Tmin/Td are projected onto --temperature-range / "
+        "--dewpoint-depression (Tmin <= Tmax, Td <= mean T)",
+    )
+    arg_parser.add_argument(
         "--gauss-sigma-min",
         type=float,
         default=1e-3,

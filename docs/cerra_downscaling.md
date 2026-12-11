@@ -501,11 +501,45 @@ Example (joint T/Td, Td ≤ T through the depression, asymmetric net):
         static=TERRAIN_STATIC, asymmetric=True, dewpoint_depression="dewpoint,2t"),
 ```
 
-Not implemented: drawing members from the Gaussian head at evaluation (the
-hurdle head's copula sampler has no Gaussian counterpart yet). Members can be
-drawn offline from the output and `sigma` files; for T and Td together, sample
-T and a non-negative depression rather than T and Td independently, otherwise
-members can violate Td ≤ T.
+Random draws (`--write-sample`, set by `method="gauss"`): one spatially
+coherent draw per target, μ + σ·z, written to `<eval_name>_sample.nc`.
+
+- **Constraints:** the draws are projected onto `--temperature-range` and
+  `--dewpoint-depression`: where a draw has Tmin > Tmax both become their
+  midpoint, and Td is capped at the drawn mean of the reference temperatures.
+  Every draw therefore has Tmin ≤ Tmax and Td ≤ T (VPD ≥ 0), like the mean.
+- **Correlated errors:** `--gauss-sample-corr ρ` (default 0 = independent)
+  mixes one shared noise field into every Gaussian target,
+  z_v = √ρ·z_shared + √(1−ρ)·z_v, so the drawn errors of Tmax, Tmin and Td
+  have correlation ρ. Real errors of these variables are correlated; with
+  independent draws, VPD computed from the draws has too much spread.
+  Estimate ρ on a validation evaluation with `notebooks/estimate_gauss_corr.py`:
+  it prints the correlation of the standardised errors (reference − μ)/σ
+  between the targets, a suggested ρ, and the std of each standardised error
+  (≈ 1 when σ is calibrated). One ρ for all pairs is a simplification; the
+  script shows how different the pairs are.
+
+### Joint VPD targets
+
+Daily VPD (FAO-56) needs Tmax, Tmin and Td from one model, so that the three
+are consistent on every cell and day: `--temperature-range 2tmax,2tmin` and
+`--dewpoint-depression dewpoint,2tmax,2tmin` guarantee Tmin ≤ Tmax and
+Td ≤ mean(Tmax, Tmin), hence VPD ≥ 0, **whatever the loss**. A plain L1 loss is
+therefore enough for consistency; the VPD term of `--loss-criterion 15`
+(`--vpd-data-types`) only adds weight on the VPD error itself (hot, dry days,
+where the exponential saturation curve amplifies temperature errors). Whether
+it helps is an experiment. Use full-value targets: the residual targets
+(section 3) cannot use the constraints or the VPD loss, because both need
+absolute temperatures.
+
+| experiment | loss | head |
+|---|---|---|
+| `vpd-ger-daily-joint-asym` | plain L1 (`method="l1"`) | deterministic |
+| `vpd-ger-daily-joint-asym-vpdloss` | L1 + VPD + diurnal range (loss 15 + `dtr_valid`) | deterministic |
+| `vpd-ger-daily-joint-gauss-asym` | Gaussian NLL | μ + σ, consistent draws |
+
+All three: native 2° inputs, the asymmetric net and the terrain fields; the
+older `vpd-ger-daily-joint-upper-atmo` is the filled/CRAINet counterpart.
 
 ## 8. Domain: Central Europe at 0.125°
 
@@ -541,7 +575,9 @@ Recipe (all steps are opt-in; the defaults still produce the old Germany/0.1° f
 4. **Terrain fields:** `terrain_features.py ... --reg ceu --res 0125deg` with the
    0.125° orography and the `_ceu_2deg` orography.
 5. **Generator:** a box entry with its own fine grid,
-   `BOXES["ceu0125"] = dict(reg="ceu", high_res="0125deg", dataset_name="cerra_ceu0125_mult_file")`
+   `BOXES["ceu0125"] = dict(reg="ceu", high_res="0125deg", dataset_name="cerra_ceu0125_mult_file", batch_size=32)`
+   (in the experiment file since this change; before, the `ceu0125` examples
+   failed with "unknown box")
    (the dataset grid is in `static/dataset_format.json`). Experiments on it use
    `box="ceu0125"`; `steady_region="boxland"` puts the loss on all land of the
    box. Example: `tp-ceu0125-daily-hurdle-asym`.
