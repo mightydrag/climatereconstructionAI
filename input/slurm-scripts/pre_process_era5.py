@@ -1668,7 +1668,8 @@ def parse_args() -> tuple:
                     help="also produce the 1deg products (default: skipped, only 2deg)")
     ap.add_argument("--no-lowres", dest="no_lowres", action="store_true")
     ap.add_argument("--level", default="", metavar="V",
-                    help="select one pressure level (pl variables, e.g. 500)")
+                    help="select pressure level(s) in hPa (e.g. 850 -> sellevel,85000; "
+                         "values >= 1100 are taken as Pa already)")
     ap.add_argument("--allow-partial", action="store_true")
     ap.add_argument("--zip", type=int, default=4, metavar="N",
                     help="deflate level for the netCDF4 output, 1-9 (default 4); "
@@ -1719,7 +1720,11 @@ def parse_args() -> tuple:
         die(f"invalid --interval {a.interval} (hours; minimum {MIN_RES_H} "
              "(minimum output resolution), must divide 24)")
     if a.level and not re.fullmatch(r"\d+(,\d+)*", a.level):
-        die(f"invalid --level '{a.level}' (pressure level(s), e.g. 500)")
+        die(f"invalid --level '{a.level}' (pressure level(s) in hPa, e.g. 850)")
+    if a.level:
+        # GRIB level axis is in Pa: hPa values (< 1100) are converted, Pa passed through
+        a.level = ",".join(str(int(v) * 100) if int(v) < 1100 else str(int(v))
+                           for v in a.level.split(","))
     if a.max_parallel is None:
         try:
             a.max_parallel = int(os.environ.get("ERA5_MAX_PARALLEL") or 8)
