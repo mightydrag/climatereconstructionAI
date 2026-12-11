@@ -42,9 +42,17 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     TARGET         key of VARIABLES (2a), or a list of keys = multi-target run
                    INPUTS   list of VARIABLES keys
     box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
+                   a box entry may set high_res (fine-grid suffix of its products,
+                   e.g. "0125deg") besides reg / steady_region / dataset_name
     window         (days before, days after) -> --lstm-steps; None = no temporal window
     static         static fields, default ["orography"]
+    input_grid     "filled" (default): inputs as blocky 2 deg values on the 0.1 deg grid;
+                   "native": inputs on their own 2 deg grid (the _ger_2deg products),
+                   static fields first as the 0.1 deg primary stream, no attention
+                   (see NATIVE_NC_TPL)
     steady_region  steady mask region; default = the box's one; "" = plain steady mask
+    replicas       N > 1: N copies of the experiment with different random seeds
+                   (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
     **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
                    overrides everything else; value None removes the flag
  
@@ -121,9 +129,27 @@ METHODS = {
     # loss 14: hurdle-gamma head, spatially coherent ensemble at eval
     "hurdle":          dict(loss_criterion=14, lambda_loss=None,
                             hurdle_data_types=TARGET,
+                            hurdle_head="direct",      # p, k, mu straight from the decoder;
+                                                       # explicit -> new run names, so runs
+                                                       # with the old 1x1-conv head are kept
+                            hurdle_loss_weighting="joint",   # exact joint NLL (reference code)
+                            hurdle_shift=True,         # gamma on the excess over the threshold
+                            write_sample=True,         # eval: one random draw -> *_sample.nc
                             hurdle_threshold=0.1,      # mm
                             hurdle_sigma_px=6,         # 60 km at 0.1 deg
                             n_ensemble_members=10),
+    # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
+    # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
+    "gauss":           dict(loss_criterion=16, lambda_loss=None, gauss_data_types=TARGET,
+                            write_sample=True),
+    # precipitation loss variants of the Spain intercomparison (deterministic head):
+    # loss 18: MSE on the valid region
+    "mse":             dict(loss_criterion=18, lambda_loss=None),
+    # SQR: MSE on sqrt(precipitation) (inverted at evaluation)
+    "sqr":             dict(loss_criterion=18, lambda_loss=None, precip_transform="sqrt"),
+    # ASYM (Doury et al. 2024): L1 + per-cell gamma-CDF^2 weight on underestimation;
+    # needs asym_params=<npz> from notebooks/fit_asym_gamma.py (pass it as a flag)
+    "asym":            dict(loss_criterion=19, lambda_loss=None),
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
@@ -159,11 +185,24 @@ MODEL_DEFAULTS = {
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
     "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
+    # validation and early stopping: the validation loss is averaged over
+    # n_iters_val batches per check (one check per log_interval iterations);
+    # training stops after early_stopping_patience checks without a new best
+    # (25 x 200 = 5000 iterations); best.pth is the lowest-validation-loss model
+    "n_iters_val": 20,
+    "early_stopping_mode": "best",
+    "early_stopping_patience": 25,
 }
  
  
+# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
+# writes all but orography)
+TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+
+
 def exp(targets, inputs, box="ger", method="default", window=None,
-        static=("orography",), steady_region=None, var_defaults=True, **flags):
+        static=("orography",), steady_region=None, var_defaults=True,
+        input_grid="filled", replicas=1, **flags):
     """Build one experiment. See the module docstring for the arguments.
     `target` may be a list of VARIABLES keys (multi-target run); a single
     target stays a plain string in cfg so existing run names remain stable.
@@ -186,6 +225,9 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         "box": box,
         "method": method,
     }
+    box_high_res = b.pop("high_res", None)
+    if box_high_res and box_high_res != high_res:
+        cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
     box_steady = b.pop("steady_region", None)
     sr = box_steady if steady_region is None else steady_region
     if sr:
@@ -199,6 +241,20 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     model.update({k: (short if v == TARGET else v) for k, v in METHODS[method].items()})
     if window is not None:
         model["lstm_steps"] = list(window)
+    if input_grid not in ("filled", "native"):
+        raise ValueError(f"input_grid must be 'filled' or 'native', got {input_grid!r}")
+    if flags.get("asymmetric") and input_grid != "native":
+        raise ValueError("asymmetric=True needs input_grid='native' (predictors on their "
+                         "own coarse grid, statics as the 0.1 deg stream)")
+    if input_grid == "native":
+        if not static:
+            raise ValueError("input_grid='native' needs a 0.1 deg static field "
+                             "(orography) as the high-resolution primary stream")
+        cfg["input_grid"] = "native"
+        # statics lead --data-types (primary stream), the 2 deg inputs form the
+        # fusion stream; coarse fusion inputs are not supported with attention
+        model.update(n_highres_inputs=len(static), attention=False,
+                     fusion_resize="bilinear", time_encoding_entry=len(static))
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
@@ -210,7 +266,32 @@ def exp(targets, inputs, box="ger", method="default", window=None,
                   for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
     if other_vars:
         cfg["other_vars"] = other_vars
+    if replicas and int(replicas) > 1:
+        cfg["replicas"] = int(replicas)
     return cfg
+
+
+REPLICA_SEED_BASE = (1000, 2000)   # --loop-random-seed, --cuda-random-seed of replica r: base + r
+
+
+def expand_replicas(experiments):
+    """Experiments with replicas=N become N entries <key>-r1..-rN that differ
+    only in their random seeds (part of the model flags -> different run names)."""
+    out = {}
+    for key, cfg in experiments.items():
+        n = cfg.get("replicas", 1)
+        if n <= 1:
+            out[key] = cfg
+            continue
+        for r in range(1, n + 1):
+            c = dict(cfg)
+            c.pop("replicas")
+            c["model"] = dict(cfg.get("model", {}),
+                              loop_random_seed=REPLICA_SEED_BASE[0] + r,
+                              cuda_random_seed=REPLICA_SEED_BASE[1] + r)
+            c["replica"] = r
+            out[f"{key}-r{r}"] = c
+    return out
  
  
 # =============================================================================
@@ -252,6 +333,13 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    # local predictor standardisation (--local-norm monthly), targets unchanged
+    "vpd-ger-daily-joint-upper-atmo-localnorm":
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",
+        local_norm="monthly"),
     "vpd-ger-daily-joint-upper-atmo-atten": 
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"], box="ger", window=(1, 1),
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
@@ -278,6 +366,84 @@ EXPERIMENTS = {
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-upper-atmo":      
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+    # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
+    "tp-ger-daily-hurdle-native":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            hurdle_head="features"),
+    # asymmetric U-Net (model/asymmetric_net.py): encoder on the 2 deg grid, decoder
+    # upsamples to 0.1 deg with the statics (orography + terrain fields from
+    # notebooks/terrain_features.py) as its skip pyramid
+    "tp-ger-daily-hurdle-asym":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
+    # the same with local predictor standardisation (--local-norm monthly): each
+    # predictor becomes a standardised anomaly against the monthly climatology
+    # of its grid cell in the training period (statics stay as they are)
+    "tp-ger-daily-hurdle-asym-localnorm":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32,
+            local_norm="monthly"),
+    # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
+    # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
+    "tp-ceu0125-daily-hurdle-asym":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
+            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
+    # published baseline: the Spain-intercomparison U-Net (model/paper_unet.py) on the
+    # same inputs; predictors only (paper_unet_statics=True adds the statics)
+    "tp-ceu0125-daily-hurdle-paper":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ceu0125", method="hurdle", window=None, input_grid="native",
+            static=["orography"], steady_region="boxland", hurdle_head="features",
+            paper_unet=True),
+    # precipitation loss comparison as in the intercomparison (MSE / SQR / ASYM / STO),
+    # 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
+    **{f"tp-ceu0125-daily-{m}-paper": exp(
+        "tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+               "geopot700", "geopot500", "mslp"],
+        box="ceu0125", method=m, window=None, input_grid="native", static=["orography"],
+        steady_region="boxland", paper_unet=True, replicas=3,
+        **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"} if m == "asym" else {}))
+       for m in ("mse", "sqr", "asym")},
+    "t2m-td-ceu0125-daily-gauss-paper":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ceu0125", method="gauss", window=None, input_grid="native",
+            static=["orography"], steady_region="boxland", paper_unet=True,
+            dewpoint_depression="dewpoint,2t"),
+    "tres-ger-daily-asym":
+        exp(["t2max_res", "t2min_res", "dewpoint_res"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4),
+    # Gaussian head, joint T/Td with Td <= T by construction (depression), asymmetric
+    "t2m-td-ger-daily-gauss-asym":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="gauss", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4,
+            dewpoint_depression="dewpoint,2t"),
+    # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
+    # coarse input back after the evaluation (notebooks/add_coarse_back.py)
+    "tres-ger-daily-native":
+        exp(["t2max_res", "t2min_res", "dewpoint_res"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native"),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),
@@ -300,6 +466,9 @@ EXPERIMENTS = {
 }
  
  
+EXPERIMENTS = expand_replicas(EXPERIMENTS)
+
+
 # =============================================================================
 # 4. RUN SELECTION AND OUTPUT
 # =============================================================================
@@ -358,6 +527,32 @@ JSON_TPL = {
     "steady_mask": "cerra_{key}_{reg_sfx}{other_sfx}_steady_mask{high_res_sfx}.json",
 }
  
+# ---- native coarse-grid inputs (exp(..., input_grid="native")) ----
+# The predictors enter on their own 2 deg grid (the _ger_2deg products of
+# pre_process_cerra_indv_years_with_sub.py) instead of as blocky copies on the
+# 0.1 deg grid; the static fields (orography) lead --data-types and form the
+# 0.1 deg primary stream, the model joins the 2 deg fields deeper in the
+# encoder (--fusion-level, auto). All-sea 2 deg cells are NaN in the land-only
+# products, so the model reads a copy filled from the nearest valid cell
+# (*_nnfill.nc) plus an all-ones mask on the 2 deg grid. When they are missing,
+# the script writes the cdo commands that make them (make_native_inputs_*.sh).
+# These templates only enter the hash of native experiments.
+NATIVE_NC_TPL = {
+    "source": "{data_root}/{var}/cerra_dm_{var}_{year}{native_sfx}{reg_sfx}{res_sfx}.nc",
+    "input":  "{data_root}/{var}/cerra_dm_{var}_{year}{native_sfx}{reg_sfx}{res_sfx}_nnfill.nc",
+    "mask":   "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask{res_sfx}.nc",
+}
+NATIVE_JSON_TPL = {
+    "input":     "cerra_{var}{reg_sfx}_native{res_sfx}_{split}.json",
+    "mask":      "cerra_{var}{reg_sfx}_native_mask{res_sfx}.json",
+    "mask_test": "cerra_{var}{reg_sfx}_native_mask_test{res_sfx}.json",
+}
+# processing suffix of the 2 deg products per variable (as ADD_SFX_VAR in
+# 2a_grid_change_cerra_ger.py: upper-air fields are not land-masked); all
+# other variables use `other`
+NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
+                                        "u700", "t700", "geopot500", "geopot700")}
+
 # Former sub-daily templates. NOT used for any file -- they only enter the hash
 # so that run names of experiments created before the sub-daily removal stay
 # the same (existing snapshots keep matching).
@@ -411,9 +606,56 @@ def cfg_context(cfg):
     ctx["reg"] = cfg_reg(cfg)
     ctx["reg_sfx"] = _sfx(ctx["reg"])
     ctx["other_sfx"] = _sfx(cfg_other(cfg))
+    if (cfg or {}).get("high_res"):
+        ctx["high_res_sfx"] = _sfx(cfg["high_res"])
     return ctx
  
  
+def is_native(cfg):
+    return (cfg or {}).get("input_grid") == "native"
+
+
+def native_ctx(ctx, var):
+    return dict(ctx, native_sfx=_sfx(NATIVE_OTHER.get(var, other)))
+
+
+def ordered_inputs(cfg):
+    """(kind, var) of the input entries in --data-types order: native runs put
+    the static (0.1 deg) fields first, the classic layout puts them last."""
+    ins = [("input", v) for v in cfg["input_vars"]]
+    sts = [("static", v) for v in cfg.get("static_vars", [])]
+    return sts + ins if is_native(cfg) else ins + sts
+
+
+def input_file(ctx, cfg, var, year):
+    if is_native(cfg):
+        return NATIVE_NC_TPL["input"].format(**native_ctx(ctx, var), var=var, year=year)
+    return fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year)
+
+
+def input_mask_file(ctx, cfg, var, year, json_key="mask"):
+    if is_native(cfg):
+        return NATIVE_NC_TPL["mask"].format(**ctx, var=var, year=year)
+    return fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=year)
+
+
+def native_prep_commands(key, cfg):
+    """cdo commands that make the missing native inputs (nearest-neighbour
+    filled 2 deg files) and their all-ones 2 deg masks, all splits."""
+    ctx = cfg_context(cfg)
+    cmds = []
+    for year in _years("train", "val", "test"):
+        for var in cfg["input_vars"]:
+            src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
+            dst = input_file(ctx, cfg, var, year)
+            msk = input_mask_file(ctx, cfg, var, year)
+            if not os.path.isfile(dst):
+                cmds.append(f"cdo -s setmisstonn {src} {dst}")
+            if not os.path.isfile(msk):
+                cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
+    return cmds
+
+
 def fmt_tpl(tpl, ctx, cfg, **kw):
     """Format a template; a passed var gets its own other_sfx."""
     if kw.get("var") is not None:
@@ -439,8 +681,7 @@ def model_params(cfg):
  
 def data_types(key, cfg):
     """--data-types: inputs, statics, targets (LAST, one entry per target)."""
-    return ([var_names[v] for v in cfg["input_vars"]]
-            + [var_names[v] for v in cfg.get("static_vars", [])]
+    return ([var_names[v] for _, v in ordered_inputs(cfg)]
             + [var_names[t] for t in cfg_targets(cfg, key)])
  
  
@@ -465,6 +706,14 @@ def eval_templates(cfg, targets):
     et["target"] = eval_tpl("target", ctx, other_sfx=_sfx(cfg_other(cfg, targets[0])))
     et["steady_mask"] = et["steady_mask"].replace(
         "_steady_mask", cfg_steady_sfx(cfg) + "_steady_mask", 1)
+    if is_native(cfg):
+        # 2 deg inputs: the analysis script interpolates them onto the target grid
+        c = native_ctx(ctx, targets[0])
+        for flag, k in (("data", "input"), ("mask", "mask")):
+            et[flag] = (NATIVE_NC_TPL[k]
+                        .replace("{var}", "{{var}}").replace("{year}", "{{year}}")
+                        .replace("{reg_sfx}", "_{{reg}}" if c["reg"] else "")
+                        .format(**c))
     return et
  
  
@@ -482,8 +731,8 @@ def check_files(key, cfg):
         for t in targets:
             missing.append(fmt_tpl(NC_TPL["target"], ctx, cfg, var=t, year=year))
         for var in cfg["input_vars"]:
-            missing.append(fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year))
-            missing.append(fmt_tpl(NC_TPL["mask"], ctx, cfg, var=var, year=year))
+            missing.append(input_file(ctx, cfg, var, year))
+            missing.append(input_mask_file(ctx, cfg, var, year))
     for var in cfg.get("static_vars", []):
         missing.append(fmt_tpl(NC_TPL["static"], ctx, cfg, var=var))
     for t in targets:
@@ -529,14 +778,15 @@ def write_json_lists(key, cfg):
     for split in splits:
         years = _years(split)
         flags[split] = []
-        for var in input_vars:
-            name = fmt_tpl(JSON_TPL["input"], ctx, cfg, var=var, split=split)
-            files = [fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=y) for y in years]
+        for kind, var in ordered_inputs(cfg):
+            if kind == "input":
+                tpl = NATIVE_JSON_TPL["input"] if is_native(cfg) else JSON_TPL["input"]
+                name = fmt_tpl(tpl, ctx, cfg, var=var, split=split)
+                files = [input_file(ctx, cfg, var, y) for y in years]
+            else:   # static: one file, repeated so all lists have equal length
+                name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
+                files = [fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)] * len(years)
             _dump([split], var, name, files)
-            flags[split].append(f"{var}/{name}")
-        for var in static_vars:   # one file, repeated so all lists have equal length
-            name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
-            _dump([split], var, name, [fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)] * len(years))
             flags[split].append(f"{var}/{name}")
         for t in targets:   # targets always LAST, one list per target variable
             name = fmt_tpl(JSON_TPL["target"], ctx, cfg, var=t, split=split)
@@ -553,11 +803,15 @@ def write_json_lists(key, cfg):
         flags[flag] = []
         # one entry per data channel, aligned with --data-names (target LAST,
         # even if it is also an input)
-        for var in [*input_vars, *static_vars, *targets]:
-            name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
-            if var in static_vars:
+        for kind, var in [*ordered_inputs(cfg), *(("target", t) for t in targets)]:
+            if kind == "input" and is_native(cfg):
+                name = fmt_tpl(NATIVE_JSON_TPL[json_key], ctx, cfg, var=var)
+                files = [input_mask_file(ctx, cfg, var, y) for y in years]
+            elif kind == "static":
+                name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
                 files = [fmt_tpl(NC_TPL["mask_static"], ctx, cfg, var=var)] * len(years)
             else:
+                name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
                 files = [fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=y) for y in years]
             _dump(subdir, var, name, files)
             flags[flag].append(f"{var}/{name}")
@@ -597,6 +851,12 @@ def experiment_fingerprint(key, cfg):
     }
     if cfg.get("steady_region"):
         spec["steady_region"] = cfg["steady_region"]
+    if cfg.get("high_res"):
+        spec["high_res"] = cfg["high_res"]
+    if is_native(cfg):
+        spec["input_grid"] = "native"
+        spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}
+        spec["native_other"] = NATIVE_OTHER
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
  
@@ -773,6 +1033,16 @@ def main(sel):
             print(f"  [{key}] {len(files)} missing:")
             for f in files:
                 print(f"    {f}")
+            cmds = native_prep_commands(key, run_configs[key]) if is_native(run_configs[key]) else []
+            if cmds:
+                os.makedirs(config_out_dir, exist_ok=True)
+                sh = os.path.join(config_out_dir, f"make_native_inputs_{key}.sh")
+                with open(sh, "w") as fh:
+                    fh.write("#!/bin/bash\n# native 2 deg inputs: nearest-neighbour fill of "
+                             "all-sea cells + all-ones masks\nset -e\nmodule load cdo 2>/dev/null || true\n"
+                             + "\n".join(cmds) + "\n")
+                print(f"  [{key}] {len(cmds)} cdo command(s) for the native inputs written to {sh}"
+                      " -- run it, then rerun this script")
         raise SystemExit(1)
  
     os.makedirs(config_out_dir, exist_ok=True)

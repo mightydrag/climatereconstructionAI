@@ -323,6 +323,11 @@ POINT_RADIUS_KM="0"                         # Hamburg point stats: >0 pools them
                                             #     0 = only the nearest grid cell (e.g. 50)
 ROC_QUANTILES="0.5,0.9,0.95,0.99"            # reference quantiles for the ROC/AUC/PSS
                                             #     exceedance analysis
+FGC_ERROR="mae"                             # fraction of gap closed: mae or mse
+                                            #     (mse = training loss)
+FGC_AGGREGATE="ratio-of-sums"               # ratio-of-sums = sum errors over all
+                                            #     years, then divide (robust for dry
+                                            #     cells); mean-of-ratios = old behaviour
 PCT_BIAS_QUANTILES="0.02,0.5,0.98"          # percentile biases P_q(NN) - P_q(ref)
 PCT_BIAS_NORM="mean"                        # mean = divide by the ref. mean (unitless);
                                             #     none = keep variable units (use for degC)
@@ -332,19 +337,28 @@ WET_THRESHOLD="auto"                        # rain-frequency metrics: auto = pre
 MAP_THRESHOLDS=""                           # binary above/below maps, e.g.
                                             #     "bias=abs:0.5,r2=0.8,spearman=0.9"
 MAP_THRESHOLD_MODE="replace"                # replace = binary only; both = add *_thr.png
+NN_SUFFIX="${NN_SUFFIX:-output}"            # output = mean; sample = one random draw
+                                            #     (--write-sample); fair for spell stats
+BRIER_THRESHOLDS="hurdle,1,10,20"           # Brier/reliability thresholds in mm/day;
+                                            #     hurdle = the run's hurdle threshold
+HURDLE_SHIFT="auto"                         # auto = attribute of *_hurdle_params.nc;
+                                            #     1 for older --hurdle-shift runs
+SPELL_DAYS="10"                             # long dry/wet spell length; 0 = off
+SPELL_THRESHOLD="auto"                      # wet day; auto = 1 mm/day in the file unit
+EXTRA_ARGS="${EXTRA_ARGS:-}"                # further options for the analysis script
 
 # File-name patterns passed to the analysis script (overridable via the
 # environment). Defaults = newest CERRA product naming:
 #   reference : cerra_dm_{var}_{year}_{tag}_ger_{res}.nc  ({res} = target
 #               resolution, default 01deg)
 #               e.g. cerra_dm_rzwc_2016_remapcon_s1bil_land_thr0.5_ger_01deg.nc
-#   NN output : cerra_dm_{var}_ger_{year}_crai_output.nc
+#   NN output : cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc  ({nn} = NN_SUFFIX)
 # In args-file mode the reference files come from the last --test-names
 # JSON of the args file, so FILE_PATTERN_REF is then unused.
 # NOTE: plain if-assignment, not ${VAR:-...}: a '}' inside the default would
 # close the parameter expansion early and mangle the pattern
 if [[ -z "${FILE_PATTERN_NN:-}" ]]; then
-    FILE_PATTERN_NN='cerra_dm_{var}_ger_{year}_crai_output.nc'
+    FILE_PATTERN_NN='cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc'
 fi
 if [[ -z "${FILE_PATTERN_REF:-}" ]]; then
     FILE_PATTERN_REF='cerra_dm_{var}_{year}_{tag}_ger_{res}.nc'
@@ -408,8 +422,9 @@ LOG_FILE="${LOG_DIR}/${JOB_NAME}_%j.log"    # %j -> Slurm job ID
 export PYTHON_SCRIPT PATH_ORIGINAL PATH_NN VAR VAR_FILE YEAR_MIN YEAR_MAX
 export OUTPUT_DIR OUTPUT_SUBDIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
-export PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
+export FGC_ERROR FGC_AGGREGATE PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
 export MAP_THRESHOLDS MAP_THRESHOLD_MODE
+export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 

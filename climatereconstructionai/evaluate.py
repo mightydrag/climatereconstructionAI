@@ -1,6 +1,8 @@
 import os
 
 from .model.net import CRAINet
+from .model.asymmetric_net import AsymmetricNet
+from .model.paper_unet import PaperUNet
 from .utils.evaluation import (
     infill,
     get_batch_size,
@@ -75,10 +77,40 @@ def evaluate(arg_file=None, prog_func=None):
                 f"from checkpoint {cfg.model_names[i_model]}.pth"
             )
 
+        if getattr(cfg, "hurdle_data_types", None) and cfg.hurdle_head is None:
+            # checkpoints trained before --hurdle-head existed have the 1x1
+            # conv head (hurdle_head.conv.*); the direct head has no weights
+            # 'features' has hurdle_head.p_conv.* (its width gives N)
+            keys = {
+                key: ckpt_dict[label]["model"][key]
+                for label in ckpt_dict["labels"]
+                for key in ckpt_dict[label]["model"]
+            }
+            if any("hurdle_head.conv." in key for key in keys):
+                cfg.hurdle_head = "conv1"
+            else:
+                p_conv = [w for key, w in keys.items() if "hurdle_head.p_conv.weight" in key]
+                cfg.hurdle_head = "features" if p_conv else "direct"
+                if p_conv and cfg.hurdle_head_features is None:
+                    cfg.hurdle_head_features = int(p_conv[0].shape[1])
+            print(
+                f"Auto-detected --hurdle-head {cfg.hurdle_head} "
+                f"from checkpoint {cfg.model_names[i_model]}.pth"
+            )
+
         if cfg.use_train_stats:
             data_stats = ckpt_dict["train_stats"]
         else:
             data_stats = None
+        # --local-norm: the inputs are always standardised with the training
+        # climatology stored in the checkpoint (independent of --use-train-stats)
+        local_stats = (ckpt_dict.get("train_stats") or {}).get("local")
+        if getattr(cfg, "local_norm", "none") not in (None, "none") and local_stats is None:
+            raise ValueError(
+                "--local-norm {} is set, but checkpoint {} has no local "
+                "statistics (trained without --local-norm?)".format(
+                    cfg.local_norm, cfg.model_names[i_model])
+            )
 
         print(cfg.data_root_dir, cfg.data_names)
         dataset_val = NetCDFLoader(
@@ -90,6 +122,7 @@ def evaluate(arg_file=None, prog_func=None):
             cfg.data_types,
             cfg.time_steps,
             data_stats,
+            local_stats=local_stats,
         )
         xrdss = get_xr_dss(cfg.xrdss_paths, cfg.data_types)
 
@@ -116,7 +149,25 @@ def evaluate(arg_file=None, prog_func=None):
         # the remaining inputs the fusion stream (possibly on a coarser grid)
         n_highres = n_highres_inputs()
         n_fusion = len(image_sizes) - cfg.n_target_data - n_highres
-        if n_fusion > 0:
+        if getattr(cfg, "asymmetric", False) or getattr(cfg, "paper_unet", False):
+            # asymmetric U-Net (encoder on the coarse predictor grid, static
+            # high-resolution fields as the decoder's skip pyramid) or the
+            # reference U-Net of the Spain intercomparison; same constructor
+            assert n_fusion > 0, "--asymmetric/--paper-unet need coarse predictors after the statics"
+            assert not (getattr(cfg, "asymmetric", False) and getattr(cfg, "paper_unet", False)), (
+                "--asymmetric and --paper-unet are mutually exclusive")
+            net_cls = PaperUNet if getattr(cfg, "paper_unet", False) else AsymmetricNet
+            model = net_cls(
+                img_size=image_sizes[0],
+                coarse_img_size=image_sizes[n_highres],
+                in_channels_static=n_highres * cfg.n_channel_steps,
+                in_channels_coarse=n_fusion * cfg.n_channel_steps
+                + getattr(cfg, "n_time_channels", 0),
+                out_channels=cfg.out_channels,
+                bounds=dataset_val.bounds,
+                target_stats=data_stats,
+            ).to(cfg.device)
+        elif n_fusion > 0:
             model = CRAINet(
                 img_size=image_sizes[0],
                 enc_dec_layers=cfg.encoding_layers[0],

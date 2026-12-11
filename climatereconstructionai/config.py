@@ -160,6 +160,25 @@ def set_lambdas():
         lambda_dict["valid"] = 1.0
         lambda_dict["vpd_valid"] = 1.0
 
+    elif loss_criterion == 16:
+        # Gaussian head on the valid region (requires --gauss-data-types):
+        # NLL of mean + sigma; combine with e.g. --lambda-loss vpd_valid,1.0
+        lambda_dict["gauss_valid"] = 1.0
+
+    elif loss_criterion == 17:
+        # Gaussian head on the hole region
+        lambda_dict["gauss"] = 1.0
+
+    elif loss_criterion == 18:
+        # MSE on the valid region (the MSE / SQR setups of the Spain
+        # intercomparison; SQR = this with --precip-transform sqrt)
+        lambda_dict["mse_valid"] = 1.0
+
+    elif loss_criterion == 19:
+        # ASYM loss of Doury et al. (2024) on the valid region (requires
+        # --asym-params)
+        lambda_dict["asym_valid"] = 1.0
+
     if lambda_loss is not None:
         lambda_dict.update(lambda_loss)
 
@@ -557,6 +576,15 @@ def set_common_args():
         "in all input files. Cannot be combined with --channel-steps",
     )
     arg_parser.add_argument(
+        "--time-encoding-entry",
+        type=int,
+        default=0,
+        help="Index of the --data-types entry whose time axis defines the "
+        "time-of-year channels of --time-encoding (default 0, the first entry). "
+        "Set it to the first time-dependent input when static fields such as "
+        "orography lead the list (native coarse-grid inputs)",
+    )
+    arg_parser.add_argument(
         "--time-encoding-harmonics",
         type=int,
         default=1,
@@ -609,12 +637,121 @@ def set_common_args():
         "inputs after the first) are stored on their native coarse grid",
     )
     arg_parser.add_argument(
+        "--asymmetric",
+        action="store_true",
+        help="Asymmetric U-Net (model/asymmetric_net.py): the encoder works on "
+        "the native coarse grid of the predictors (inputs after the first "
+        "--n-highres-inputs entries), the decoder only upsamples to the target "
+        "grid, and the static high-resolution fields (first --n-highres-inputs "
+        "entries, e.g. orography) are average-pooled to every upsampling stage "
+        "and used as its skip input. Requires the predictors on a coarser grid "
+        "than the statics; not combinable with --attention or --time-pooling; "
+        "--gnn-layers (default 0 = off) adds graph convolutions at the coarse "
+        "bottleneck",
+    )
+    arg_parser.add_argument(
+        "--paper-unet",
+        action="store_true",
+        help="Reference U-Net of the Spain downscaling intercomparison "
+        "(model/paper_unet.py: UnitConv/maxpool encoder, transposed-conv "
+        "decoder, super-resolution tail without skips) on the same data layout "
+        "as --asymmetric (statics first, predictors on their coarse grid). "
+        "Baseline; plain convolutions, no time window (the --recurrent-steps "
+        "step of the window is used)",
+    )
+    arg_parser.add_argument(
+        "--paper-unet-statics",
+        action="store_true",
+        help="--paper-unet: use the high-resolution statics (pooled at the coarse "
+        "grid and concatenated before the output layer); off = the reference "
+        "model, predictors only",
+    )
+    arg_parser.add_argument("--paper-unet-base", type=int, default=64,
+                            help="--paper-unet: channels of the first level (default 64)")
+    arg_parser.add_argument("--paper-unet-levels", type=int, default=3,
+                            help="--paper-unet: number of max-pooling levels (default 3)")
+    arg_parser.add_argument("--paper-unet-kernel", type=int, default=3,
+                            help="--paper-unet: kernel size of UnitConv (default 3)")
+    arg_parser.add_argument("--paper-unet-no-batch-norm", action="store_true",
+                            help="--paper-unet: UnitConv without BatchNorm")
+    arg_parser.add_argument("--paper-unet-upsample-conv", action="store_true",
+                            help="--paper-unet: nearest upsampling + 3x3 conv instead of "
+                                 "transposed convolutions")
+    arg_parser.add_argument(
+        "--asym-encoder-layers",
+        type=int,
+        default=1,
+        help="--asymmetric: number of encoder blocks on the coarse grid (the "
+        "first has stride 1, the others stride 2; default 1)",
+    )
+    arg_parser.add_argument(
+        "--asym-bottleneck-blocks",
+        type=int,
+        default=1,
+        help="--asymmetric: number of stride-1 3x3 blocks at the coarse "
+        "bottleneck (after the encoder, before any upsampling); --gnn-layers "
+        "graph convolutions are applied there too (default 1)",
+    )
+    arg_parser.add_argument(
+        "--asym-coarse-factor",
+        type=int,
+        default=None,
+        help="--asymmetric: channels at the coarse bottleneck (encoder, "
+        "bottleneck and coarse decoder scale from it). The coarse grid is "
+        "small, so this can exceed --conv-factor cheaply. Default: --conv-factor",
+    )
+    arg_parser.add_argument(
+        "--asym-min-channels",
+        type=int,
+        default=64,
+        help="--asymmetric: minimum channel width of the upsampling stages "
+        "(channels halve per stage down to this; default 64)",
+    )
+    arg_parser.add_argument(
+        "--asym-double-conv",
+        action="store_true",
+        help="--asymmetric: a second stride-1 3x3 block after every decoder "
+        "stage (two convolutions per stage as in the reference U-Net)",
+    )
+    arg_parser.add_argument(
+        "--asym-pad-pow2",
+        action="store_true",
+        help="--asymmetric: zero-pad the coarse grid to the next powers of two "
+        "for the encoder (mask 0, ignored by the partial convolutions), so small "
+        "boxes can use more encoder levels; cropped back before upsampling",
+    )
+    arg_parser.add_argument(
+        "--asym-static-features",
+        type=int,
+        default=0,
+        help="--asymmetric: number of learned feature maps (one 3x3 conv + "
+        "LeakyReLU per level) computed from the pooled statics and used as the "
+        "decoder skip input instead of the raw pooled fields (0 = raw fields)",
+    )
+    arg_parser.add_argument(
+        "--asym-up-layers",
+        type=int,
+        default=4,
+        help="--asymmetric: number of upsampling decoder stages from the coarse "
+        "to the target grid; stage s ends on ceil(target / 2**(n-1-s)) cells "
+        "(default 4, i.e. 16x plus the remaining ratio in the first stage)",
+    )
+    arg_parser.add_argument(
         "--fusion-resize",
         choices=("nearest", "bilinear"),
         default="nearest",
         help="How coarse fusion inputs are brought to the grid of the encoder "
         "level they join when the sizes differ: 'nearest' (default) keeps the "
         "coarse cell values, 'bilinear' interpolates them",
+    )
+    arg_parser.add_argument(
+        "--precip-transform",
+        choices=("none", "log1p", "sqrt"),
+        default=None,
+        help="Transform applied to the precipitation data types (--precip-log-names) "
+        "before the z-normalization and inverted at evaluation: 'log1p' (same as "
+        "--precip-log-transform) or 'sqrt' (the SQR setup of the Spain "
+        "intercomparison: MSE on the square root of precipitation)",
     )
     arg_parser.add_argument(
         "--precip-log-transform",
@@ -633,6 +770,26 @@ def set_common_args():
         "--normalize-data",
         action="store_true",
         help="Normalize the input climate data to 0 mean and 1 std",
+    )
+    arg_parser.add_argument(
+        "--local-norm",
+        choices=("none", "gridpoint", "monthly"),
+        default="none",
+        help="Standardise the time-varying input entries locally before the "
+        "global --normalize-data z-score: 'gridpoint' subtracts a per-cell mean "
+        "and divides by a per-cell std, 'monthly' uses per-cell statistics of "
+        "each calendar month (needs a decodable time axis). Computed on the "
+        "training data only, stored in the checkpoint and reused for validation "
+        "and evaluation (also for MPI-GE). Static entries (constant in time) "
+        "and the targets keep the global statistics. Requires "
+        "--n-target-data > 0. Default: none",
+    )
+    arg_parser.add_argument(
+        "--local-norm-types",
+        type=str_list,
+        default=None,
+        help="Comma separated input data types --local-norm applies to "
+        "(default: all time-varying inputs)",
     )
     arg_parser.add_argument(
         "--n-filters",
@@ -744,6 +901,103 @@ def set_common_args():
         "distributional head (3 output channels each: occurrence logit, gamma "
         "shape, conditional mean). Default None: disabled, each variable keeps "
         "its single bounds-scaled output channel as before",
+    )
+    arg_parser.add_argument(
+        "--hurdle-head",
+        choices=("direct", "features", "conv1"),
+        default=None,
+        help="Structure of the hurdle-gamma head. 'direct' (default for "
+        "training): the last decoder layer outputs the three parameters "
+        "(occurrence logit, gamma shape, mean) of each hurdle variable, so they "
+        "vary independently. 'features': the last decoder layer outputs "
+        "--hurdle-head-features feature maps (LeakyReLU) and three separate 1x1 "
+        "convs map them to the parameters (all targets must be hurdle "
+        "variables). 'conv1': the original head, a 1x1 conv from ONE "
+        "decoder channel per target to the three parameters (p, k and mu are "
+        "then tied to the same single value per cell); only needed to evaluate "
+        "or continue checkpoints trained with it. During evaluation the mode is "
+        "auto-detected from the checkpoint when the flag is not given",
+    )
+    arg_parser.add_argument(
+        "--hurdle-head-features",
+        type=int,
+        default=None,
+        help="Number of full-resolution feature maps before the 1x1 parameter "
+        "convs with --hurdle-head features (default 64; auto-detected from the "
+        "checkpoint during evaluation)",
+    )
+    arg_parser.add_argument(
+        "--asym-params",
+        type=str,
+        default=None,
+        help="npz with the per-cell gamma parameters (shape, loc, scale on the "
+        "target grid, from notebooks/fit_asym_gamma.py) for the ASYM loss "
+        "(loss-criterion 19 / terms asym, asym_valid)",
+    )
+    arg_parser.add_argument(
+        "--asym-data-types",
+        type=str_list,
+        default=None,
+        help="Target data types the ASYM loss applies to (default: all targets)",
+    )
+    arg_parser.add_argument(
+        "--gauss-data-types",
+        type=str_list,
+        default=None,
+        help="Comma separated target data type names that get a Gaussian "
+        "distributional head: the regular output channel is the mean (bounds "
+        "scaling and the Tmin<=Tmax / Td<=T parameterisations apply to it as "
+        "usual) and one extra sigma channel per variable is appended after all "
+        "regular output channels. Train with loss-criterion 16/17 (Gaussian NLL) "
+        "or the gauss_valid/gauss terms of --lambda-loss. Not combinable with "
+        "--hurdle-data-types on the same variable or --hurdle-head features",
+    )
+    arg_parser.add_argument(
+        "--gauss-sigma-min",
+        type=float,
+        default=1e-3,
+        help="Lower bound of sigma in normalized units (Gaussian head)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-loss-weighting",
+        choices=("joint", "balanced"),
+        default="joint",
+        help="Hurdle-gamma loss: 'joint' (default) is the exact joint NLL, the "
+        "mean over all pixels of Bernoulli term + wet * gamma term (as in the "
+        "Bernoulli-gamma reference implementations); 'balanced' averages the "
+        "Bernoulli term over all pixels and the gamma term over the wet pixels "
+        "only (the previous behaviour, upweights the amount term by ~1/wet fraction)",
+    )
+    arg_parser.add_argument(
+        "--hurdle-shift",
+        action="store_true",
+        help="Hurdle-gamma: fit the gamma to the excess over --hurdle-threshold "
+        "(amount - threshold) and add the threshold back when sampling, so the "
+        "amount distribution starts at the wet threshold",
+    )
+    arg_parser.add_argument(
+        "--hurdle-k-min",
+        type=float,
+        default=0.5,
+        help="Floor of the gamma shape k of the hurdle head (softplus + k_min). "
+        "0.5 keeps the Wilson-Hilferty sampler accurate; use a lower value (e.g. "
+        "0.05) with --hurdle-sampler exact for very skewed amounts",
+    )
+    arg_parser.add_argument(
+        "--hurdle-sampler",
+        choices=("wh", "exact"),
+        default="wh",
+        help="Amount sampler of the hurdle head: 'wh' (default) Wilson-Hilferty "
+        "quantile of a spatially correlated Gaussian copula; 'exact' independent "
+        "exact gamma draws per cell (any k, no spatial correlation of the amounts)",
+    )
+    arg_parser.add_argument(
+        "--write-sample",
+        action="store_true",
+        help="Evaluation: also write ONE random draw from the predictive "
+        "distribution per target (<name>_sample.nc): hurdle head -> one "
+        "copula member, Gaussian head -> mu + sigma * correlated noise. Use it "
+        "for variance, quantiles and extremes; the output file holds the mean",
     )
     arg_parser.add_argument(
         "--hurdle-threshold",
@@ -880,7 +1134,9 @@ def set_train_args(arg_file=None):
         "4=precipitation-weighted hole loss, 5/8=precipitation-weighted + Bernoulli, "
         "9/10=two-stage Bernoulli-Gamma, 11/12=gamma, 13/14=hurdle-gamma "
         "distributional head, 15=L1 + FAO-56 vapour pressure deficit for joint "
-        "temperature/dewpoint targets; individual loss terms (e.g. vpd_valid, "
+        "temperature/dewpoint targets, 16/17=Gaussian head NLL (valid/hole, "
+        "--gauss-data-types), 18=MSE (valid), 19=ASYM of Doury et al. 2024 (valid, "
+        "--asym-params); individual loss terms (e.g. vpd_valid, "
         "dtr_valid for the diurnal temperature range) can also be "
         "set via --lambda-loss)",
     )
@@ -974,6 +1230,16 @@ def set_train_args(arg_file=None):
         type=int,
         default=10,
         help="Number of log-interval iterations used for the termination criterion",
+    )
+    arg_parser.add_argument(
+        "--early-stopping-mode",
+        choices=("plateau", "best"),
+        default="plateau",
+        help="Early stopping criterion (active when --early-stopping-patience or "
+        "--early-stopping-delta is given): 'plateau' stops when the mean relative "
+        "improvement of the last patience validation losses falls below delta; "
+        "'best' stops when there was no new lowest validation loss for patience "
+        "checks (one check per --log-interval iterations)",
     )
     arg_parser.add_argument(
         "--n-iters-val",

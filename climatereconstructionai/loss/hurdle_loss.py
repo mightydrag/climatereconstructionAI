@@ -4,7 +4,7 @@ from torch import nn
 
 from .. import config as cfg
 from ..model.heads import hurdle_output_layout
-from ..utils.normalizer import is_precip_data_type, target_data_types
+from ..utils.normalizer import is_precip_data_type, target_data_types, precip_inverse
 
 
 def hurdle_channel_map():
@@ -26,8 +26,19 @@ def denormalize_target(gt_ch, target_idx, target_type, n_targets, train_stats):
         idx = len(cfg.data_types) - n_targets + target_idx
         gt_ch = gt_ch * train_stats["std"][idx] + train_stats["mean"][idx]
         if is_precip_data_type(target_type):
-            gt_ch = torch.expm1(gt_ch)
+            gt_ch = precip_inverse(gt_ch)
     return gt_ch
+
+
+def hurdle_total(bce, nll, region, wet_weight):
+    # --hurdle-loss-weighting joint (default): exact joint NLL, the mean over
+    # the region's pixels of (Bernoulli term + wet * gamma term); balanced: the
+    # Bernoulli term averaged over all pixels plus the gamma term averaged over
+    # the wet pixels (upweights the amount term by ~1 / wet fraction)
+    if (getattr(cfg, "hurdle_loss_weighting", None) or "joint") == "balanced":
+        return ((region * bce).sum() / region.sum().clamp(min=1.0)
+                + (wet_weight * nll).sum() / wet_weight.sum().clamp(min=1.0))
+    return (region * bce + wet_weight * nll).sum() / region.sum().clamp(min=1.0)
 
 
 class HurdleGammaLoss(nn.Module):
@@ -67,15 +78,16 @@ class HurdleGammaLoss(nn.Module):
                 hole = 1 - mask_ch
 
             bce = F.binary_cross_entropy_with_logits(logit_p, wet, reduction="none")
-            occ = (hole * bce).sum() / hole.sum().clamp(min=1.0)
-
             k = k.clamp_min(1e-3)  # guard: k must be > 0 everywhere, also on masked pixels
             gamma = torch.distributions.Gamma(k, k / mu.clamp_min(1e-6))
-            nll = -gamma.log_prob(gt_ch.clamp_min(1e-6))
+            # amount: the excess over the wet threshold when --hurdle-shift is
+            # set (gamma on y - thr, as in the Bernoulli-gamma reference code),
+            # else the raw amount of the wet pixels
+            amount = gt_ch - thr if getattr(cfg, "hurdle_shift", False) else gt_ch
+            nll = -gamma.log_prob(amount.clamp_min(1e-6))
             weight = hole * wet
-            amt = (weight * nll).sum() / weight.sum().clamp(min=1.0)
-
-            loss_dict["hurdle_gamma"] += occ + amt
+            loss_dict["hurdle_gamma"] += hurdle_total(
+                bce, nll, hole, weight)
 
         return loss_dict
 
@@ -115,14 +127,15 @@ class HurdleGammaLossValid(nn.Module):
                 valid = mask_ch
 
             bce = F.binary_cross_entropy_with_logits(logit_p, wet, reduction="none")
-            occ = (valid * bce).sum() / valid.sum().clamp(min=1.0)
-
             k = k.clamp_min(1e-3)  # guard: k must be > 0 everywhere, also on masked pixels
             gamma = torch.distributions.Gamma(k, k / mu.clamp_min(1e-6))
-            nll = -gamma.log_prob(gt_ch.clamp_min(1e-6))
+            # amount: the excess over the wet threshold when --hurdle-shift is
+            # set (gamma on y - thr, as in the Bernoulli-gamma reference code),
+            # else the raw amount of the wet pixels
+            amount = gt_ch - thr if getattr(cfg, "hurdle_shift", False) else gt_ch
+            nll = -gamma.log_prob(amount.clamp_min(1e-6))
             weight = valid * wet
-            amt = (weight * nll).sum() / weight.sum().clamp(min=1.0)
-
-            loss_dict["hurdle_gamma_valid"] += occ + amt
+            loss_dict["hurdle_gamma_valid"] += hurdle_total(
+                bce, nll, valid, weight)
 
         return loss_dict

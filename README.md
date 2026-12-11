@@ -445,3 +445,7 @@ The instructions to run the example are given in the README.md file.
 `CRAI` is maintained by the Climate Informatics and Technology group at DKRZ (Deutsches Klimarechenzentrum).
 - Previous contributing authors: Naoto Inoue, Christopher Kadow, Stephan Seitz
 - Current contributing authors: Johannes Meuer, Maximilian Witte, Étienne Plésiat.
+
+## CERRA downscaling
+
+The CERRA downscaling additions (evaluation against the coarse input incl. probabilistic, VALUE and dry/wet-spell scores; hurdle-gamma and Gaussian heads; residual targets; native coarse-grid inputs; the asymmetric and paper U-Nets; the 0.125° Central Europe domain; precipitation loss variants; early stopping; local predictor standardisation) are documented in [docs/cerra_downscaling.md](docs/cerra_downscaling.md).

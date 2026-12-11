@@ -105,10 +105,31 @@ VARIABLES = {
     "geopot500": dict(short="z", qdm="add",
                       mpi=dict(var="zg", table="day", level=50000,
                                ops=["-mulc,{}".format(G)], units="m2 s-2")),
+    # ---- residual targets (2a_grid_change_cerra_ger.py, RESIDUAL_VARS) ----------
+    # HR field minus its blocky 2 deg value; targets only. After the evaluation
+    # add the coarse input back with notebooks/add_coarse_back.py.
+    "t2max_res": dict(short="2tmax_res", qdm=None, mpi=None,
+                      note="residual target (HR - blocky coarse t2max), only a target"),
+    "t2min_res": dict(short="2tmin_res", qdm=None, mpi=None,
+                      note="residual target (HR - blocky coarse t2min), only a target"),
+    "dewpoint_res": dict(short="dewpoint_res", qdm=None, mpi=None,
+                         note="residual target (HR - blocky coarse dewpoint), only a target"),
     # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
     "orography": dict(short="orog", qdm=None, mpi=None, note="static, from CERRA"),
     "land_sea_mask": dict(short="lsm", qdm=None, mpi=None, note="static, from CERRA"),
     "vwp": dict(short="vwiltm", qdm=None, mpi=None, note="static, from CERRA"),
+    # derived terrain fields (notebooks/terrain_features.py), static 0.1 deg
+    "dz": dict(short="dz", qdm=None, mpi=None,
+               note="static: 0.1 deg orography minus the 2 deg cell's orography [m]"),
+    "slope": dict(short="slope", qdm=None, mpi=None, note="static: slope angle [deg]"),
+    "aspect_sin": dict(short="aspect_sin", qdm=None, mpi=None,
+                       note="static: sin of the downslope azimuth"),
+    "aspect_cos": dict(short="aspect_cos", qdm=None, mpi=None,
+                       note="static: cos of the downslope azimuth"),
+    "tpi": dict(short="tpi", qdm=None, mpi=None,
+                note="static: terrain position index (orography minus 50 km mean) [m]"),
+    "coast_dist": dict(short="coast_dist", qdm=None, mpi=None,
+                       note="static: distance to the nearest sea cell [km]"),
     "vtso": dict(short="voltso", qdm=None, mpi=None, note="static, from CERRA"),
 }
 
