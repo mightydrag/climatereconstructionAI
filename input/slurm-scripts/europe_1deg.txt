@@ -1,0 +1,12 @@
+gridtype = lonlat
+gridsize = 1989
+xsize = 51
+xname = lon
+xunits = degrees_east
+xfirst = -15
+xinc = 1
+ysize = 39
+yname = lat
+yunits = degrees_north
+yfirst = 34
+yinc = 1

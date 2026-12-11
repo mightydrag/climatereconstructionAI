@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 ERA5 (DKRZ /pool/data/ERA5, GRIB; monthly E5*_1D files, per-day 1H files)
--> daily means on 0.25deg (native regrid), 0.05deg, 1deg, 2deg (+ Germany
-crops).  Python port of pre_process_era5_indv_years.sh following the
+-> daily means on 0.25deg (native regrid) and 2deg (+ Germany crops);
+0.05deg and 1deg are skipped by default (--with-005 / --with-1deg).
+Python port of pre_process_era5_indv_years.sh following the
 architecture of process_cerra.py, so ERA5 and CERRA pipelines share the
 same run, retry, logging and output scheme and stay directly comparable.
  
@@ -85,12 +86,14 @@ OPTIONS
                            to the FULL 1deg/2deg targets, so values and cell
                            alignment are identical to a full run. Composes
                            with --no-005 / --no-lowres.
-    --no-005               with --fine: skip the 0.05deg interpolation (and
-                           its crop); the 1deg/2deg grids are then remapped
-                           directly from the native 0.25deg product file
-                           (always so without --fine)
-    --no-lowres            with --fine: skip the 1deg/2deg products (and their
-                           crops)
+    --with-005             ALSO produce the 0.05deg products (default: skipped;
+                           the 2deg grid is then remapped directly from the
+                           native 0.25deg product file)
+    --with-1deg            ALSO produce the 1deg products (default: skipped,
+                           only the 2deg coarse grid is written)
+    --no-005               accepted for compatibility (0.05deg is skipped by
+                           default); use --with-005 to enable it
+    --no-lowres            skip the coarse products entirely (no 2deg either)
     --remapbil             bilinear interpolation for the coarse (1deg/2deg)
                            remaps instead of remapcon (default)
     --level <v>            select one pressure level (pl variables, e.g. 500)
@@ -126,7 +129,8 @@ OPTIONS
                            their rzwc products must exist (from this or an
                            earlier run) and their reference files too
     --swi-qm-res LIST      grids to map (default 1deg,2deg = the coarse
-                           predictor grids; 025deg/005deg are memory-heavy)
+                           predictor grids; 025deg/005deg are memory-heavy; with the
+                           default grid set only 025deg + 2deg are written)
     --swi-qm-by month|none separate quantiles per calendar month (default
                            month) or one distribution for the whole year
     --swi-ref-var NAME     variable in the reference files (default: the
@@ -220,10 +224,12 @@ OPTIONS
   outputs (per year, in $BASE/<channel>; channel = VAR for --stat mean,
   e.g. t2max for 2t --stat max, pr for tp; "dm" -> "day" for max/min/sum)
     era5_dm_<VAR>[_lev<L>]_<year>_<NTAG>_025deg.nc   0.25 deg (from native)
-    ..._<NTAG>.nc                                     0.05 deg (skip: --no-005)
-    ..._<TAG>_1deg.nc  ..._<TAG>_2deg.nc              coarse grids
-    ..._<NTAG>_025deg_<R>.nc  ..._<NTAG>_<R>.nc       regional 0.25/0.05 deg
-    ..._<TAG>_<R>_1deg.nc ..._<TAG>_<R>_2deg.nc       regional coarse (R in --regions)
+    ..._<TAG>_2deg.nc                                 2 deg coarse (default; 1deg
+                           and 0.05deg skipped unless --with-1deg / --with-005:
+    ..._<NTAG>.nc                                     0.05 deg, ..._<TAG>_1deg.nc 1 deg)
+    ..._<NTAG>_025deg_ger.nc  ..._<NTAG>_ger.nc       Germany 0.25/0.05 deg
+    ..._<TAG>_ger_2deg.nc                             Germany 2deg (4-16E, 46-56N)
+    ..._<TAG>_ger_1deg.nc                             Germany 1deg (--with-1deg)
     NTAG = remap<ERA5_NATIVE_REMAP>[_land]  (native-regrid products)
     TAG  = remapcon|remapbil[_land]         (coarse-grid products)
     with --interval n additionally: era5_<n>h_<VAR>... ("dm" -> "<n>h")
@@ -715,8 +721,8 @@ class Cfg:
     lsm_thr: float = 0.5
     remap: str = "con"           # coarse (lonlat -> lonlat) remap method
     native_remap: str = "bil"     # remap method of the native-regrid steps
-    no_005: bool = False
-    coarse_only: bool = True     # default: only 1deg/2deg products (--fine: all grids)
+    no_005: bool = True       # default: no 0.05deg products (--with-005 re-enables)
+    no_1deg: bool = True      # default: no 1deg products (--with-1deg re-enables)
     no_lowres: bool = False
     ger_only: bool = False
     regions: tuple = DEFAULT_REGIONS   # Germany crops (keys of REGIONS)
@@ -777,7 +783,9 @@ class Cfg:
  
     def coarse_grids(self) -> list:
         """coarse target grids [(product suffix, grid description), ...] enabled here"""
-        return [] if self.no_lowres else [("1deg", self.g1), ("2deg", self.g2)]
+        if self.no_lowres:
+            return []
+        return ([] if self.no_1deg else [("1deg", self.g1)]) + [("2deg", self.g2)]
  
  
 # --------------------------------------------------------------- land mask
@@ -875,9 +883,10 @@ class YearJob:
             sufs = [] if c.ger_only else ["025"] + ([] if c.no_005 else ["005"])
             sufs += [f"025{r}" for r in regs] + ([] if c.no_005 else [f"005{r}" for r in regs])
         if not c.no_lowres:
-            if not c.ger_only:
-                sufs += ["1deg", "2deg"]
-            sufs += [f"{r}{g}" for r in regs for g in ("1deg", "2deg")]
+            if c.no_1deg:
+                sufs += ["ger2deg"] if c.ger_only else ["2deg", "ger2deg"]
+            else:
+                sufs += ["ger1deg", "ger2deg"] if c.ger_only else ["1deg", "2deg", "ger1deg", "ger2deg"]
         return [self.prod_file(pid, s) for s in sufs]
  
     def tmp025(self, pid: str) -> Path:
@@ -1326,14 +1335,14 @@ class YearJob:
         else:
             for p in prods:
                 if c.ger_only:
-                    # build the product on the MARGIN of the fine intermediate
-                    # (union of the regions' box+3deg margins), remap ONCE to
-                    # the FULL 1deg/2deg targets (cell alignment matches a full
-                    # run), then crop every region from it
-                    todo = [(r, g, self.prod_file(p.id, f"{r}{g}"))
-                            for r in c.regions for g in ("1deg", "2deg")]
-                    if all(self.uptodate(f, p.expts) for _, _, f in todo):
-                        self.log(f"step 4/5: {p.id} regional coarse grids (exist and complete -- skipped)")
+                    # build the product on the box+3deg MARGIN of the fine
+                    # intermediate, remap to the FULL 1deg/2deg targets (cell
+                    # alignment matches a full run), then crop
+                    f1 = self.prod_file(p.id, "ger1deg") if not c.no_1deg else None
+                    f2 = self.prod_file(p.id, "ger2deg")
+                    done = [f for f in (f1, f2) if f is not None and self.uptodate(f, p.expts)]
+                    if len(done) == (2 if f1 is not None else 1):
+                        self.log(f"step 4/5: {p.id} Germany coarse grids (exist and complete -- skipped)")
                         continue
                     margin = union_box(REGIONS[r][1] for r in c.regions)
                     base = f"era5_{p.id}_{c.fstem}{c.levt}_{y}_{c.tag}"
@@ -1348,32 +1357,26 @@ class YearJob:
                              [src], tmpgm, self.pre)
                     if ok:
                         self.finish(tmpgm, log_size=False)
-                    okg = {g: ok and cdo(f"{p.id} remap to {g} (full grid)",
-                                         [f"remap{c.remap},{gd}"], [tmpgm], full[g], self.pre)
-                           for g, gd in (("1deg", c.g1), ("2deg", c.g2))}
-                    bad4 = False
-                    for r, g, f in todo:
-                        if self.uptodate(f, p.expts):
-                            continue
-                        if not (okg[g] and cdo(f"{p.id} {r} crop ({g})",
-                                               [f"sellonlatbox,{REGIONS[r][0]}"],
-                                               [full[g]], f, self.pre)):
-                            bad4 = True
-                        else:
-                            self.log(f"   {p.id} {r} {g}: {hsize(f)} {f}")
-                    for t in (tmpgm, *full.values()):
+                    ok1 = ok and (f1 is None or cdo(f"{p.id} remap to 1deg (full grid)",
+                                     [f"remap{c.remap},{c.g1}"], [tmpgm], t1full, self.pre))
+                    ok2 = ok and cdo(f"{p.id} remap to 2deg (full grid)",
+                                     [f"remap{c.remap},{c.g2}"], [tmpgm], t2full, self.pre)
+                    okc1 = ok1 and (f1 is None or cdo(f"{p.id} Germany crop (1deg)",
+                                       [f"sellonlatbox,{BOX}"], [t1full], f1, self.pre))
+                    okc2 = ok2 and cdo(f"{p.id} Germany crop (2deg)",
+                                       [f"sellonlatbox,{BOX}"], [t2full], f2, self.pre)
+                    for t in (tmpgm, t1full, t2full):
                         rm(t)
-                    if bad4:
-                        self.issue(f"step 4 failed ({p.id} regional coarse)")
-                else:
-                    if c.coarse_only:
-                        src = self.tmp025(p.id)
-                        if all(self.uptodate(self.prod_file(p.id, s), p.expts) for s in ("1deg", "2deg")):
-                            continue
+                    if not (okc1 and okc2):
+                        self.issue(f"step 4 failed ({p.id} Germany coarse)")
                     else:
-                        src = self.prod_file(p.id, "025") if c.no_005 else self.prod_file(p.id, "005")
-                    self.log(f"step 4/5: {p.id} remap to 1deg ({c.g1}) and 2deg ({c.g2}), "
-                             f"source {src.name}")
+                        if f1 is not None:
+                            self.log(f"   {p.id} ger: {hsize(f1)} {f1}")
+                        self.log(f"           {hsize(f2)} {f2}")
+                else:
+                    src = self.prod_file(p.id, "025") if c.no_005 else self.prod_file(p.id, "005")
+                    grids = ", ".join(f"{suf} ({g.name})" for suf, g in c.coarse_grids())
+                    self.log(f"step 4/5: {p.id} remap to {grids}, source {src.name}")
                     for suf, g in c.coarse_grids():
                         f = self.prod_file(p.id, suf)
                         if self.uptodate(f, p.expts):
@@ -1381,10 +1384,9 @@ class YearJob:
                         if not cdo(f"{p.id} remap to {suf}", [f"remap{c.remap},{g}"],
                                    [src], f, self.pre):
                             self.issue(f"step 4 failed ({p.id} {suf})")
-                    f1 = self.prod_file(p.id, "1deg")
-                    f2 = self.prod_file(p.id, "2deg")
-                    self.log(f"   {p.id}: {hsize(f1)} {f1}")
-                    self.log(f"        {hsize(f2)} {f2}")
+                    for suf, _g in c.coarse_grids():
+                        f = self.prod_file(p.id, suf)
+                        self.log(f"   {p.id} {suf}: {hsize(f)} {f}")
  
         # ---- step 5/5: regional crops (REGIONS). Crops come from the
         # corresponding grid files (values identical over the box), not from
@@ -1396,19 +1398,18 @@ class YearJob:
             self.log("step 5/5: regional crops ("
                      + ", ".join(f"{r} {REGIONS[r][0]}" for r in c.regions) + ")")
             for p in prods:
-                for r in c.regions:
-                    pairs = [] if c.coarse_only else [(f"025{r}", "025")]
-                    if not c.no_005 and not c.coarse_only:
-                        pairs.append((f"005{r}", "005"))
-                    if not c.no_lowres:
-                        pairs += [(f"{r}1deg", "1deg"), (f"{r}2deg", "2deg")]
-                    for suf, base_suf in pairs:
-                        f = self.prod_file(p.id, suf)
-                        if self.uptodate(f, p.expts):
-                            continue
-                        if not cdo(f"{p.id} {r} crop ({suf})", [f"sellonlatbox,{REGIONS[r][0]}"],
-                                   [self.prod_file(p.id, base_suf)], f, self.pre):
-                            self.issue(f"step 5 failed ({p.id} {suf})")
+                pairs = [("025ger", "025")]
+                if not c.no_005:
+                    pairs.append(("005ger", "005"))
+                if not c.no_lowres:
+                    pairs += ([] if c.no_1deg else [("ger1deg", "1deg")]) + [("ger2deg", "2deg")]
+                for suf, base_suf in pairs:
+                    f = self.prod_file(p.id, suf)
+                    if self.uptodate(f, p.expts):
+                        continue
+                    if not cdo(f"{p.id} Germany crop ({suf})", [f"sellonlatbox,{BOX}"],
+                               [self.prod_file(p.id, base_suf)], f, self.pre):
+                        self.issue(f"step 5 failed ({p.id} {suf})")
  
         if dry():
             self.log(f"DRY: {_DRY_N[0] - n_dry0} cdo command(s) planned for this year "
@@ -1693,10 +1694,12 @@ def parse_args() -> tuple:
     ap.add_argument("--lsm-threshold", type=float, default=0.5)
     ap.add_argument("--remapbil", action="store_true")
     ap.add_argument("--remapcon", action="store_true")
-    ap.add_argument("--fine", action="store_true",
-                    help="also write the fine products (0.25deg, 0.05deg unless --no-005); "
-                         "default: only the coarse 1deg/2deg products")
-    ap.add_argument("--no-005", dest="no_005", action="store_true")
+    ap.add_argument("--no-005", dest="no_005", action="store_true", default=True,
+                    help="accepted for compatibility; 0.05deg is skipped by default")
+    ap.add_argument("--with-005", dest="no_005", action="store_false",
+                    help="also produce the 0.05deg products (default: skipped)")
+    ap.add_argument("--with-1deg", dest="no_1deg", action="store_false", default=True,
+                    help="also produce the 1deg products (default: skipped, only 2deg)")
     ap.add_argument("--no-lowres", dest="no_lowres", action="store_true")
     ap.add_argument("--level", default="", metavar="V",
                     help="select one pressure level (pl variables, e.g. 500)")
@@ -1709,7 +1712,7 @@ def parse_args() -> tuple:
                          "(placeholders {year} {res} {ger} {suffix})")
     ap.add_argument("--swi-qm-cal", default="", metavar="YEARS",
                     help="calibration years (default: the run's years)")
-    ap.add_argument("--swi-qm-res", default="1deg,2deg", metavar="LIST",
+    ap.add_argument("--swi-qm-res", default="2deg", metavar="LIST",
                     help="grids to map: 025deg,005deg,1deg,2deg (default 1deg,2deg)")
     ap.add_argument("--swi-qm-by", choices=("month", "none"), default="month")
     ap.add_argument("--swi-ref-var", default="", metavar="NAME")
@@ -1895,10 +1898,10 @@ def parse_args() -> tuple:
         if bad or not swi_res:
             die(f"invalid --swi-qm-res {a.swi_qm_res} (choose from {','.join(QM_RES)})")
         for r in swi_res:
-            if r in ("025deg", "005deg") and not a.fine:
-                die(f"--swi-qm-res {r}: fine products are only written with --fine")
-            if (r == "005deg" and a.no_005) or (r in ("1deg", "2deg") and a.no_lowres):
-                die(f"--swi-qm-res {r} is not produced in this run (--no-005 / --no-lowres)")
+            if (r == "005deg" and a.no_005) or (r == "1deg" and (a.no_1deg or a.no_lowres)) \
+               or (r == "2deg" and a.no_lowres):
+                die(f"--swi-qm-res {r} is not produced in this run "
+                    "(--no-005/--with-005, 1deg default off, --no-lowres)")
         if not a.dry_run:
             try:
                 import numpy, netCDF4  # noqa: F401
@@ -1916,9 +1919,9 @@ def parse_args() -> tuple:
         lev_type=lev_type, in_main=in_main, in_alt=in_alt, era5t_dir=era5t_dir,
         grid_dir=grid_dir, g025=g025, level=a.level, allow_partial=a.allow_partial,
         land_only=a.land_only, lsm_file=lsm_file, lsm_var=a.lsm_var, lsm_thr=a.lsm_threshold,
-        remap=remap, native_remap=native_remap, no_005=a.no_005 or not a.fine,
-        no_lowres=a.no_lowres, coarse_only=not a.fine,
-        ger_only=a.germany_only, regions=regions, daily_only=a.daily_only, stat=stat, channel=channel,
+        remap=remap, native_remap=native_remap, no_005=a.no_005, no_1deg=a.no_1deg,
+        no_lowres=a.no_lowres,
+        ger_only=a.germany_only, daily_only=a.daily_only, stat=stat, channel=channel,
         comps=DERIVED.get(var, ()),
         subdaily=a.subdaily, interval_h=a.interval,
         force=a.force, keep_tmp=a.keep_intermediate, heavy_par=a.parallel_heavy,
@@ -1954,8 +1957,7 @@ def main() -> int:
     log(f"  options   : native-regrid=remap{cfg.native_remap} (inline setgridtype,regular on the "
         f"raw GRIB)  coarse-regrid=remap{cfg.remap}  land_only={cfg.land_only} "
         f"stat={cfg.stat} channel={cfg.channel} daily_only={cfg.daily_only} subdaily={cfg.subdaily} interval={cfg.interval_h} ger_only={cfg.ger_only} "
-        f"regions={','.join(cfg.regions)} "
-        f"force={cfg.force} coarse_only={cfg.coarse_only} no_005={cfg.no_005} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
+        f"force={cfg.force} no_005={cfg.no_005} no_1deg={cfg.no_1deg} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
         f"allow_partial={cfg.allow_partial} min_res={MIN_RES_H}h "
         f"zip={os.environ.get('ERA5_ZIP') or 'off'} heavy={cfg.heavy_par or 'unlimited'}")
     log(f"  input dirs: {cfg.in_main} | {cfg.in_alt}")
