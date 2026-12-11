@@ -66,7 +66,7 @@ REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
 DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
-DEFAULT_VARS+="tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
 

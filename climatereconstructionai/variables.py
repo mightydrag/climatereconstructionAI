@@ -24,9 +24,13 @@ Fields per key (the key is the folder name of the files, e.g. cerra_data/t2m/):
              | None (static field, or not taken from MPI)
   era5       training source is ERA5 instead of CERRA (input variables only):
                var    ERA5 short name as in pre_process_era5.py (q, t, ...)
-               level  pressure level [hPa]    tag  coarse product tag
+               level  pressure level [hPa] (x 100 = Pa in the file name)
+               tag    coarse product tag
                                               (default remapcon = no land mask)
-             cerra_experiment_config reads era5_dm_* files (see ERA5_NC_TPL there)
+               prefix file prefix: dm (daily mean, default) | day (--stat max/min/sum)
+               name   netCDF variable in the file (default: var)
+             files: {era5_root}/{var}/era5_{prefix}_{var}[_lev<L in Pa>]_<year>_{tag}_<reg>_2deg.nc
+             (see ERA5_SOURCE_TPL in cerra_experiment_config)
   note       why a variable has no MPI source
 
 Command line (no package import, prints for shell scripts):
@@ -147,6 +151,47 @@ VARIABLES = {
     "vtso": dict(short="voltso", qdm=None, mpi=None, note="static, from CERRA"),
 }
 
+# ---- ERA5 twins of the CERRA predictors: <key>_era5 ---------------------------------
+# Same quantity, MPI source and QDM type as the CERRA key, but the training
+# predictor is the 2 deg product of input/slurm-scripts/pre_process_era5.py.
+# Inputs only (CERRA stays the target). Short name <CERRA short>_era5, so ERA5
+# and CERRA predictors can be mixed in one run. The pre_process_era5.py call
+# that makes each product is given in the comment.
+# Coarse product tag of the surface fields: "remapcon" (default, no --land-only)
+# or "remapcon_land" if they were processed with --land-only. Upper-air fields
+# are always taken without land mask.
+ERA5_SURFACE_TAG = "remapcon"
+_S = dict(tag=ERA5_SURFACE_TAG)
+ERA5_TWINS = {
+    # surface
+    "t2m":      dict(var="2t", **_S),                    # 2t
+    "t2max":    dict(var="t2max", prefix="day", **_S),   # 2t --stat max
+    "t2min":    dict(var="t2min", prefix="day", **_S),   # 2t --stat min
+    "dewpoint": dict(var="2d", **_S),                    # 2d
+    "mslp":     dict(var="msl", **_S),                   # msl
+    "u":        dict(var="10u", **_S),                   # 10u
+    "v":        dict(var="10v", **_S),                   # 10v
+    "tp":       dict(var="tp", prefix="day", **_S),      # tp --stat sum  (mm/day, as CERRA)
+    # pressure levels
+    "t850": dict(var="t", level=850), "t700": dict(var="t", level=700),    # t --level 850|700
+    "rh850": dict(var="r", level=850), "rh700": dict(var="r", level=700),  # r --level ...
+    "u850": dict(var="u", level=850), "u700": dict(var="u", level=700),    # u --level ...
+    "v850": dict(var="v", level=850), "v700": dict(var="v", level=700),    # v --level ...
+    "geopot700": dict(var="z", level=700),               # z --level 700  (m2 s-2, as CERRA)
+    "geopot500": dict(var="z", level=500),               # z --level 500
+}
+for _k, _e in ERA5_TWINS.items():
+    _v = VARIABLES[_k]
+    VARIABLES[_k + "_era5"] = dict(short=_v["short"] + "_era5", qdm=_v["qdm"],
+                                   mpi=_v["mpi"], era5=_e)
+del _k, _e, _v, _S
+
+
+def era5_twin(keys):
+    """CERRA keys -> their ERA5 twins where one exists (q850/q700 and static
+    fields stay as they are): era5_twin(["t2m", "q850"]) -> ["t2m_era5", "q850"]."""
+    return [k + "_era5" if k in ERA5_TWINS else k for k in keys]
+
 
 # ------------------------------------------------------------------ helpers ---
 def cerra_config():
@@ -162,7 +207,7 @@ def era5_source(key):
     e = VARIABLES.get(key, {}).get("era5")
     if not e:
         return None
-    return dict(tag="remapcon", **e)
+    return {"tag": "remapcon", "prefix": "dm", "name": e["var"], **e}
 
 
 def mpi_daily():
@@ -233,7 +278,7 @@ def check():
         if e is not None:
             if not isinstance(e, dict) or not e.get("var"):
                 raise ValueError("{}: era5 needs at least var".format(key))
-            unknown = set(e) - {"var", "level", "tag"}
+            unknown = set(e) - {"var", "level", "tag", "prefix", "name"}
             if unknown:
                 raise ValueError("{}: unknown era5 fields {}".format(key, sorted(unknown)))
 

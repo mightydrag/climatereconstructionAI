@@ -139,7 +139,10 @@ def _load_variables_table():
 
 
 # key -> dict(short, [other], [as_target]); edit climatereconstructionai/variables.py
-VARIABLES = _load_variables_table().cerra_config()
+_VARTAB = _load_variables_table()
+VARIABLES = _VARTAB.cerra_config()
+# CERRA input keys -> their ERA5 twins (<key>_era5, variables.py ERA5_TWINS)
+era5_twin = _VARTAB.era5_twin
  
 # ---- input groups (just lists, combine with +) ----
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
@@ -281,6 +284,20 @@ MODEL_DEFAULTS = {
 # writes all but orography)
 TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
+# ---- shared settings of the new-domain experiments (section 3, "new domains") ----
+NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
+# asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
+ASYM = dict(input_grid="native", static=TERRAIN_STATIC, asymmetric=True,
+            asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
+# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
+VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
+                       dewpoint_depression="dewpoint,2tmax,2tmin")
+# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
+VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
+                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                "geopot700", "geopot500", "mslp"]
+
 
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
@@ -401,8 +418,7 @@ EXPERIMENTS = {
     "t2max-ceu-daily-w0":       exp("t2max", THERMO, box="ceu", method="l1", window=(0, 0)),
  
     # Model B: precipitation, hurdle-gamma with ensemble sampling
-    "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    # (tp-ger-daily-hurdle and tp-ger-daily-hurdle-upper-atmo: Germany box section)
     "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS,          box="ceu", method="hurdle", window=(1, 1)),
  
     # Model C: root-zone soil moisture, causal window (past week)
@@ -437,6 +453,38 @@ EXPERIMENTS = {
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
        for bx in ("ger16", "ger32")},
+
+    # ---------------- new domains: ger16 / ger32, loss on all land of the box ----------------
+    # The MPI-GE-ready set (every input has a daily MPI-ESM1-2-LR source in
+    # variables.py); one entry per box in NEW_BOXES. The VPD run with the
+    # symmetric CRAINet is vpd-{box}-daily-joint-upper-atmo-q-boxland above.
+    # Tmax, Tmin, Td: asymmetric U-Net counterpart, q850/q700 instead of rh aloft
+    **{f"vpd-{bx}-daily-joint-asym-q-vpdloss-boxland":
+        exp(["t2max", "t2min", "dewpoint"],
+            ["t2max", "t2min", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"],
+            box=bx, method="l1", window=(1, 1), steady_region="boxland",
+            **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+       for bx in NEW_BOXES},
+    # T, Td: Gaussian head, Td <= T by construction, asymmetric U-Net, q aloft
+    **{f"t2m-td-{bx}-daily-gauss-asym-q-boxland":
+        exp(["t2m", "dewpoint"],
+            ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"],
+            box=bx, method="gauss", window=(1, 1), steady_region="boxland",
+            dewpoint_depression="dewpoint,2t", **ASYM)
+       for bx in NEW_BOXES},
+    # tp: hurdle-gamma, upper-air predictors only (no tp input), monthly local norm
+    **{f"tp-{bx}-daily-hurdle-asym-localnorm-boxland":
+        exp("tp", UPPER_AIR_PR, box=bx, method="hurdle", window=(1, 1),
+            steady_region="boxland", hurdle_head="features", local_norm="monthly",
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
+       for bx in NEW_BOXES},
+    # rzwc: rolling precipitation sums and T / RH means, soil statics, symmetric CRAINet
+    **{f"rzwc-{bx}-daily-sums-boxland":
+        exp("rzwc", ["tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
+            box=bx, static=SOIL_STATIC, method="l1_style", window=(2, 0),
+            steady_region="boxland")
+       for bx in NEW_BOXES},
+
     # local predictor standardisation (--local-norm monthly), targets unchanged
     "vpd-ger-daily-joint-upper-atmo-localnorm":
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
@@ -602,8 +650,51 @@ EXPERIMENTS = {
     "relative_humidity-single": exp("relative_humidity", ["relative_humidity"], box="ger005", static=[]),
     "tp-single":                exp("tp", ["tp"], box="ger005", static=[], var_defaults=False),
 }
- 
- 
+
+
+# ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
+# The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
+# variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
+# rzwc has no ERA5 version: its rolling inputs have no ERA5 twins yet.
+def era5_version(cfg):
+    """Copy of an experiment whose inputs are their ERA5 twins."""
+    return dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+
+
+ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
+    "vpd-{bx}-daily-joint-upper-atmo-q-boxland",
+    "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",
+    "t2m-td-{bx}-daily-gauss-asym-q-boxland",
+    "tp-{bx}-daily-hurdle-asym-localnorm-boxland",
+)]
+EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
+
+
+# ---- short smoke tests: same data/model/loss, only a few thousand iterations ----
+# Checks that files, masks, inputs and the loss run end to end (train -> best.pth
+# -> eval) before the full run. Own key -> own run name, the full runs are untouched.
+# Early stopping (25 checks x log_interval) cannot fire before max_iter.
+SMOKE_FLAGS = dict(max_iter=2000, log_interval=100, save_model_interval=500, n_iters_val=5)
+SMOKE_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
+    "vpd-{bx}-daily-joint-upper-atmo-q-boxland",    # Tmax, Tmin, Td (CRAINet)
+    "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",  # Tmax, Tmin, Td (asymmetric)
+    "t2m-td-{bx}-daily-gauss-asym-q-boxland",       # T, Td
+    "tp-{bx}-daily-hurdle-asym-localnorm-boxland",  # tp
+    "rzwc-{bx}-daily-sums-boxland",                 # rzwc
+)]
+SMOKE_OF += [f"{k}-era5" for k in ERA5_OF]          # the ERA5-predictor versions
+
+
+def smoke(cfg, **flags):
+    """Copy of an experiment with the SMOKE_FLAGS (plus flags) on top of its model flags."""
+    c = dict(cfg)
+    c["model"] = {**cfg.get("model", {}), **SMOKE_FLAGS,
+                  **{k.replace("-", "_"): v for k, v in flags.items()}}
+    return c
+
+
+EXPERIMENTS.update({f"{k}-smoke": smoke(EXPERIMENTS[k]) for k in SMOKE_OF})
+
 EXPERIMENTS = expand_replicas(EXPERIMENTS)
 
 
@@ -694,7 +785,7 @@ NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700"
 # ---- ERA5 inputs (variables with an `era5` source in variables.py) ----
 # CERRA has no specific humidity on pressure levels, so q850/q700 are trained
 # from ERA5 (MPI-GE supplies hus at inference). The 2 deg product of
-# pre_process_era5.py ("source", e.g. era5_data/q/era5_dm_q_lev850_1985_remapcon_ger16_2deg.nc)
+# pre_process_era5.py ("source", e.g. era5_data/q/era5_dm_q_lev85000_1985_remapcon_ger16_2deg.nc)
 # is turned into the same two layouts as the CERRA inputs, with the variable
 # renamed to its short name:
 #   filled : 2a_grid_change_cerra_ger.py (ERA5_VARS) -- the identical block fill
@@ -708,6 +799,11 @@ ERA5_NC_TPL = {
     "native_input": "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{res_sfx}_nnfill.nc",
     "native_mask":  "{mask_folder}/era5_dm_{var}_{year}{reg_sfx}_filled_mask{res_sfx}.nc",
 }
+# The pre_process_era5.py product actually read: era5_dm_* for daily means,
+# era5_day_* for --stat max/min/sum (prefix in the era5 entry of variables.py).
+# Kept apart from ERA5_NC_TPL["source"] (hash only, unchanged) so the run names
+# of the existing q850/q700 experiments stay the same.
+ERA5_SOURCE_TPL = "{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}{reg_sfx}{res_sfx}.nc"
 
 # Former sub-daily templates. NOT used for any file -- they only enter the hash
 # so that run names of experiments created before the sub-daily removal stay
@@ -800,9 +896,9 @@ def ordered_inputs(cfg):
 
 
 def era5_spec(var):
-    """ERA5 source of an input variable (dict var/level/tag) or None (CERRA)."""
+    """ERA5 source of an input variable (dict var/level/tag/prefix/name) or None (CERRA)."""
     e = VARIABLES.get(var, {}).get("era5")
-    return dict(tag="remapcon", **e) if e else None
+    return {"tag": "remapcon", "prefix": "dm", "name": e["var"], **e} if e else None
 
 
 def era5_vars(cfg):
@@ -811,13 +907,15 @@ def era5_vars(cfg):
 
 def era5_ctx(ctx, var):
     e = era5_spec(var)
-    return dict(ctx, era5_root=era5_root, evar=e["var"], etag=e["tag"],
-                elev=f"_lev{e['level']}" if e.get("level") else "")
+    return dict(ctx, era5_root=era5_root, evar=e["var"], etag=e["tag"], eprefix=e["prefix"],
+                # level in hPa in variables.py, in Pa in the file names
+                # (pre_process_era5.py was run with --level 85000 etc.)
+                elev=f"_lev{int(e['level']) * 100}" if e.get("level") else "")
 
 
 def era5_source_file(ctx, var, year):
     """pre_process_era5.py 2 deg product of an ERA5 input variable"""
-    return ERA5_NC_TPL["source"].format(**era5_ctx(ctx, var), var=var, year=year)
+    return ERA5_SOURCE_TPL.format(**era5_ctx(ctx, var), var=var, year=year)
 
 
 def input_file(ctx, cfg, var, year):
@@ -851,7 +949,7 @@ def native_prep_commands(key, cfg):
             e = era5_spec(var)
             if e:
                 src = era5_source_file(ctx, var, year)
-                prep = f"-chname,{e['var']},{var_names[var]} -setmisstonn"
+                prep = f"-chname,{e['name']},{var_names[var]} -setmisstonn"
             else:
                 src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
                 prep = "setmisstonn"
@@ -1084,7 +1182,13 @@ def experiment_fingerprint(key, cfg):
     if era5_vars(cfg):
         spec["era5_tpl"] = ERA5_NC_TPL
         spec["era5_root"] = era5_root
-        spec["era5_vars"] = {v: era5_spec(v) for v in era5_vars(cfg)}
+        # prefix/name only when they differ from their defaults, so the run names
+        # of experiments made before these fields existed stay the same
+        spec["era5_vars"] = {
+            v: {f: x for f, x in era5_spec(v).items()
+                if not (f == "prefix" and x == "dm")
+                and not (f == "name" and x == era5_spec(v)["var"])}
+            for v in era5_vars(cfg)}
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
  

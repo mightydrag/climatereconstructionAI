@@ -31,6 +31,18 @@ the names notebooks/cerra_experiment_config.py expects (ERA5_NC_TPL).
 Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
 steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
 
+MODE = "masks" writes ONLY the mask files (no blocky data), for the variables
+in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
+  "high"   (0.1 deg, HIGH_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{high_res}.nc,
+           the steady masks mask/cerra_dm_{var}{reg}[_boxland]_steady_mask{high_res}.nc
+           and mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc -- targets,
+           static fields (orography: YEARS = 2005) and the inputs of the filled runs
+  "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
+           and mask/era5_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc -- the inputs
+           of the native / asymmetric runs (input_grid="native")
+The filled masks are all ones on the grid and time axis of the product; the
+steady masks carry the land / Germany / elevation selection.
+
 Edit the SETTINGS block below, then run:
 
     python3 notebooks/2a_grid_change_cerra_ger.py
@@ -150,10 +162,25 @@ GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (firs
 BASE = Path("/work/uo1075/u244085/cerra_data")
 # ERA5 inputs: products of input/slurm-scripts/pre_process_era5.py (its ERA5_BASE)
 ERA5_BASE = Path("/work/uo1075/u244085/era5_data")
-ERA5_VARS = []                   # e.g. ["q850", "q700"] (filled pipeline only)
+# ERA5 inputs to block-fill (MODE filled/both) or to mask (MODE masks): keys
+# with an era5 source in climatereconstructionai/variables.py -- q850/q700 and
+# the ERA5 twins <key>_era5 of the CERRA predictors (ERA5_TWINS there). The
+# variables.py entry names the pre_process_era5.py product each one is read from.
+ERA5_VARS = [
+    "q850", "q700",
+    # surface
+    "t2m_era5", "t2max_era5", "t2min_era5", "dewpoint_era5", "mslp_era5",
+    "u_era5", "v_era5",
+    # "tp_era5",                   # not an input of the current experiments
+    # pressure levels
+    "t850_era5", "t700_era5", "rh850_era5", "rh700_era5",
+    "u850_era5", "u700_era5", "v850_era5", "v700_era5",
+    "geopot700_era5", "geopot500_era5",
+]
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
 
-MODE = "filled"                    # "single", "filled" or "both"
+MODE = "filled"                    # "single", "filled", "both" or "masks" (masks only)
+MASK_GRIDS = ("high", "coarse")  # MODE "masks": 0.1 deg ("high") and/or 2 deg ("coarse")
 PLOT = False                     # quick-look plots of mask / steady mask
 ISOLATE = True                   # run each (var, year) in a forked child process:
                                  # all its memory goes back to the OS when it exits
@@ -471,6 +498,66 @@ def run_filled(var, var_file, year):
 
 
 # =========================================================
+# Masks only (MODE = "masks")
+# =========================================================
+def write_ones_mask(template, name, path):
+    """all-ones int8 mask on the grid and time axis of template"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    xr.ones_like(template, dtype="int8").rename(name).to_netcdf(
+        path, encoding={name: MASK_ENC})
+    return path
+
+
+def run_masks(var, var_file, year):
+    """filled mask (0.1 and/or 2 deg) and steady masks of one CERRA (var, year)"""
+    var_path = "uv" if var in ("u", "v") else var
+    written = []
+    if "high" in MASK_GRIDS:
+        original_data = open_filled_hr(var, var_file, year)
+        written.append(write_ones_mask(
+            original_data, var_file,
+            BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"))
+        ensure_filled_steady(var, var_file, year, original_data)   # once per var
+        del original_data
+    if "coarse" in MASK_GRIDS:
+        coarse_file = BASE / var_path / f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
+        if coarse_file.exists():
+            with xr.open_dataset(coarse_file) as ds:
+                coarse = ds[var_file].load()
+            written.append(write_ones_mask(
+                coarse, var_file,
+                BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"))
+        else:   # static fields have no coarse product: nothing to mask there
+            print(f"masks: no coarse file {coarse_file.name}, 2 deg mask skipped")
+    print(f"masks: var {var} year {year} done ({', '.join(p.name for p in written)})")
+
+
+def run_masks_era5(var, year):
+    """all-ones masks of one ERA5 input (var, year): on the 0.1 deg grid of the
+    region (filled runs) and/or on its own 2 deg grid (native runs)"""
+    e, short = era5_spec(var)
+    src = era5_source_file(var, year)
+    with xr.open_dataset(src) as ds:
+        want = e.get("name", e["var"])
+        name = want if want in ds.data_vars else next(
+            v for v in ds.data_vars if {"lat", "lon"} <= set(ds[v].dims))
+        coarse = ds[name].load()
+    if "lev" in coarse.dims or "plev" in coarse.dims:
+        coarse = coarse.squeeze(drop=True)
+    written = []
+    if "high" in MASK_GRIDS:
+        hr = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
+        written.append(write_ones_mask(
+            to_time(hr, coarse), short,
+            BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"))
+    if "coarse" in MASK_GRIDS:
+        written.append(write_ones_mask(
+            coarse, short,
+            BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"))
+    print(f"masks ERA5: var {var} year {year} done ({', '.join(p.name for p in written)})")
+
+
+# =========================================================
 # Pipeline 3: ERA5 inputs (ERA5_VARS), filled like pipeline 2
 # =========================================================
 _ERA5_SPECS = None
@@ -500,9 +587,10 @@ def era5_spec(var):
 
 def era5_source_file(var, year):
     e, _ = era5_spec(var)
-    lev = f"_lev{e['level']}" if e.get("level") else ""
+    # level in hPa in variables.py, in Pa in the pre_process_era5.py file names
+    lev = f"_lev{int(e['level']) * 100}" if e.get("level") else ""
     return (ERA5_BASE / e["var"]
-            / f"era5_dm_{e['var']}{lev}_{year}_{e['tag']}{REG}{COARSE_RES}.nc")
+            / f"era5_{e.get('prefix', 'dm')}_{e['var']}{lev}_{year}_{e['tag']}{REG}{COARSE_RES}.nc")
 
 
 def run_filled_era5(var, year):
@@ -512,7 +600,8 @@ def run_filled_era5(var, year):
     e, short = era5_spec(var)
     src = era5_source_file(var, year)
     with xr.open_dataset(src) as ds:
-        name = e["var"] if e["var"] in ds.data_vars else next(
+        want = e.get("name", e["var"])
+        name = want if want in ds.data_vars else next(
             v for v in ds.data_vars if {"lat", "lon"} <= set(ds[v].dims))
         coarse_data = normalize_lon(ds[name].load())
     if "lev" in coarse_data.dims or "plev" in coarse_data.dims:
@@ -541,7 +630,8 @@ def run_filled_era5(var, year):
 
 
 def _run_era5_in_child(var, year):
-    p = mp.get_context("fork").Process(target=run_filled_era5, args=(var, year))
+    target = run_masks_era5 if MODE == "masks" else run_filled_era5
+    p = mp.get_context("fork").Process(target=target, args=(var, year))
     p.start()
     p.join()
     if p.exitcode != 0:
@@ -550,13 +640,15 @@ def _run_era5_in_child(var, year):
 
 def run_all_era5():
     """filled ERA5 inputs of every variable in ERA5_VARS for its years"""
-    if MODE not in ("filled", "both"):
+    if MODE not in ("filled", "both", "masks"):
         return
     for var in ERA5_VARS:
         era5_spec(var)                        # fail early on an unknown variable
         for year in years_for(var):
             if ISOLATE:
                 _run_era5_in_child(var, year)
+            elif MODE == "masks":
+                run_masks_era5(var, year)
             else:
                 run_filled_era5(var, year)
             free_memory()
@@ -594,6 +686,8 @@ def run_year(var, var_file, year):
         results = run_single(var, var_file, year)
     if MODE in ("filled", "both"):
         results = run_filled(var, var_file, year)
+    if MODE == "masks":
+        run_masks(var, var_file, year)
     return results
 
 
@@ -630,7 +724,7 @@ def _run_task(i, task, n_tasks, keep_last, default_sfx):
     var, var_file, year = task
     ADD_SFX = sfx_d01(ADD_SFX_VAR.get(var, default_sfx))
     is_last = i == n_tasks - 1
-    if MODE in ("filled", "both"):
+    if MODE in ("filled", "both") or (MODE == "masks" and "high" in MASK_GRIDS):
         # built in the parent so forked children inherit it (written once)
         ensure_filled_steady(var, var_file, year)
     last = None
