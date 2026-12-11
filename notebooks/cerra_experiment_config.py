@@ -46,7 +46,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    INPUTS   list of VARIABLES keys
     box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
                    a box entry may set high_res (fine-grid suffix of its products,
-                   e.g. "0125deg") besides reg / steady_region / dataset_name
+                   e.g. "0125deg") and d01=True (products of the direct native ->
+                   0.1 deg route, names remapcon_d01_...) besides reg /
+                   steady_region / dataset_name
     window         (days before, days after) -> --lstm-steps; None = no temporal window
     static         static fields, default ["orography"]
                    Inputs with an `era5` source in variables.py (q850, q700) are
@@ -180,12 +182,16 @@ BOXES = {
     # and of pre_process_era5.py. Loss on land in Germany by default,
     # steady_region="boxland" -> all land of the box. batch_size: first guess
     # from the pixel count (ceu 160 x 240 runs with 32), tune to the GPU memory
-    "ger16":  dict(reg="ger16", dataset_name="cerra_ger16_01_mult_file", batch_size=32),
+    # d01: products of the direct native -> 0.1 deg route (the default of the
+    # preprocessing script): file suffixes remapcon_d01_..., see d01_other()
+    "ger16":  dict(reg="ger16", dataset_name="cerra_ger16_01_mult_file", batch_size=32,
+                   d01=True),
     # 32 x 32 deg Central Europe box, same centre as ger16, cell edges 6W-26E,
     # 35-67N, 0.1 deg (320 x 320 = 16 x 16 coarse 2 deg cells); region ger32 of
     # the same scripts. Much sea (North Sea, Baltic, Mediterranean, Biscay):
     # all-sea 2 deg cells are missing in the land-only products
-    "ger32":  dict(reg="ger32", dataset_name="cerra_ger32_01_mult_file", batch_size=8),
+    "ger32":  dict(reg="ger32", dataset_name="cerra_ger32_01_mult_file", batch_size=8,
+                   d01=True),
 }
  
 # ---- 2c. METHODS (downscaling method = loss setup) ---------------------------
@@ -304,6 +310,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         "box": box,
         "method": method,
     }
+    if b.pop("d01", False):
+        cfg["d01"] = True                   # products of the direct native -> 0.1 deg route
     box_high_res = b.pop("high_res", None)
     if box_high_res and box_high_res != high_res:
         cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
@@ -735,12 +743,26 @@ def cfg_reg(cfg):
     return (cfg or {}).get("reg", reg)
  
  
+def d01_other(o):
+    """Processing suffix of the direct native -> 0.1 deg route of
+    pre_process_cerra_indv_years_with_sub.py (its default): _d01 follows the
+    remap tag, e.g. remapcon_land_thr0.5 -> remapcon_d01_land_thr0.5,
+    remapcon_s1bil_land_thr0.5 -> remapcon_s1bil_d01_land_thr0.5."""
+    if not o or "_d01" in o or not o.startswith("remap"):
+        return o
+    head, sep, tail = o.partition("_land")
+    return f"{head}_d01{sep}{tail}"
+
+
 def cfg_other(cfg, var=None):
-    """Processing suffix: per-variable override, else experiment's, else global."""
+    """Processing suffix: per-variable override, else experiment's, else global;
+    with "d01" (box setting) in its direct-route form."""
     cfg = cfg or {}
     if var is not None and var in (cfg.get("other_vars") or {}):
-        return cfg["other_vars"][var]
-    return cfg.get("other", other)
+        o = cfg["other_vars"][var]
+    else:
+        o = cfg.get("other", other)
+    return d01_other(o) if cfg.get("d01") else o
  
 
 def cfg_targets(cfg, key):
@@ -754,6 +776,7 @@ def cfg_context(cfg):
     ctx["reg"] = cfg_reg(cfg)
     ctx["reg_sfx"] = _sfx(ctx["reg"])
     ctx["other_sfx"] = _sfx(cfg_other(cfg))
+    ctx["d01"] = bool((cfg or {}).get("d01"))
     if (cfg or {}).get("high_res"):
         ctx["high_res_sfx"] = _sfx(cfg["high_res"])
     return ctx
@@ -764,7 +787,8 @@ def is_native(cfg):
 
 
 def native_ctx(ctx, var):
-    return dict(ctx, native_sfx=_sfx(NATIVE_OTHER.get(var, other)))
+    o = NATIVE_OTHER.get(var, other)
+    return dict(ctx, native_sfx=_sfx(d01_other(o) if ctx.get("d01") else o))
 
 
 def ordered_inputs(cfg):
@@ -1051,6 +1075,8 @@ def experiment_fingerprint(key, cfg):
         spec["steady_region"] = cfg["steady_region"]
     if cfg.get("high_res"):
         spec["high_res"] = cfg["high_res"]
+    if cfg.get("d01"):
+        spec["d01"] = True
     if is_native(cfg):
         spec["input_grid"] = "native"
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}

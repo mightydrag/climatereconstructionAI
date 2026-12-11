@@ -16,8 +16,10 @@ plus a Germany crop.  Python port of pre_process_cerra_indv_years.sh.
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,dewpoint --land-only \
                      --germany-only --regions ger --no-005deg --no-lowres
                                    (only *_ger_01deg, from the *_ger_01deg sources)
-    process_cerra.py t2m 1985-2025 --direct-01deg --land-only --daymax --daymin
-                                   (native -> 0.1deg directly, no 0.05deg at all)
+    process_cerra.py t2m 1985-2025 --land-only --daymax --daymin
+                                   (default: native -> 0.1deg directly, no 0.05deg)
+    process_cerra.py t2m 1985-2025 --via-005deg --land-only
+                                   (old route: native -> 0.05deg -> 0.1/1/2deg)
     process_cerra.py --mask-only [options]          (VAR/years optional here)
  
     <years>   2020 | 2020 2021 | 2020,2022-2024   (ranges may be reversed)
@@ -244,7 +246,8 @@ OPTIONS
                                0.1deg products from the 0.05deg products
                                (no native remap).
     --01deg                    accepted for old job scripts; no-op (default).
-    --direct-01deg             the finest grid is 0.1deg: step 1 remaps the
+    --direct-01deg             DEFAULT (explicit flag kept for old job
+                               scripts). The finest grid is 0.1deg: step 1 remaps the
                                NATIVE grid directly to 0.1deg (no 0.05deg
                                intermediate, no 0.05deg products), the land
                                (and orography) mask is built on 0.1deg, and
@@ -259,6 +262,12 @@ OPTIONS
                                mostly at coasts (mask made on 0.1deg).
                                Needs europe_01deg.txt; not with --no-01deg.
                                With --vpd-from-daily: reads the _d01 sources.
+    --via-005deg               the previous default route: native -> 0.05deg
+                               (step 1), 0.1/1/2deg remapped from the 0.05deg
+                               products, masks on 0.05deg, names WITHOUT _d01
+                               (re-runs / extensions of existing 0.05deg-route
+                               data). Implied by --no-01deg and by --no-005deg
+                               (--vpd-from-daily) unless --direct-01deg is given.
     --remapbil                 bilinear interpolation instead of remapcon.
     --remapcon                 remapcon (default; --remapbil wins if both).
     --step1-remapbil           use remapbil ONLY for step 1 (native ->
@@ -487,10 +496,11 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
      series -- usually what you want for fields like peak temperature.
      Likewise the 0.05deg max/min are taken from the already remapped
      subdaily fields.
-   * --direct-01deg: the same chain with 0.1deg as the finest grid: step 1
+   * Default (--direct-01deg): the same chain with 0.1deg as the finest grid: step 1
      remaps native -> 0.1deg, step 2 runs on 0.1deg, steps 3/4 remap /
      crop 1deg/2deg from the 0.1deg products; masks are built on 0.1deg.
-     Files carry remap<m>_d01.
+     Files carry remap<m>_d01. --via-005deg: the 0.05deg chain described
+     above, files without _d01.
    * Grids: CERRA_GRID_DIR/europe_005deg.txt, europe_01deg.txt,
      europe_1deg.txt, europe_2deg.txt (cdo grid descriptions).
    * --parallel-heavy N limits how many step-1 remaps run at the same time
@@ -881,6 +891,12 @@ from __future__ import annotations
 #      e.g. cerra_dm_t2m_2020_remapcon_d01_land_thr0.5_ger_01deg.nc and
 #      mask_land_remapcon_d01_thr0.5_..._01deg.nc. Without the option every
 #      command and file name is unchanged.
+#  22. --direct-01deg is the DEFAULT. New option --via-005deg selects the old
+#      0.05deg route (names without _d01). --no-01deg, and --no-005deg with
+#      --vpd-from-daily, imply --via-005deg unless --direct-01deg is given
+#      explicitly, so job scripts using them keep working. Names are
+#      unchanged per route: direct = remap<m>_d01, 0.05deg route = remap<m>,
+#      so existing 0.05deg-route files are never taken for direct-route ones.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -3114,11 +3130,17 @@ def parse_args() -> tuple[Cfg, int]:
     ap.add_argument("--vpd-src-tag", default="", metavar="TAG",
                     help="product tag of the --vpd-from-daily sources (e.g. remapcon_land_thr0.5); "
                          "default: this run's tag (with --land-only also the unmasked tag)")
-    ap.add_argument("--direct-01deg", dest="direct01", action="store_true",
-                    help="step 1 remaps the NATIVE grid directly to 0.1deg (no 0.05deg "
-                         "intermediate or products); the land mask is built on 0.1deg and "
-                         "1deg/2deg are remapped from the 0.1deg products. Product and mask "
-                         "names carry remap<m>_d01 so they never mix with 0.05deg-route files")
+    ap.add_argument("--direct-01deg", dest="direct01", action="store_const", const=True,
+                    default=None,
+                    help="DEFAULT: step 1 remaps the NATIVE grid directly to 0.1deg (no "
+                         "0.05deg intermediate or products); the land mask is built on 0.1deg "
+                         "and 1deg/2deg are remapped from the 0.1deg products. Product and "
+                         "mask names carry remap<m>_d01 so they never mix with 0.05deg-route "
+                         "files")
+    ap.add_argument("--via-005deg", dest="direct01", action="store_const", const=False,
+                    help="the previous default: native -> 0.05deg, 0.1/1/2deg remapped from "
+                         "the 0.05deg products, names without _d01. Implied by --no-01deg "
+                         "and --no-005deg unless --direct-01deg is given")
     ap.add_argument("--no-005deg", dest="no005", action="store_true",
                     help="--vpd-from-daily only: write NO 0.05deg products; VPD is computed "
                          "directly on 0.1deg from the sources' 0.1deg products (e.g. "
@@ -3293,6 +3315,13 @@ def parse_args() -> tuple[Cfg, int]:
             + (" (--vpd-from-daily is always FAO-56 with ea = e(Td))" if a.vpd_from_daily else ""))
     if a.vpd_src_tag and not a.vpd_from_daily:
         log("WARN: --vpd-src-tag without --vpd-from-daily -- ignored")
+    # route: --direct-01deg (default) or --via-005deg; the 0.05deg-route-only
+    # options --no-01deg / --no-005deg select the old route when neither is given
+    if a.direct01 is None:
+        a.direct01 = not (a.no01 or a.no005)
+        if not a.direct01:
+            log(f"NOTE: {'--no-01deg' if a.no01 else '--no-005deg'} -> 0.05deg route "
+                "(--via-005deg; names without _d01)")
     if a.no005 and not a.vpd_from_daily:
         die("--no-005deg is only supported with --vpd-from-daily -- for the native chain "
             "use --direct-01deg (native -> 0.1deg directly)")

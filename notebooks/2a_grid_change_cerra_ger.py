@@ -135,6 +135,12 @@ ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "relative_humidity_10dmean": "_remapcon_d01",
 }
 STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
+# products of the direct native -> 0.1 deg route (the default of
+# pre_process_cerra_indv_years_with_sub.py) carry _d01 after the remap tag
+# (_remapcon_d01_land_thr0.5); the suffixes above are then used in that form.
+# None = automatic: on for the regions processed with the direct route
+# (ger16, ger32), off for the older 0.05 deg-route products (ger, ceu)
+D01 = None
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
 OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
@@ -185,6 +191,19 @@ def nearest_idx(grid_vals, target_vals):
     """index into grid_vals nearest to each target value"""
     return np.abs(np.asarray(grid_vals, dtype="f8")[:, None]
                   - np.asarray(target_vals, dtype="f8")[None, :]).argmin(axis=0)
+
+
+def use_d01():
+    return D01 if D01 is not None else REG in ("_ger16", "_ger32")
+
+
+def sfx_d01(sfx):
+    """processing suffix in its direct-route form when use_d01():
+    _remapcon_land_thr0.5 -> _remapcon_d01_land_thr0.5"""
+    if not use_d01() or not sfx or "_d01" in sfx or not sfx.startswith("_remap"):
+        return sfx
+    head, sep, tail = sfx.partition("_land")
+    return f"{head}_d01{sep}{tail}"
 
 
 def block_fill(coarse_data, lat_hr, lon_hr):
@@ -385,7 +404,7 @@ def ensure_filled_steady(var, var_file, year, original_data=None):
     if original_data is None:
         original_data = open_filled_hr(var, var_file, year)
     land2d = original_data.notnull().any(dim="time").astype("int8")
-    orog = load_static("orog", "orography", sfx=f"{STATIC_ADD_SFX}{REG}{HIGH_RES}")
+    orog = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
     check_same_grid(orog, land2d, "HR orography vs HR data")
     land2d = land2d.where(orog <= OROG_MAX_M, 0)
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
@@ -502,7 +521,7 @@ def run_filled_era5(var, year):
         print(f"WARNING: {src.name} has {coarse_data.time.size} days "
               "(CERRA products: 365, Feb 29 removed)")
 
-    hr = load_static("orog", "orography", sfx=f"{STATIC_ADD_SFX}{REG}{HIGH_RES}")
+    hr = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
     lat_hr, lon_hr = hr.lat.values, hr.lon.values
     filled = block_fill(coarse_data, lat_hr, lon_hr)
     filled = np.where(np.isnan(filled), 0, filled).astype("float32")
@@ -609,7 +628,7 @@ def run_all(keep_last=True):
 def _run_task(i, task, n_tasks, keep_last, default_sfx):
     global ADD_SFX
     var, var_file, year = task
-    ADD_SFX = ADD_SFX_VAR.get(var, default_sfx)
+    ADD_SFX = sfx_d01(ADD_SFX_VAR.get(var, default_sfx))
     is_last = i == n_tasks - 1
     if MODE in ("filled", "both"):
         # built in the parent so forked children inherit it (written once)
