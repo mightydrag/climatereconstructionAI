@@ -108,6 +108,14 @@ output is too smooth by construction. AUC/ROCSS/PSS of exceedance events
 (`--roc-quantiles`), the reliability diagram and all spell tables stay in the
 stats file as before.
 
+**Seasonal statistics** (`--seasonal`): the pooled verification metrics are
+additionally computed per meteorological season — DJF (Dec–Feb), MAM, JJA
+(summer), SON — over all years and grid cells: bias, RMSE, ubRMSE, MAE, EV,
+correlation, R² and variance ratio of the NN, RMSE/MAE of the coarse input,
+and the MAE fraction of gap closed per season. Printed to stdout, written to
+the stats file, and plotted as per-season bars in `<tag>_seasonal.png` with
+JJA highlighted.
+
 **VALUE-style metrics** (PR #96, merged into `main`), in the stats file and as
 maps, each with the coarse input next to it where it applies:
 
