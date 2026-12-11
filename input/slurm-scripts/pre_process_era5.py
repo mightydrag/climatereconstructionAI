@@ -1328,14 +1328,14 @@ class YearJob:
                     if ok:
                         self.finish(tmpgm, log_size=False)
                     ok1 = ok and (f1 is None or cdo(f"{p.id} remap to 1deg (full grid)",
-                                     [f"remap{c.remap},{c.g1}"], [tmpgm], t1full, self.pre))
+                                     [f"remap{c.remap},{c.g1}"], [tmpgm], full["1deg"], self.pre))
                     ok2 = ok and cdo(f"{p.id} remap to 2deg (full grid)",
-                                     [f"remap{c.remap},{c.g2}"], [tmpgm], t2full, self.pre)
+                                     [f"remap{c.remap},{c.g2}"], [tmpgm], full["2deg"], self.pre)
                     okc1 = ok1 and (f1 is None or cdo(f"{p.id} Germany crop (1deg)",
-                                       [f"sellonlatbox,{BOX}"], [t1full], f1, self.pre))
+                                       [f"sellonlatbox,{BOX}"], [full["1deg"]], f1, self.pre))
                     okc2 = ok2 and cdo(f"{p.id} Germany crop (2deg)",
-                                       [f"sellonlatbox,{BOX}"], [t2full], f2, self.pre)
-                    for t in (tmpgm, t1full, t2full):
+                                       [f"sellonlatbox,{BOX}"], [full["2deg"]], f2, self.pre)
+                    for t in (tmpgm, *full.values()):
                         rm(t)
                     if not (okc1 and okc2):
                         self.issue(f"step 4 failed ({p.id} Germany coarse)")
