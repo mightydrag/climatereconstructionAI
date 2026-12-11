@@ -91,6 +91,16 @@ FRACTION OF GAP CLOSED:
   --fgc-aggregate ratio-of-sums (default) sums the errors over all years
   per cell before dividing; mean-of-ratios averages yearly ratios (old
   behaviour, unstable where the baseline error is tiny, e.g. dry cells).
+  FGC is also reported PER METRIC (MAE, delta mean, variance ratio,
+  delta p98, EMD, PSS): printed, written to the stats file and plotted as
+  a variable x metric heatmap <var>_<y0>-<y1>_fgc_metrics.png with each
+  cell annotated mean ± std (across grid cells for the per-cell metrics,
+  across ROC quantiles for PSS). Bias, variance-ratio and p98 FGCs are NaN
+  where the coarse input has no real gap (--fgc-min-gap); the per-cell
+  bias / variance-ratio maps follow --fgc-aggregate (ratio-of-sums: cell
+  bias and variances over all years, then one ratio). Pooled NN values are
+  taken on the points where the coarse input exists. Distribution metrics
+  (var ratio, p98, EMD) are best judged on --nn-suffix sample.
 
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
@@ -367,6 +377,12 @@ def parse_args() -> argparse.Namespace:
                    help="Error measure of the fraction of gap closed: "
                         "1 - E_NN / E_baseline with E = MAE (default) or MSE "
                         "(MSE matches the training loss)")
+    p.add_argument("--fgc-min-gap", type=float, default=0.05,
+                   help="Per-metric fraction of gap closed: only where the "
+                        "coarse input has a real gap -- |bias| and |delta p98| "
+                        ">= this x std(ref), |variance ratio - 1| >= this "
+                        "(else NaN; the coarse input is often nearly unbiased, "
+                        "which makes the ratio explode). Default 0.05")
     p.add_argument("--fgc-aggregate", choices=("ratio-of-sums", "mean-of-ratios"),
                    default="ratio-of-sums",
                    help="Per-cell fraction of gap closed over the years: "
@@ -2142,6 +2158,8 @@ def main() -> None:
     bias_maps, mse_maps, ev_maps, corr_maps = [], [], [], []
     var_ratio_maps, fgc_maps = [], []
     fgc_num_maps, fgc_den_maps = [], []
+    fgc_bias_maps, fgc_vr_maps = [], []
+    fgc_mom_maps = []  # per-year moment sums for the multi-year bias/var FGC
     rank_maps = []  # per-year cell_rank_stats (dim 'metric')
     q_maps = {q: [] for q in error_quantiles}
     nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
@@ -2199,6 +2217,41 @@ def main() -> None:
         fgc_num_y = fgc_err(err.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_den_y = fgc_err(gap_e.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_y = xr.where(fgc_den_y > 1e-12, 1 - fgc_num_y / fgc_den_y, np.nan)
+        # FGC for the bias (delta mean) and the variance ratio, per grid cell;
+        # without a coarse input these stay NaN (no meaningful gap baseline)
+        # The coarse input is often close to the ideal value of these metrics
+        # (a conservative remap is nearly unbiased), so the ratio is only
+        # computed where the coarse input has a real gap: |bias| >=
+        # --fgc-min-gap * std(ref) and |var ratio - 1| >= --fgc-min-gap.
+        # Yearly ratios are kept for --fgc-aggregate mean-of-ratios; the
+        # default ratio-of-sums uses the multi-year moment sums below.
+        fgc_mom_y = None
+        if coarse is not None:
+            m_gap = args.fgc_min_gap
+            ok_ref = ref.where(fgc_ok)
+            ref_sd_y = ok_ref.std("time")
+            c_bias_y = gap_e.where(fgc_ok).mean("time")
+            nn_bias_y = err.where(fgc_ok).mean("time")
+            ref_var_ok = ok_ref.var("time")
+            c_vr_y = xr.where(ref_var_ok > 1e-12,
+                              coarse.where(fgc_ok).var("time") / ref_var_ok, np.nan)
+            nn_vr_y = xr.where(ref_var_ok > 1e-12,
+                               nn.where(fgc_ok).var("time") / ref_var_ok, np.nan)
+            fgc_bias_y = xr.where(np.abs(c_bias_y) >= m_gap * ref_sd_y,
+                                  1 - np.abs(nn_bias_y) / np.abs(c_bias_y), np.nan)
+            fgc_vr_y = xr.where(np.abs(c_vr_y - 1) >= m_gap,
+                                1 - np.abs(nn_vr_y - 1) / np.abs(c_vr_y - 1), np.nan)
+            # multi-year moment sums on the same samples (float64: squares of
+            # temperatures in K lose the variance in float32)
+            f64 = {k: v.where(fgc_ok).astype("float64")
+                   for k, v in (("n", nn), ("c", coarse), ("r", ref))}
+            fgc_mom_y = {"cnt": fgc_ok.sum("time")}
+            for k, v in f64.items():
+                fgc_mom_y[f"s_{k}"] = v.sum("time")
+                fgc_mom_y[f"s_{k}{k}"] = (v ** 2).sum("time")
+        else:
+            fgc_bias_y = xr.full_like(bias_y, np.nan)
+            fgc_vr_y = xr.full_like(bias_y, np.nan)
 
         # VALUE-style per-cell metrics (Spearman, percentile biases, ROCSS,
         # wet-day frequencies): one numpy pass per cell over the year;
@@ -2238,6 +2291,9 @@ def main() -> None:
             "fgc": fgc_y,
             "fgc_num": fgc_num_y,
             "fgc_den": fgc_den_y,
+            "fgc_bias": fgc_bias_y,
+            "fgc_vr": fgc_vr_y,
+            "fgc_mom": fgc_mom_y,
             "rank_stats": rank_y,
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
@@ -2300,6 +2356,10 @@ def main() -> None:
         fgc_maps.append(stats["fgc"])
         fgc_num_maps.append(stats["fgc_num"])
         fgc_den_maps.append(stats["fgc_den"])
+        fgc_bias_maps.append(stats["fgc_bias"])
+        fgc_vr_maps.append(stats["fgc_vr"])
+        if stats["fgc_mom"] is not None:
+            fgc_mom_maps.append(stats["fgc_mom"])
         rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
@@ -2361,6 +2421,27 @@ def main() -> None:
     r2_map = corr_map ** 2
     var_ratio_map = mean_over_years(var_ratio_maps)
     fgc_map = fgc_over_years(fgc_maps, fgc_num_maps, fgc_den_maps)
+    if args.fgc_aggregate == "mean-of-ratios" or not fgc_mom_maps:
+        fgc_bias_map = mean_over_years(fgc_bias_maps)
+        fgc_vr_map = mean_over_years(fgc_vr_maps)
+    else:
+        # ratio-of-sums: bias and variances of every cell over all years,
+        # one ratio per cell (like the MAE fraction of gap closed)
+        mom = {k: xr.concat([m[k] for m in fgc_mom_maps], dim="year").sum("year")
+               for k in fgc_mom_maps[0]}
+        cnt = mom["cnt"].where(mom["cnt"] > 1)
+        mean_ = {k: mom[f"s_{k}"] / cnt for k in ("n", "c", "r")}
+        var_ = {k: mom[f"s_{k}{k}"] / cnt - mean_[k] ** 2 for k in ("n", "c", "r")}
+        r_ok = var_["r"] > 1e-12
+        c_bias_m = mean_["c"] - mean_["r"]
+        n_bias_m = mean_["n"] - mean_["r"]
+        fgc_bias_map = xr.where(
+            r_ok & (np.abs(c_bias_m) >= args.fgc_min_gap * np.sqrt(var_["r"])),
+            1 - np.abs(n_bias_m) / np.abs(c_bias_m), np.nan)
+        c_vr_m = xr.where(r_ok, var_["c"] / var_["r"], np.nan)
+        n_vr_m = xr.where(r_ok, var_["n"] / var_["r"], np.nan)
+        fgc_vr_map = xr.where(np.abs(c_vr_m - 1) >= args.fgc_min_gap,
+                              1 - np.abs(n_vr_m - 1) / np.abs(c_vr_m - 1), np.nan)
 
     # ---- VALUE-style per-cell maps (mean over the years) -----------------
     rank_mean = mean_over_years(rank_maps)
@@ -2477,6 +2558,67 @@ def main() -> None:
             line += (f"   | coarse input: AUC={r['coarse']['auc']:.4f}  "
                      f"ROCSS={r['coarse']['rocss']:.4f}  PSS={r['coarse']['pss']:.4f}")
         print(line)
+
+    # ---- fraction of gap closed per metric (NN vs coarse-input baseline) --
+    # Each entry: (label, pooled FGC, per-cell FGC map or None, list of
+    # per-quantile FGC values or None). FGC = 1 - err(NN)/err(baseline), so
+    # 1 = gap fully closed, 0 = no gain over the coarse input, <0 = worse.
+    p_grid = np.linspace(0.01, 0.99, 199)
+
+    def w1_1d(a, b):
+        # 1D Wasserstein (EMD) between two empirical distributions, via a
+        # common quantile grid
+        return float(np.mean(np.abs(np.quantile(a, p_grid)
+                                     - np.quantile(b, p_grid))))
+
+    fgc_rows = []  # (label, pooled value, per-cell map, per-quantile values)
+    if show_c:
+        # NN on exactly the pooled points where the coarse input exists
+        # (cc, cr), so NN and baseline are compared on the same samples
+        nc_ = nn_all[np.isfinite(coarse_all)]
+        m_gap = args.fgc_min_gap
+        sd_r = float(np.std(cr))
+        c_bias = coarse_raw["bias"]
+        c_vr = coarse_raw["var_ratio"]
+        nn_vr_c = float(np.var(nc_) / np.var(cr)) if np.var(cr) > 0 else np.nan
+        fgc_rows.append(("MAE", fgc_scalar, fgc_map, None))
+        # bias from the full-field sums (NN and coarse input alike); not
+        # defined where the coarse input is (nearly) unbiased
+        fgc_rows.append(("Delta mean",
+                         (1 - abs(bias_scalar) / abs(c_bias))
+                         if abs(c_bias) >= m_gap * sd_r else np.nan,
+                         fgc_bias_map, None))
+        fgc_rows.append(("Var ratio",
+                         (1 - abs(nn_vr_c - 1) / abs(c_vr - 1))
+                         if abs(c_vr - 1) >= m_gap else np.nan,
+                         fgc_vr_map, None))
+        p98_ref = float(np.quantile(cr, 0.98))
+        dp_nn = float(np.quantile(nc_, 0.98)) - p98_ref
+        dp_c = float(np.quantile(cc, 0.98)) - p98_ref
+        fgc_rows.append(("Delta p98",
+                         (1 - abs(dp_nn) / abs(dp_c))
+                         if abs(dp_c) >= m_gap * sd_r else np.nan, None, None))
+        emd_nn = w1_1d(nc_, cr)
+        emd_c = w1_1d(cc, cr)
+        fgc_rows.append(("EMD", (1 - emd_nn / emd_c) if emd_c > 1e-12 else np.nan,
+                         None, None))
+        pss_fgc = [(r["pss"] - r["coarse"]["pss"]) / (1 - r["coarse"]["pss"])
+                   for r in roc_results
+                   if r.get("coarse") is not None
+                   and r["coarse"]["pss"] < 1 - 1e-12]
+        if pss_fgc:
+            fgc_rows.append(("PSS", float(np.mean(pss_fgc)), None, pss_fgc))
+        print("Fraction of gap closed per metric (vs coarse input; NaN = the "
+              f"coarse input has no real gap, < {m_gap:g} x std(ref) for "
+              f"biases, |var ratio - 1| < {m_gap:g}):")
+        for label, pooled, _, _ in fgc_rows:
+            print(f"  {label:<12s} {pooled:.4f}")
+        if NN_SUFFIX == "output":
+            print("  Note: var ratio, p98 and EMD of a mean (output) field are "
+                  "low by construction (members averaged); use --nn-suffix "
+                  "sample for the distribution metrics.")
+    else:
+        fgc_rows.append(("MAE", fgc_scalar, fgc_map, None))
 
     # VALUE-style pooled scalars (on the pooled QQ samples)
     sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr)
@@ -2772,6 +2914,8 @@ def main() -> None:
         "r2": r2_map,
         "variance_ratio": var_ratio_map,
         "fraction_gap_closed": fgc_map,
+        "fraction_gap_closed_bias": fgc_bias_map,
+        "fraction_gap_closed_varratio": fgc_vr_map,
         **{f"error_q{int(q * 100):02d}": q_maps_mean[q] for q in error_quantiles},
         "spearman": spearman_map,
         "ref_mean": ref_mean_map,
@@ -2836,6 +2980,32 @@ def main() -> None:
                     line += (f"   | coarse input: AUC={r['coarse']['auc']:.6f}  "
                              f"ROCSS={r['coarse']['rocss']:.6f}  PSS={r['coarse']['pss']:.6f}")
                 f.write(line + "\n")
+        if fgc_rows:
+            f.write("\nFraction of gap closed per metric (vs coarse input; "
+                    "1 = gap fully closed, 0 = no gain, <0 = worse; nan = no "
+                    f"real gap, --fgc-min-gap {args.fgc_min_gap:g}; per-cell maps: "
+                    f"{args.fgc_aggregate}):\n")
+            if NN_SUFFIX == "output":
+                f.write("  (evaluated field: output = mean; var ratio, p98 and "
+                        "EMD favour --nn-suffix sample)\n")
+            for label, pooled, cmap_, extra in fgc_rows:
+                if extra is not None:
+                    f.write(f"  {label:<12s} {pooled:.6f}  "
+                            f"(mean+-std over ROC quantiles: "
+                            f"{float(np.mean(extra)):.6f} +- "
+                            f"{float(np.std(extra)):.6f})\n")
+                elif cmap_ is not None:
+                    vals = cmap_.values.ravel()
+                    vals = vals[np.isfinite(vals)]
+                    if vals.size:
+                        f.write(f"  {label:<12s} {pooled:.6f}  "
+                                f"(mean+-std over grid cells: "
+                                f"{float(vals.mean()):.6f} +- "
+                                f"{float(vals.std()):.6f})\n")
+                    else:
+                        f.write(f"  {label:<12s} {pooled:.6f}\n")
+                else:
+                    f.write(f"  {label:<12s} {pooled:.6f}\n")
         f.write("\nVALUE-style metrics (pooled samples | mean of grid cells):\n")
         f.write(f"  Spearman correlation:        {spearman_scalar:.6f} | "
                 f"{float(spearman_map.mean()):.6f}\n")
@@ -3142,6 +3312,48 @@ def main() -> None:
                      "Fraction of gap closed (deseasonalized)",
                      "fraction_gap_closed_anomaly",
                      f"Fraction of gap closed of deseasonalized data, {ylab}")
+
+    # --- fraction of gap closed per metric: variable x metric heatmap ------
+    # One row per variable (this run), one column per metric; each cell shows
+    # the FGC with the spread (std) across grid cells for the per-cell metrics
+    # and across ROC quantiles for PSS. Ensemble members are already averaged
+    # in the NN output by evaluate.py.
+    if fgc_rows:
+        labels = [r[0] for r in fgc_rows]
+        means, stds = [], []
+        for _, pooled, cmap_, extra in fgc_rows:
+            if extra is not None:
+                means.append(float(np.mean(extra)))
+                stds.append(float(np.std(extra)))
+            elif cmap_ is not None:
+                vals = cmap_.values.ravel()
+                vals = vals[np.isfinite(vals)]
+                if vals.size:
+                    means.append(float(vals.mean()))
+                    stds.append(float(vals.std()))
+                else:
+                    means.append(np.nan)
+                    stds.append(np.nan)
+            else:
+                means.append(pooled)
+                stds.append(np.nan)
+        mat = np.array(means, dtype="float64")[None, :]
+        fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
+        im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels)
+        ax.set_yticks([0])
+        ax.set_yticklabels([var])
+        for j, (m, s) in enumerate(zip(means, stds)):
+            txt = f"{m:.3f}" if not np.isfinite(s) else f"{m:.3f}\n±{s:.3f}"
+            ax.text(j, 0, txt, ha="center", va="center", fontsize=9)
+        ax.set_title(with_meta(f"Fraction of gap closed per metric, {ylab}\n"
+                               "(cell = mean ± std; 1 = gap fully closed, "
+                               "0 = no gain over coarse input, <0 = worse)"))
+        fig.colorbar(im, ax=ax, label="Fraction of gap closed")
+        plt.tight_layout()
+        fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
+        plt.close(fig)
 
     # --- ROC curves for exceedance events (AUC / PSS) ----------------------
     if roc_results:
