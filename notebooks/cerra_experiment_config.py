@@ -249,6 +249,19 @@ MODEL_DEFAULTS = {
 # writes all but orography)
 TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
+# asymmetric U-Net settings of the matched comparison (same as tp-ger-daily-hurdle-asym):
+# 2 encoder stages on the 2 deg grid, 2 bottleneck blocks, 4 upsampling stages
+# (2 deg -> 0.125 deg-like doublings, padded to powers of two), statics injected
+# at every upsampling stage through a 32-channel feature stack
+ASYM_MATCHED = dict(asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2,
+                    asym_up_layers=4, asym_double_conv=True, asym_pad_pow2=True,
+                    asym_static_features=32)
+# the joint VPD setup of vpd-ger-daily-joint-upper-atmo (loss 15: L1 + VPD, + DTR)
+VPD_INPUTS = ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
+VPD_JOINT = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
+                 temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+                 vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+
 
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
@@ -364,8 +377,8 @@ EXPERIMENTS = {
     "t2max-ceu-daily-w0":       exp("t2max", THERMO, box="ceu", method="l1", window=(0, 0)),
  
     # Model B: precipitation, hurdle-gamma with ensemble sampling
-    "tp-ger-daily-hurdle":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
+    # (tp-ger-daily-hurdle and tp-ger-daily-hurdle-upper-atmo are defined in the
+    #  Germany block below; a second entry with the same key would silently win)
     "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS,          box="ceu", method="hurdle", window=(1, 1)),
  
     # Model C: root-zone soil moisture, causal window (past week)
@@ -415,6 +428,36 @@ EXPERIMENTS = {
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-upper-atmo":      
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+    # ---------------- matched comparison: previous setup -> asymmetric U-Net ----------------
+    # Same target, predictors, loss/head, window and statics (orography only) as the
+    # previous runs; only the input grid and then the architecture change:
+    #   <previous>            filled 0.1 deg inputs, CRAINet           (reference)
+    #   <previous>-native     native 2 deg inputs,   CRAINet           (input grid only)
+    #   <previous>-asym       native 2 deg inputs,   asymmetric U-Net  (+ architecture)
+    #   <previous>-asym-terrain  + terrain fields as statics           (+ terrain)
+    # Regenerate <previous> too: the hurdle method now uses the direct head, the
+    # joint NLL and the shift (see METHODS), so an old run differs in more than
+    # the architecture.
+    "tp-ger-daily-hurdle-upper-atmo-native":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native"),
+    "tp-ger-daily-hurdle-upper-atmo-asym":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            **ASYM_MATCHED),
+    "tp-ger-daily-hurdle-upper-atmo-asym-terrain":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, **ASYM_MATCHED),
+    "vpd-ger-daily-joint-upper-atmo-native":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", **VPD_JOINT),
+    "vpd-ger-daily-joint-upper-atmo-asym":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", **VPD_JOINT, **ASYM_MATCHED),
+    "vpd-ger-daily-joint-upper-atmo-asym-terrain":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", static=TERRAIN_STATIC, **VPD_JOINT, **ASYM_MATCHED),
     # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
     "tp-ger-daily-hurdle-native":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",

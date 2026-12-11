@@ -407,6 +407,24 @@ terrain input helps is untested: compare against the same run with the statics
 only at the input (`--paper-unet --paper-unet-statics`, or the asymmetric net
 with `--asym-static-features`) before relying on it.
 
+**Matched comparison with the previous setup.** To see what the asymmetric
+net changes, compare runs that differ in one step at a time; the experiment
+file has the ladder for both previous setups (same target, predictors, loss and
+head, window and orography):
+
+| step | precipitation | joint VPD | differs from the step above by |
+|---|---|---|---|
+| reference | `tp-ger-daily-hurdle-upper-atmo` | `vpd-ger-daily-joint-upper-atmo` | — (filled 0.1° inputs, CRAINet) |
+| 1 | `…-native` | `…-native` | native 2° inputs (CRAINet with the fusion stream) |
+| 2 | `…-asym` | `…-asym` | asymmetric U-Net (`ASYM_MATCHED` settings) |
+| 3 | `…-asym-terrain` | `…-asym-terrain` | terrain fields in addition to the orography |
+
+Regenerate and retrain the reference as well: the `hurdle` method now uses the
+direct head, the joint NLL and the shift, and the generator defaults use early
+stopping, so a run trained before these changes differs in more than the
+architecture. Evaluate all four with the same `--coarse-template` and the same
+`NN_SUFFIX`.
+
 `--gnn-layers` defaults to 0 (off). Only `tp-ceu0125-daily-hurdle-asym` sets
 `gnn_layers=1`; compare it with the same run without the GNN.
 
