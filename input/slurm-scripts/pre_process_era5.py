@@ -876,10 +876,8 @@ class YearJob:
         sufs = [] if c.ger_only else ["025"] + ([] if c.no_005 else ["005"])
         sufs += [f"025{r}" for r in regs] + ([] if c.no_005 else [f"005{r}" for r in regs])
         if not c.no_lowres:
-            if c.no_1deg:
-                sufs += ["ger2deg"] if c.ger_only else ["2deg", "ger2deg"]
-            else:
-                sufs += ["ger1deg", "ger2deg"] if c.ger_only else ["1deg", "2deg", "ger1deg", "ger2deg"]
+            coarse = [f"{r}{g}" for r in regs for g in (("2deg",) if c.no_1deg else ("1deg", "2deg"))]
+            sufs += coarse if c.ger_only else [g for g in ("1deg", "2deg") if not (c.no_1deg and g == "1deg")] + coarse
         return [self.prod_file(pid, s) for s in sufs]
  
     def uptodate(self, f: Path, expts: int) -> bool:
@@ -1305,20 +1303,19 @@ class YearJob:
         else:
             for p in prods:
                 if c.ger_only:
-                    # build the product on the box+3deg MARGIN of the fine
-                    # intermediate, remap to the FULL 1deg/2deg targets (cell
-                    # alignment matches a full run), then crop
-                    f1 = self.prod_file(p.id, "ger1deg") if not c.no_1deg else None
-                    f2 = self.prod_file(p.id, "ger2deg")
-                    done = [f for f in (f1, f2) if f is not None and self.uptodate(f, p.expts)]
-                    if len(done) == (2 if f1 is not None else 1):
-                        self.log(f"step 4/5: {p.id} Germany coarse grids (exist and complete -- skipped)")
+                    # build the product on the union MARGIN of the regional
+                    # boxes of the fine intermediate, remap to the FULL
+                    # 1deg/2deg targets (cell alignment matches a full run),
+                    # then crop each region
+                    grids = [g for g in ("1deg", "2deg") if not (c.no_1deg and g == "1deg")]
+                    outs = [self.prod_file(p.id, f"{r}{g}") for r in c.regions for g in grids]
+                    if all(self.uptodate(f, p.expts) for f in outs):
+                        self.log(f"step 4/5: {p.id} regional coarse grids (exist and complete -- skipped)")
                         continue
                     margin = union_box(REGIONS[r][1] for r in c.regions)
                     base = f"era5_{p.id}_{c.fstem}{c.levt}_{y}_{c.tag}"
                     tmpgm = c.tmp_dir / f"{base}_gm.nc"
-                    full = {"1deg": c.tmp_dir / f"{base}_1deg_full.nc",
-                            "2deg": c.tmp_dir / f"{base}_2deg_full.nc"}
+                    full = {g: c.tmp_dir / f"{base}_{g}_full.nc" for g in grids}
                     for t in (tmpgm, *full.values()):
                         rm(t)
                     src = src025 if c.no_005 else src005
@@ -1327,22 +1324,21 @@ class YearJob:
                              [src], tmpgm, self.pre)
                     if ok:
                         self.finish(tmpgm, log_size=False)
-                    ok1 = ok and (f1 is None or cdo(f"{p.id} remap to 1deg (full grid)",
-                                     [f"remap{c.remap},{c.g1}"], [tmpgm], full["1deg"], self.pre))
-                    ok2 = ok and cdo(f"{p.id} remap to 2deg (full grid)",
-                                     [f"remap{c.remap},{c.g2}"], [tmpgm], full["2deg"], self.pre)
-                    okc1 = ok1 and (f1 is None or cdo(f"{p.id} Germany crop (1deg)",
-                                       [f"sellonlatbox,{BOX}"], [full["1deg"]], f1, self.pre))
-                    okc2 = ok2 and cdo(f"{p.id} Germany crop (2deg)",
-                                       [f"sellonlatbox,{BOX}"], [full["2deg"]], f2, self.pre)
+                    gmap = {"1deg": c.g1, "2deg": c.g2}
+                    for g in grids:
+                        ok = ok and cdo(f"{p.id} remap to {g} (full grid)",
+                                        [f"remap{c.remap},{gmap[g]}"], [tmpgm], full[g], self.pre)
+                    for r in c.regions:
+                        for g in grids:
+                            f = self.prod_file(p.id, f"{r}{g}")
+                            ok = ok and cdo(f"{p.id} {r} crop ({g})",
+                                            [f"-sellonlatbox,{REGIONS[r][0]}"], [full[g]], f, self.pre)
+                            if ok:
+                                self.log(f"   {p.id} {r}{g}: {hsize(f)} {f}")
                     for t in (tmpgm, *full.values()):
                         rm(t)
-                    if not (okc1 and okc2):
-                        self.issue(f"step 4 failed ({p.id} Germany coarse)")
-                    else:
-                        if f1 is not None:
-                            self.log(f"   {p.id} ger: {hsize(f1)} {f1}")
-                        self.log(f"           {hsize(f2)} {f2}")
+                    if not ok:
+                        self.issue(f"step 4 failed ({p.id} regional coarse)")
                 else:
                     src = self.prod_file(p.id, "025") if c.no_005 else self.prod_file(p.id, "005")
                     grids = ", ".join(f"{suf} ({g.name})" for suf, g in c.coarse_grids())
@@ -1368,16 +1364,21 @@ class YearJob:
             self.log("step 5/5: regional crops ("
                      + ", ".join(f"{r} {REGIONS[r][0]}" for r in c.regions) + ")")
             for p in prods:
-                pairs = [("025ger", "025")]
+                pairs = [(f"025{r}", "025") for r in c.regions]
                 if not c.no_005:
-                    pairs.append(("005ger", "005"))
+                    pairs += [(f"005{r}", "005") for r in c.regions]
                 if not c.no_lowres:
-                    pairs += ([] if c.no_1deg else [("ger1deg", "1deg")]) + [("ger2deg", "2deg")]
+                    pairs += [(f"{r}{g}", g) for r in c.regions
+                              for g in (("2deg",) if c.no_1deg else ("1deg", "2deg"))]
                 for suf, base_suf in pairs:
                     f = self.prod_file(p.id, suf)
                     if self.uptodate(f, p.expts):
                         continue
-                    if not cdo(f"{p.id} Germany crop ({suf})", [f"sellonlatbox,{BOX}"],
+                    if suf.startswith(("025", "005")):
+                        r = suf[3:]
+                    else:
+                        r = suf[:-4]   # strip '1deg' or '2deg' (both 4 chars)
+                    if not cdo(f"{p.id} {r} crop ({suf})", [f"sellonlatbox,{REGIONS[r][0]}"],
                                [self.prod_file(p.id, base_suf)], f, self.pre):
                         self.issue(f"step 5 failed ({p.id} {suf})")
  
