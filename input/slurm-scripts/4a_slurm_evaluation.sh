@@ -190,6 +190,7 @@ for tv in "${TARGET_VARS[@]}"; do
         --hurdle-shift    "${HURDLE_SHIFT:-auto}" \
         --spell-days      "${SPELL_DAYS:-10}" \
         --spell-threshold "${SPELL_THRESHOLD:-auto}" \
+        --seasonal \
         ${DESEASONALIZE_FLAG} \
         ${EXTRA_ARGS:-}
     then
