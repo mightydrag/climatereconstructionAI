@@ -1,105 +1,150 @@
 #!/bin/bash
 # ============================================================================
-# SLURM wrapper for process_era5.py (pre_process_era5_indv_years.py).
-# Every argument given to this script is passed to the python script
-# UNCHANGED -- nothing is parsed or interpreted here, so the wrapper never
-# gets out of sync with the tool:
+# Submit wrapper for the ERA5 preprocessing. Chain:
 #
-#   sbatch submit_process_era5.sh VAR|CODE <years> [options]
-#   sbatch submit_process_era5.sh 2t 1940-2025 --land-only
-#   sbatch submit_process_era5.sh t 2000 --level 500
-#   sbatch submit_process_era5.sh 2t 2020-2023 --germany-only --no-005 --no-lowres --land-only
-#   sbatch submit_process_era5.sh 2t 2020 --subdaily --interval 3
+#   submit_pre_process_era5.sh  ->  sbatch slurm_pre_process_era5.sh  ->  pre_process_era5.py
 #
-# Output region is EXCLUSIVE (one region per run): --region europe (default)
-# writes the full Europe products (15W-35E, 34-72N) without _ger crops;
-# --region germany (alias --germany-only) writes ONLY the Germany crop
-# products (4-16E, 46-56N), with values identical to a full run's crops.
+# Names the job and its log files after the call, records the submission and
+# passes every tool argument UNCHANGED to pre_process_era5.py.
 #
-# Job parameters below can be overridden at submission:
-#   sbatch -J era5_2t -t 06:00:00 --mem=60000 --cpus-per-task=16 \
-#          --mail-user=you@example.com submit_process_era5.sh 2t 1940-2025
+# Usage:
+#   ./submit_pre_process_era5.sh [SBATCH OPTIONS --] VAR|CODE <years> [tool options]
 #
-# Parallelism: the python script runs one single-threaded cdo chain per year
-# (it sets OMP_NUM_THREADS=1 itself) and caps the concurrent years at
-# ERA5_MAX_PARALLEL (default 8). --cpus-per-task mainly reserves the node, so
-# tune ERA5_MAX_PARALLEL (not cpus) to the size of the year set. The
-# memory-heavy native-regrid steps can be capped separately INSIDE the tool:
-#   sbatch --export=ALL,ERA5_MAX_PARALLEL=4 submit_process_era5.sh 2t 1940-2025 --parallel-heavy 2
+#   ./submit_pre_process_era5.sh q 1985-2025 --level 850 --no-005 --germany-only --regions ger16,ger32
+#       job name : era5-q-lev850-1985-2025-ger16+ger32
+#       logs     : era5_slurm_output/era5-q-lev850-1985-2025-ger16+ger32.o<jobid> / .e<jobid>
+#   ./submit_pre_process_era5.sh 2t 1985-2025 --stat max --no-005
+#       job name : era5-2t-max-1985-2025
+#   ./submit_pre_process_era5.sh -t 08:00:00 --mem=120000 -- 2t 1940-2025 --land-only
+#       everything before "--" goes to sbatch (time, memory, partition, ...)
 #
-# CDO version: the ERA5 ingest (reduced-Gaussian GRIB -> regular grid) is
-# sensitive to the CDO 2.2.2 resource-handle bug (reshGetElem /
-# grid_to_pointer, "list element not found"), so the NEWEST available CDO
-# module is preferred here -- exact FULL module names first (Lmod on Levante
-# sometimes fails to resolve short specs), then short specs, then the bare
-# default. Pin a specific build with ERA5_CDO_MODULE (e.g.
-# cdo/2.6.6-gcc-13.4.0): it is tried before everything else. The python tool
-# keeps every cdo chain short and version-robust either way.
+# Tag = era5-<VAR>[-lev<L>][-<stat>][-<years>][-<regions> with --germany-only]
+#       [-<n>h with --interval][-sub with --subdaily][-dry with --dry-run]
 #
-# Environment variables the tool reads: ERA5_POOL, ERA5_SET (E5 | ET),
-# ERA5_BASE, ERA5_IN_MAIN, ERA5_IN_ALT, ERA5_GRID_DIR, ERA5_LSM_FILE,
-# ERA5_NATIVE_REMAP, ERA5_MAX_PARALLEL, ERA5_CDO_MODULE --
-# export them at submission (--export=ALL,<VAR>=...) or edit them below.
+# Settings (environment, all optional):
+#   ERA5_LOG_DIR       log directory          (default: era5_slurm_output next to this script)
+#   ERA5_JOB_PREFIX    job / log name prefix  (default: era5)
+#   ERA5_JOB_TAG       use this tag instead of the derived one
+#   ERA5_SUBMIT_DRY=1  only print the sbatch command, submit nothing
+# plus everything slurm_pre_process_era5.sh / pre_process_era5.py read
+# (ERA5_BASE, ERA5_MAX_PARALLEL, ERA5_CDO_MODULE, ...): sbatch exports the
+# submitting environment, so `ERA5_MAX_PARALLEL=4 ./submit_pre_process_era5.sh ...`
+# reaches the job.
+#
+# The job log starts with the submission record (this command, directory,
+# time, sbatch options), the job's resources, every argument and the exact
+# python command line.
 # ============================================================================
-#SBATCH --job-name=era5_py          # override at submit (-J <name>)
-#SBATCH --partition=compute
-#SBATCH --time=02:00:00
-#SBATCH --output=process_era5_%j_comment.log   # override at submit (-o/-e)
-#SBATCH --error=process_era5_%j_error.log
-#SBATCH --mail-type=START,END,FAIL   # add --mail-user=... at submit
-#SBATCH --mail-user=mats.militzer@studium.uni-hamburg.de
-#SBATCH --account=uo1075
-#SBATCH --cpus-per-task=32
-#SBATCH --mem=80000
+set -euo pipefail
 
-# ---------------------------------------------------------------- modules --
-unset LD_LIBRARY_PATH
-if type module >/dev/null 2>&1; then      # (absent outside SLURM/HPC shells)
-    module purge
-    __cdo_loaded=0
-    for __cv in \
-        ${ERA5_CDO_MODULE:-} \
-        cdo/2.6.6-gcc-13.4.0 cdo/2.6.0-gcc-11.2.0 \
-        cdo/2.5.3-gcc-11.2.0 cdo/2.5.0-gcc-11.2.0 \
-        cdo/2.4.3-gcc-11.2.0 cdo/2.4.0-gcc-11.2.0 cdo/2.3.0-gcc-11.2.0 \
-        cdo/2.6.6 cdo/2.6.0 cdo/2.5.3 cdo/2.5.0 cdo/2.4.3 cdo/2.4.0 cdo/2.3.0
-    do
-        [ -z "$__cv" ] && continue
-        if module load "$__cv" >/dev/null 2>&1; then __cdo_loaded=1; break; fi
-    done
-    if [ $__cdo_loaded -eq 1 ]; then
-        echo "[NOTE] CDO module in use: $__cv"
-    else
-        module load cdo 2>/dev/null || true
-        echo "[NOTE] no specific CDO version loadable -- using the module default (may be CDO 2.2.2)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JOB_SCRIPT="slurm_pre_process_era5.sh"
+LOG_DIR="${ERA5_LOG_DIR:-$HERE/era5_slurm_output}"
+PREFIX="${ERA5_JOB_PREFIX:-era5}"
+
+usage() {
+    sed -n '/^# Usage:/,/^# Tag =/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' | sed '$d' >&2
+    exit 2
+}
+
+# ---- split: sbatch options -- tool arguments ---------------------------------
+SBATCH_OPTS=()
+TOOL_ARGS=("$@")
+for i in "${!TOOL_ARGS[@]}"; do
+    if [ "${TOOL_ARGS[$i]}" = "--" ]; then
+        SBATCH_OPTS=("${TOOL_ARGS[@]:0:$i}")
+        TOOL_ARGS=("${TOOL_ARGS[@]:$((i + 1))}")
+        break
     fi
-    module load nco netcdf-c              # ncwa/ncks/ncatted: axis cleanup
-    # python: any python3 works; the netCDF4 python module is OPTIONAL
-    # (only the axis cleanup uses it -- the tool skips it with a note when
-    # absent). Load a python build that ships netCDF4 if you have one.
-    module load python3 2>/dev/null || module load python 2>/dev/null || true
-    unset __cv __cdo_loaded
+done
+[ ${#TOOL_ARGS[@]} -eq 0 ] && usage
+case "${TOOL_ARGS[0]}" in -h|--help) usage ;; esac
+
+# ---- read the tool arguments that make up the tag ----------------------------
+# options of pre_process_era5.py that take a value (their value is no positional)
+VALUE_OPTS=" --stat --interval --lsm --lsm-var --lsm-threshold --level --zip --swi-qm
+             --swi-qm-cal --swi-qm-res --swi-qm-by --swi-ref-var --max-parallel
+             --parallel-heavy --regions "
+positional=(); level=""; stat=""; regions=""; ger_only=0; interval=""; subdaily=0; dry=0
+n=${#TOOL_ARGS[@]}; i=0
+while [ $i -lt $n ]; do
+    a="${TOOL_ARGS[$i]}"
+    case "$a" in
+        --*=*) opt="${a%%=*}"; val="${a#*=}" ;;
+        --*)   opt="$a"; val=""
+               if [[ "$VALUE_OPTS" == *" $a "* ]] && [ $((i + 1)) -lt $n ]; then
+                   i=$((i + 1)); val="${TOOL_ARGS[$i]}"
+               fi ;;
+        *)     positional+=("$a"); i=$((i + 1)); continue ;;
+    esac
+    case "$opt" in
+        --level)        level="$val" ;;
+        --stat)         stat="$val" ;;
+        --regions)      regions="$val" ;;
+        --germany-only) ger_only=1 ;;
+        --interval)     interval="$val" ;;
+        --subdaily)     subdaily=1 ;;
+        --dry-run)      dry=1 ;;
+    esac
+    i=$((i + 1))
+done
+if [ ${#positional[@]} -lt 1 ]; then
+    echo "ERROR: no VAR|CODE given" >&2
+    usage
+fi
+var="${positional[0]}"
+years="${positional[*]:1}"
+
+# ---- tag, job name, log names ------------------------------------------------
+if [ -n "${ERA5_JOB_TAG:-}" ]; then
+    tag="$ERA5_JOB_TAG"
+else
+    tag="$var"
+    [ -n "$level" ] && tag+="-lev${level//,/+}"
+    [ -n "$stat" ] && [ "$stat" != "mean" ] && tag+="-$stat"
+    [ -n "$years" ] && tag+="-$(echo "$years" | tr ' ,' '__')"
+    if [ $ger_only -eq 1 ]; then
+        tag+="-${regions:-default-regions}"
+        tag="${tag//,/+}"
+    fi
+    [ -n "$interval" ] && tag+="-${interval}h"
+    [ $subdaily -eq 1 ] && tag+="-sub"
+    [ $dry -eq 1 ] && tag+="-dry"
+fi
+tag="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._+=-' '_')"
+job_name="${PREFIX}-${tag}"
+
+# ---- submission record, read by the job script into its log -----------------
+export ERA5_SUBMIT_CMD="$(printf '%q ' "${BASH_SOURCE[0]}" "$@")"
+export ERA5_SUBMIT_SBATCH="${SBATCH_OPTS[*]:-}"
+export ERA5_SUBMIT_DIR="$(pwd)"
+export ERA5_SUBMIT_TIME="$(date '+%F %T')"
+export ERA5_SUBMIT_USER="${USER:-$(id -un)}"
+export ERA5_SCRIPT_DIR="$HERE"
+
+cmd=(sbatch
+     --job-name="$job_name"
+     --output="$LOG_DIR/${job_name}.o%j"
+     --error="$LOG_DIR/${job_name}.e%j"
+     ${SBATCH_OPTS[@]+"${SBATCH_OPTS[@]}"}
+     "$JOB_SCRIPT" "${TOOL_ARGS[@]}")
+
+echo "ERA5 preprocessing"
+echo "  variable : $var${level:+ @ $level hPa}${stat:+ ($stat)}"
+echo "  years    : ${years:-<none given>}"
+[ $ger_only -eq 1 ] && echo "  regions  : ${regions:-default (ger,ger16,ger32)} (--germany-only)"
+echo "  job name : $job_name"
+echo "  logs     : $LOG_DIR/${job_name}.o<jobid> / .e<jobid>"
+echo "  tool args: ${TOOL_ARGS[*]}"
+[ ${#SBATCH_OPTS[@]} -gt 0 ] && echo "  sbatch   : ${SBATCH_OPTS[*]}"
+printf '  command  : '; printf '%q ' "${cmd[@]}"; echo
+
+if [ "${ERA5_SUBMIT_DRY:-0}" = "1" ]; then
+    echo "ERA5_SUBMIT_DRY=1 -- nothing submitted"
+    exit 0
 fi
 
-if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-    echo "FATAL: no python interpreter found (load your python module above)" >&2
-    exit 1
-fi
-PY="$(command -v python3 || command -v python)"
-
-# ---------------------------------------------------------------- run it ---
-SCRIPT="./pre_process_era5.py"
-if [ ! -f "$SCRIPT" ]; then
-    echo "FATAL: process_era5.py not found next to this script" >&2
-    echo "    expected: $SCRIPT" >&2
-    exit 1
-fi
-
-echo "[$(date '+%F %T')] host   : $(hostname) (job ${SLURM_JOB_ID:-manual})"
-echo "[$(date '+%F %T')] python : $($PY --version 2>&1) [$PY]"
-echo "[$(date '+%F %T')] cdo    : $(cdo -V 2>&1 | head -n 1)"
-echo "[$(date '+%F %T')] script : $SCRIPT"
-echo "[$(date '+%F %T')] args   : $*"
-export ERA5_MAX_PARALLEL="${ERA5_MAX_PARALLEL:-8}"
-
-exec "$PY" "$SCRIPT" "$@"
+# the job script and the tool are found relative to the submit directory
+mkdir -p "$LOG_DIR"
+cd "$HERE"
+"${cmd[@]}"

@@ -14,10 +14,15 @@ plus a Germany crop.  Python port of pre_process_cerra_indv_years.sh.
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,d2m [--daymax --daymin]
                                    (FAO-56 VPD from ALREADY PROCESSED daily products)
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,dewpoint --land-only \
-                     --germany-only --regions ger --no-005deg --no-lowres
+                     --germany-only --regions ger --no-005deg
                                    (only *_ger_01deg, from the *_ger_01deg sources)
-    process_cerra.py t2m 1985-2025 --direct-01deg --land-only --daymax --daymin
-                                   (native -> 0.1deg directly, no 0.05deg at all)
+    process_cerra.py t2m 1985-2025 --land-only --daymax --daymin
+                                   (default: native -> 0.1deg directly, no 0.05deg,
+                                    only the 0.1deg products)
+    process_cerra.py t2m 1985-2025 --land-only --lowres
+                                   (+ 2deg products, e.g. for the training inputs)
+    process_cerra.py t2m 1985-2025 --via-005deg --land-only
+                                   (old route: native -> 0.05deg -> 0.1/1/2deg)
     process_cerra.py --mask-only [options]          (VAR/years optional here)
  
     <years>   2020 | 2020 2021 | 2020,2022-2024   (ranges may be reversed)
@@ -93,7 +98,7 @@ OPTIONS
                                (FAO-56 eq. 12 + 14), VPD = max(es - ea, 0).
                                1deg/2deg are remapped from the finest
                                computed VPD. --regions, --germany-only,
-                               --no-lowres, --no-01deg, --ndays work as
+                               --lowres, --no-01deg, --ndays work as
                                usual. Land-masked sources: pass --land-only
                                (and the same --lsm-threshold) so <TAG>
                                (remapcon_land_thr0.5) matches.
@@ -224,11 +229,21 @@ OPTIONS
                                region of --regions), box+3deg margin as
                                coarse-remap source, so values match a
                                full-grid run exactly.
-    --regions R[,R...]         Germany crops to write (default ger,ger16):
+    --regions R[,R...]         regional crops to write (default ger,ger16,ger32):
                                ger   = original box 4-16E, 46-56N (*_ger*)
                                ger16 = 16x16 deg, cell edges 2-18E, 43-59N
                                        (*_ger16*, 0.1deg 160x160, 2deg 8x8)
-    --no-lowres                skip the 1deg/2deg products (and their crops).
+                               ger32 = 32x32 deg Central Europe, cell edges
+                                       6W-26E, 35-67N (*_ger32*, 0.1deg
+                                       320x320, 1deg 32x32, 2deg 16x16)
+    --lowres [GRIDS]           ALSO write coarse products (and their crops):
+                               --lowres = 2deg, --lowres 1deg,2deg = both.
+                               DEFAULT: none -- only the 0.1deg products. The
+                               2deg products are what 2a_grid_change_cerra_ger.py
+                               turns into the training inputs, so input
+                               variables need --lowres.
+    --no-lowres                no coarse products (the default; kept for old
+                               job scripts, overrides --lowres).
     --no-01deg                 do NOT write the 0.1deg products. By default
                                (since change 17) every run writes them on top
                                of the usual ones (cerra_*_01deg and
@@ -241,7 +256,8 @@ OPTIONS
                                0.1deg products from the 0.05deg products
                                (no native remap).
     --01deg                    accepted for old job scripts; no-op (default).
-    --direct-01deg             the finest grid is 0.1deg: step 1 remaps the
+    --direct-01deg             DEFAULT (explicit flag kept for old job
+                               scripts). The finest grid is 0.1deg: step 1 remaps the
                                NATIVE grid directly to 0.1deg (no 0.05deg
                                intermediate, no 0.05deg products), the land
                                (and orography) mask is built on 0.1deg, and
@@ -256,6 +272,12 @@ OPTIONS
                                mostly at coasts (mask made on 0.1deg).
                                Needs europe_01deg.txt; not with --no-01deg.
                                With --vpd-from-daily: reads the _d01 sources.
+    --via-005deg               the previous default route: native -> 0.05deg
+                               (step 1), 0.1/1/2deg remapped from the 0.05deg
+                               products, masks on 0.05deg, names WITHOUT _d01
+                               (re-runs / extensions of existing 0.05deg-route
+                               data). Implied by --no-01deg and by --no-005deg
+                               (--vpd-from-daily) unless --direct-01deg is given.
     --remapbil                 bilinear interpolation instead of remapcon.
     --remapcon                 remapcon (default; --remapbil wins if both).
     --step1-remapbil           use remapbil ONLY for step 1 (native ->
@@ -484,10 +506,11 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
      series -- usually what you want for fields like peak temperature.
      Likewise the 0.05deg max/min are taken from the already remapped
      subdaily fields.
-   * --direct-01deg: the same chain with 0.1deg as the finest grid: step 1
+   * Default (--direct-01deg): the same chain with 0.1deg as the finest grid: step 1
      remaps native -> 0.1deg, step 2 runs on 0.1deg, steps 3/4 remap /
      crop 1deg/2deg from the 0.1deg products; masks are built on 0.1deg.
-     Files carry remap<m>_d01.
+     Files carry remap<m>_d01. --via-005deg: the 0.05deg chain described
+     above, files without _d01.
    * Grids: CERRA_GRID_DIR/europe_005deg.txt, europe_01deg.txt,
      europe_1deg.txt, europe_2deg.txt (cdo grid descriptions).
    * --parallel-heavy N limits how many step-1 remaps run at the same time
@@ -878,6 +901,15 @@ from __future__ import annotations
 #      e.g. cerra_dm_t2m_2020_remapcon_d01_land_thr0.5_ger_01deg.nc and
 #      mask_land_remapcon_d01_thr0.5_..._01deg.nc. Without the option every
 #      command and file name is unchanged.
+#  22. --direct-01deg is the DEFAULT. New option --via-005deg selects the old
+#      0.05deg route (names without _d01). --no-01deg, and --no-005deg with
+#      --vpd-from-daily, imply --via-005deg unless --direct-01deg is given
+#      explicitly, so job scripts using them keep working. Names are
+#      unchanged per route: direct = remap<m>_d01, 0.05deg route = remap<m>,
+#      so existing 0.05deg-route files are never taken for direct-route ones.
+#  23. Coarse products are OPTIONAL: by default only the 0.1deg products are
+#      written. --lowres adds 2deg, --lowres 1deg,2deg both (with crops and
+#      coarse masks). --no-lowres stays accepted (= the default).
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -903,11 +935,17 @@ from pathlib import Path
 #           keeps cells whose CENTRE lies inside the box, edges included, so the
 #           bounds sit half a cell inside to get exact sizes: 0.05deg 320x320,
 #           0.1deg 160x160 (2^5*5 -> 5 clean U-Net halvings), 1deg 16x16, 2deg 8x8
+#   ger32 : 32 x 32 deg Central Europe box, same centre as ger16 (10E, 51N), cell
+#           edges 6W-26E, 35-67N of the 2deg grid; same half-cell-inside bounds:
+#           0.05deg 640x640, 0.1deg 320x320 (2^6*5), 1deg 32x32, 2deg 16x16.
+#           The margin is clipped at the southern edge of the Europe grids (34N);
+#           the southernmost 2deg row (35-37N) still has all its source cells.
 REGIONS = {
     "ger":   ("4,16,46,56", "1,19,43,59"),
     "ger16": ("1.99,17.96,42.99,58.96", "-1.01,20.96,39.99,61.96"),
+    "ger32": ("-6.01,25.96,34.99,66.96", "-9.01,28.96,31.99,69.96"),
 }
-DEFAULT_REGIONS = ("ger", "ger16")
+DEFAULT_REGIONS = ("ger", "ger16", "ger32")
 # regions whose files from before the crop_box stamp existed are valid without
 # it (the old script always cut 'ger' with exactly this box)
 LEGACY_REGIONS = {"ger"}
@@ -1406,7 +1444,7 @@ class Cfg:
     ndays: tuple = ()           # --ndays: trailing N-day windows, e.g. (3, 7, 30)
     ndays_ops: tuple = ("mean",)  # --ndays-op: mean and/or sum
     heavy_par: int = 0           # --parallel-heavy: cap for the big step-1 remap
-    no_lowres: bool = False
+    lowres: tuple = ()           # coarse grids to write: ("2deg",), ("1deg", "2deg"), or none
     force_data: bool = False
     force_mask: bool = False
     keep_tmp: bool = False
@@ -1534,8 +1572,8 @@ class Cfg:
         """coarse target grids [(suffix, grid description), ...] enabled here"""
         # with 0.1deg as the finest grid it is no "coarse" grid any more
         out = [("_01deg", self.g01)] if (self.with01 and not self.fine_suf) else []
-        if not self.no_lowres:
-            out += [("_1deg", self.g1), ("_2deg", self.g2)]
+        grid = {"1deg": self.g1, "2deg": self.g2}
+        out += [(f"_{r}", grid[r]) for r in ("1deg", "2deg") if r in self.lowres]
         return out
     @property
     def lsm_id(self): return re.sub(r"[^A-Za-z0-9._-]", "_", self.lsm_file.stem)
@@ -3105,11 +3143,17 @@ def parse_args() -> tuple[Cfg, int]:
     ap.add_argument("--vpd-src-tag", default="", metavar="TAG",
                     help="product tag of the --vpd-from-daily sources (e.g. remapcon_land_thr0.5); "
                          "default: this run's tag (with --land-only also the unmasked tag)")
-    ap.add_argument("--direct-01deg", dest="direct01", action="store_true",
-                    help="step 1 remaps the NATIVE grid directly to 0.1deg (no 0.05deg "
-                         "intermediate or products); the land mask is built on 0.1deg and "
-                         "1deg/2deg are remapped from the 0.1deg products. Product and mask "
-                         "names carry remap<m>_d01 so they never mix with 0.05deg-route files")
+    ap.add_argument("--direct-01deg", dest="direct01", action="store_const", const=True,
+                    default=None,
+                    help="DEFAULT: step 1 remaps the NATIVE grid directly to 0.1deg (no "
+                         "0.05deg intermediate or products); the land mask is built on 0.1deg "
+                         "and 1deg/2deg are remapped from the 0.1deg products. Product and "
+                         "mask names carry remap<m>_d01 so they never mix with 0.05deg-route "
+                         "files")
+    ap.add_argument("--via-005deg", dest="direct01", action="store_const", const=False,
+                    help="the previous default: native -> 0.05deg, 0.1/1/2deg remapped from "
+                         "the 0.05deg products, names without _d01. Implied by --no-01deg "
+                         "and --no-005deg unless --direct-01deg is given")
     ap.add_argument("--no-005deg", dest="no005", action="store_true",
                     help="--vpd-from-daily only: write NO 0.05deg products; VPD is computed "
                          "directly on 0.1deg from the sources' 0.1deg products (e.g. "
@@ -3209,7 +3253,11 @@ def parse_args() -> tuple[Cfg, int]:
                          "missing!'). Product and mask names carry the tag "
                          "remapcon_s1bil so mixed runs never collide with pure-remapcon "
                          "files. No-op together with --remapbil (global bilinear wins).")
-    ap.add_argument("--no-lowres", action="store_true", help="skip the 1deg / 2deg products")
+    ap.add_argument("--lowres", nargs="?", const="2deg", default="", metavar="GRIDS",
+                    help="also write coarse products: --lowres = 2deg, --lowres 1deg,2deg = "
+                         "both (default: none, only 0.1deg)")
+    ap.add_argument("--no-lowres", action="store_true",
+                    help="no coarse products (the default; overrides --lowres)")
     ap.add_argument("--regions", default=",".join(DEFAULT_REGIONS), metavar="R[,R...]",
                     help="Germany crops to write, comma-separated keys of REGIONS "
                          f"({', '.join(f'{k}: {v[0]}' for k, v in REGIONS.items())}); "
@@ -3284,6 +3332,17 @@ def parse_args() -> tuple[Cfg, int]:
             + (" (--vpd-from-daily is always FAO-56 with ea = e(Td))" if a.vpd_from_daily else ""))
     if a.vpd_src_tag and not a.vpd_from_daily:
         log("WARN: --vpd-src-tag without --vpd-from-daily -- ignored")
+    lowres = () if a.no_lowres else tuple(
+        dict.fromkeys(g.strip() for g in a.lowres.split(",") if g.strip()))
+    if set(lowres) - {"1deg", "2deg"}:
+        die(f"invalid --lowres {a.lowres!r} (1deg, 2deg or 1deg,2deg)")
+    # route: --direct-01deg (default) or --via-005deg; the 0.05deg-route-only
+    # options --no-01deg / --no-005deg select the old route when neither is given
+    if a.direct01 is None:
+        a.direct01 = not (a.no01 or a.no005)
+        if not a.direct01:
+            log(f"NOTE: {'--no-01deg' if a.no01 else '--no-005deg'} -> 0.05deg route "
+                "(--via-005deg; names without _d01)")
     if a.no005 and not a.vpd_from_daily:
         die("--no-005deg is only supported with --vpd-from-daily -- for the native chain "
             "use --direct-01deg (native -> 0.1deg directly)")
@@ -3396,7 +3455,7 @@ def parse_args() -> tuple[Cfg, int]:
         remap=remap, s1_bil=a.step1_remapbil,
         land_only=a.land_only, mask_only=a.mask_only, ger_only=a.germany_only,
         with01=not a.no01, regions=regions,
-        subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, no_lowres=a.no_lowres,
+        subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, lowres=lowres,
         ndays=tuple(ndays), ndays_ops=tuple(nd_ops),
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
@@ -3433,7 +3492,7 @@ def main() -> int:
          f"{f'vpd_rh={cfg.vpd_rh} ' if cfg.vpd_daily else ''}"
          f"depth_avg={cfg.depth_avg}{f' weights={cfg.dw}' if cfg.dw else ''}"
          f"{f' out_var={cfg.out_var}' if cfg.out_var != cfg.var else ''} "
-         f"with01={cfg.with01} fine={cfg.fine_lab}{' (direct)' if cfg.direct01 else ''} regions={','.join(cfg.regions)} "
+         f"with01={cfg.with01} lowres={','.join(cfg.lowres) or 'none'} fine={cfg.fine_lab}{' (direct)' if cfg.direct01 else ''} regions={','.join(cfg.regions)} "
          f"force_data={cfg.force_data} force_mask={cfg.force_mask} thr={cfg.lsm_thr} "
          f"orog={'off' if not cfg.orog_on else f'max{cfg.orog_max:g}m (mask files only)'} "
          f"zip={os.environ.get('CERRA_ZIP') or 'off'} "
