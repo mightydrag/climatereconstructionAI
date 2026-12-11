@@ -559,6 +559,30 @@ def resolve_inputs(args):
             v = cfg.get(key, default)
             return v if v is not True else default  # bare flag -> no value
 
+        # ---- relative paths: the args files live in input/levante/, but CRAI
+        # runs from the repo root, so --data-root-dir (./data/) and
+        # --evaluation-dirs (./evaluations/) are relative to the repo root and
+        # the JSON lists of cerra_experiment_config.py sit under
+        # <repo>/data/<split>/<var>/. Candidate roots: the args file's folder,
+        # then the first parent that holds climatereconstructionai/ (repo root).
+        roots = [base] + [p for p in base.parents
+                          if (p / "climatereconstructionai").is_dir()][:1]
+        data_root = Path(str(cfg_get("data-root-dir", "./data/")))
+
+        def resolve_rel(p, *subdirs):
+            """Resolve a relative path from the args file. First existing of,
+            per root: <root>/<data-root>/<subdir>/p (each subdir in order),
+            <root>/<data-root>/p, <root>/p. Nothing exists -> the first
+            candidate (so the error message names the most likely place)."""
+            p = Path(p)
+            if p.is_absolute():
+                return p
+            cands = []
+            for r in roots:
+                dr = data_root if data_root.is_absolute() else r / data_root
+                cands += [dr / s / p for s in subdirs] + [dr / p, r / p]
+            return next((c for c in cands if c.exists()), cands[0])
+
         var = args.var or cfg_get("config-name")
         if not var:
             raise ValueError("Neither --var nor --config-name (in the args "
@@ -570,9 +594,12 @@ def resolve_inputs(args):
             raise ValueError("--run-name is missing in the args file")
         eval_dir = str(cfg_get("evaluation-dirs", "evaluations")).split(",")[0].strip()
         eval_dir = Path(eval_dir)
-        if not eval_dir.is_absolute():
-            eval_dir = base / eval_dir
         config_name = cfg_get("config-name", var)
+        if not eval_dir.is_absolute():
+            # the root whose evaluations/ holds this run, else the args folder
+            eval_dir = next((r / eval_dir for r in roots
+                             if (r / eval_dir / config_name / run_name).is_dir()),
+                            base / eval_dir)
         path_nn = eval_dir / config_name / run_name / "data"
         print(f"args file : {args.args_file}")
         print(f"run name  : {run_name}")
@@ -618,9 +645,7 @@ def resolve_inputs(args):
         ref_template = cfg_get("target-file-template")
         if this_var_jsons:
             target_json = this_var_jsons[-1]
-            target_p = Path(target_json)
-            if not target_p.is_absolute():
-                target_p = base / target_p
+            target_p = resolve_rel(target_json, "test")
             ref_files = read_data_list(target_p)
             print(f"reference : {len(ref_files)} test files from {target_json}")
             for rf in ref_files:
@@ -647,9 +672,7 @@ def resolve_inputs(args):
                 raise ValueError("--test-names is missing in the args file (and no "
                                  "--target-file-template either)")
             target_json = var_jsons[-1]
-            target_p = Path(target_json)
-            if not target_p.is_absolute():
-                target_p = base / target_p
+            target_p = resolve_rel(target_json, "test")
             ref_files = read_data_list(target_p)
             print(f"reference : {len(ref_files)} test files from {target_json}")
             for rf in ref_files:
@@ -701,9 +724,7 @@ def resolve_inputs(args):
             target_json_set = set(var_jsons[-n_target:]) if var_jsons else set()
             input_jsons = [t for t in this_var_jsons if t not in target_json_set]
             if input_jsons:
-                jp = Path(input_jsons[-1])
-                if not jp.is_absolute():
-                    jp = base / jp
+                jp = resolve_rel(input_jsons[-1], "test")
                 for cf in read_data_list(jp):
                     y = extract_year(cf)
                     if y is None:
@@ -746,9 +767,7 @@ def resolve_inputs(args):
             steady = cfg_get("steady-masks")
             if steady:
                 steady_json = [s for s in str(steady).split(",") if s.strip()][0].strip()
-                sp = Path(steady_json)
-                if not sp.is_absolute():
-                    sp = base / sp
+                sp = resolve_rel(steady_json, "test/masks", "masks")
                 mask_list = read_data_list(sp)
                 if mask_list:
                     mask_file = mask_list[0]
@@ -2293,7 +2312,9 @@ def main() -> None:
             "fgc_den": fgc_den_y,
             "fgc_bias": fgc_bias_y,
             "fgc_vr": fgc_vr_y,
-            "fgc_mom": fgc_mom_y,
+            # moment sums as flat variables (a Dataset cannot hold a dict)
+            **({f"fgcm_{k}": v for k, v in fgc_mom_y.items()}
+               if fgc_mom_y is not None else {}),
             "rank_stats": rank_y,
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
@@ -2358,8 +2379,8 @@ def main() -> None:
         fgc_den_maps.append(stats["fgc_den"])
         fgc_bias_maps.append(stats["fgc_bias"])
         fgc_vr_maps.append(stats["fgc_vr"])
-        if stats["fgc_mom"] is not None:
-            fgc_mom_maps.append(stats["fgc_mom"])
+        if fgc_mom_y is not None:
+            fgc_mom_maps.append({k: stats[f"fgcm_{k}"] for k in fgc_mom_y})
         rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
