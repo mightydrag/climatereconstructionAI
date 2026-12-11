@@ -152,6 +152,12 @@ BOXES = {
     # Central Europe, 42-58N 0-24E, 0.1 deg (160 x 240); loss on Germany only
     "ceu":    dict(reg="ceu", dataset_name="cerra_ceu01_mult_file", batch_size=32,
                    steady_region="germany"),
+    # Central Europe, 42-58N 0-24E, 0.125 deg (128 x 192 = 12 x 8 coarse 2 deg
+    # cells of 16 x 16 fine cells); products of pre_process_cerra_indv_years_with_sub.py
+    # --region ceu --box 0,24,42,58 --fine-grid 0125deg; steady_region="boxland"
+    # in an experiment puts the loss on all land of the box (docs, section 8)
+    "ceu0125": dict(reg="ceu", high_res="0125deg", dataset_name="cerra_ceu0125_mult_file",
+                    batch_size=32),
     # Germany on the old 0.05 deg dataset definition (legacy runs)
     "ger005": dict(reg="ger", dataset_name="cerra_ger_mult_file"),
 }
@@ -481,6 +487,41 @@ EXPERIMENTS = {
             static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
             asym_bottleneck_blocks=2, asym_up_layers=4,
             dewpoint_depression="dewpoint,2t"),
+    # joint VPD targets (Tmax, Tmin, Td: FAO-56 daily VPD) on native 2 deg inputs with
+    # the asymmetric U-Net; full-value targets (not residuals), so the constraints
+    # hold: Tmin <= Tmax (--temperature-range) and Td <= mean(Tmax, Tmin)
+    # (--dewpoint-depression) by construction, VPD >= 0 for every cell and day.
+    # 1) plain L1 on the three targets -- the constraints do not need a VPD loss
+    "vpd-ger-daily-joint-asym":
+        exp(["t2max", "t2min", "dewpoint"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4,
+            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin"),
+    # 2) the same + the FAO-56 VPD term in the loss (loss 15: L1 + VPD) and the
+    #    diurnal-range term, as in vpd-ger-daily-joint-upper-atmo
+    "vpd-ger-daily-joint-asym-vpdloss":
+        exp(["t2max", "t2min", "dewpoint"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4,
+            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+            loss_criterion=15, lambda_loss="dtr_valid,1.0",
+            vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    # 3) Gaussian head (mean + sigma per target) with consistent random draws:
+    #    the draws are projected onto the same constraints; set gauss_sample_corr
+    #    to the error correlation from notebooks/estimate_gauss_corr.py (run on a
+    #    validation evaluation of this experiment) -- 0 = independent draws
+    "vpd-ger-daily-joint-gauss-asym":
+        exp(["t2max", "t2min", "dewpoint"],
+            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="gauss", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
+            asym_bottleneck_blocks=2, asym_up_layers=4,
+            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+            gauss_sample_corr=0.0),
     # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
     # coarse input back after the evaluation (notebooks/add_coarse_back.py)
     "tres-ger-daily-native":

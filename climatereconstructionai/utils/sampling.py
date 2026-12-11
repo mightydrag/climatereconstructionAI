@@ -50,12 +50,48 @@ def sample_hurdle(logit_p, k, mu, sigma_px=6.0, z_occ=None, z_amt=None):
     return wet * amt
 
 
-def sample_gaussian(mu, sigma, sigma_px=6.0):
+def sample_gaussian(mu, sigma, sigma_px=6.0, shared=None, rho=0.0):
     # one spatially coherent draw from N(mu, sigma) per sample: mu, sigma
-    # (B, C, H, W) -> (B, C, H, W); correlated unit-variance noise per channel
+    # (B, C, H, W) -> (B, C, H, W); correlated unit-variance noise per channel.
+    # shared (B, 1, H, W) unit-variance noise + rho in [0, 1]: the noise of
+    # this channel is sqrt(rho) * shared + sqrt(1 - rho) * own, so channels
+    # drawn with the same `shared` field have error correlation rho
     b, c, h, w = mu.shape
     z = correlated_noise((b * c, 1, h, w), sigma_px, mu.device).reshape(b, c, h, w)
+    if shared is not None and rho > 0:
+        rho = min(max(float(rho), 0.0), 1.0)
+        z = rho ** 0.5 * shared + (1.0 - rho) ** 0.5 * z
     return mu + sigma * z
+
+
+def project_constraints(samples, names, temperature_range=None, dewpoint_depression=None):
+    """Make drawn samples obey the parameterised constraints of the mean.
+
+    samples: {channel index: tensor (B, H, W) in raw units}; names: target
+    data types (index -> name). temperature_range 'tmax,tmin': where a draw
+    has Tmin > Tmax both are set to their midpoint. dewpoint_depression
+    'dewpoint,T1[,T2]': Td is capped at the (drawn) mean of the listed
+    temperatures, the reference used by the model. Returns the names of the
+    constraints that were applied (skipped if a channel was not drawn)."""
+    idx = {n: i for i, n in enumerate(names)}
+    applied = []
+    if temperature_range:
+        hi, lo = (idx.get(n) for n in temperature_range[:2])
+        if hi in samples and lo in samples:
+            tmax, tmin = samples[hi], samples[lo]
+            bad = tmin > tmax
+            mid = 0.5 * (tmax + tmin)
+            samples[hi] = torch.where(bad, mid, tmax)
+            samples[lo] = torch.where(bad, mid, tmin)
+            applied.append("temperature_range")
+    if dewpoint_depression:
+        td = idx.get(dewpoint_depression[0])
+        refs = [idx.get(n) for n in dewpoint_depression[1:]]
+        if td in samples and refs and all(r in samples for r in refs):
+            ref = sum(samples[r] for r in refs) / len(refs)
+            samples[td] = torch.minimum(samples[td], ref)
+            applied.append("dewpoint_depression")
+    return applied
 
 
 def sample_members(logit_p, k, mu, n_members=1, sigma_px=6.0, coarse_pr=None, max_corr=10.0):

@@ -13,7 +13,7 @@ import properscoring as ps
 from .netcdfchecker import reformat_dataset
 from .netcdfloader import load_steadymask, input_month_mask
 from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types, precip_forward
-from .sampling import sample_members, sample_gaussian
+from .sampling import sample_members, sample_gaussian, project_constraints, correlated_noise
 from .plotdata import plot_data
 from .. import config as cfg
 from tqdm import tqdm
@@ -385,6 +385,14 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             data_dict["gauss_params"] = {}
             if cfg.normalize_data and data_stats is not None:
                 s_idx = len(data_stats["mean"]) - cfg.n_target_data
+            # one shared noise field per batch: with --gauss-sample-corr rho > 0
+            # the drawn errors of all Gaussian targets have correlation rho
+            rho = float(getattr(cfg, "gauss_sample_corr", 0.0) or 0.0)
+            shared = None
+            if data_dict["sample"] is not None and rho > 0:
+                b_, _, h_, w_ = sigma_norm.shape
+                shared = correlated_noise((b_, 1, h_, w_),
+                                          getattr(cfg, "hurdle_sigma_px", 6.0), "cpu")
             for k, c in enumerate(gauss_channels):
                 s = sigma_norm[:, k].float().clone()
                 if cfg.normalize_data and data_stats is not None:
@@ -400,12 +408,20 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     mu_n = data_dict["output"][:, c].float().cpu()
                     data_dict["sample"][c] = sample_gaussian(
                         mu_n.unsqueeze(1), sigma_norm[:, k].float().unsqueeze(1),
-                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0))[:, 0].clone()
+                        sigma_px=getattr(cfg, "hurdle_sigma_px", 6.0),
+                        shared=shared, rho=rho)[:, 0].clone()
                     data_dict["sample"][c] = (
                         data_dict["sample"][c] * float(data_stats["std"][s_idx + c])
                         + float(data_stats["mean"][s_idx + c])
                         if cfg.normalize_data and data_stats is not None
                         else data_dict["sample"][c])
+        if data_dict["sample"] and sigma_norm is not None:
+            # the mean obeys Tmin <= Tmax and Td <= T by construction; a draw
+            # does not, so project the drawn Gaussian targets onto the
+            # constraints (raw units, before masking)
+            project_constraints(data_dict["sample"], target_data_types(),
+                                getattr(cfg, "temperature_range", None),
+                                getattr(cfg, "dewpoint_depression", None))
         if data_dict["sample"]:
             for c, smp in data_dict["sample"].items():
                 if channel_masks is not None:
