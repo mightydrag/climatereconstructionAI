@@ -43,6 +43,14 @@ PASS 2 (only with --deseasonalize, per year):
   per-cell day-of-year climatology (from ALL years) is removed from BOTH
   fields; EV / correlation are recomputed on the anomalies.
 
+SEASONAL (--seasonal): pooled verification statistics per meteorological
+  season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
+  ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
+  gap closed per season; printed, written to the stats file and plotted in
+  <var>_<y0>-<y1>_seasonal.png with JJA (summer) highlighted. Coarse values
+  and the FGC use the points where NN, reference and coarse input are all
+  valid (as the main FGC). 4a_slurm_evaluation.sh always passes --seasonal.
+
 Outputs (into --output-dir):
   <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt, *.png
 
@@ -92,7 +100,11 @@ FRACTION OF GAP CLOSED:
   per cell before dividing; mean-of-ratios averages yearly ratios (old
   behaviour, unstable where the baseline error is tiny, e.g. dry cells).
   FGC is also reported PER METRIC (MAE, delta mean, variance ratio,
-  delta p98, EMD, PSS): printed, written to the stats file and plotted as
+  delta p98, EMD, PSS; with pass 3 also CRPS (1 - CRPS/MAE_coarse), Brier
+  (mean BSS vs the coarse input over --brier-thresholds), dry / wet spells
+  (days per year in spells >= --spell-days: 1 - |NN-ref|/|coarse-ref|) and
+  Spell PSS (day-by-day PSS of being in a long spell, as a skill score vs the
+  coarse input)): printed, written to the stats file and plotted as
   a variable x metric heatmap <var>_<y0>-<y1>_fgc_metrics.png with each
   cell annotated mean ± std (across grid cells for the per-cell metrics,
   across ROC quantiles for PSS). Bias, variance-ratio and p98 FGCs are NaN
@@ -310,6 +322,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--deseasonalize", action="store_true",
                    help="Remove the per-cell day-of-year climatology (from ALL "
                         "years) from both fields before computing EV/correlation")
+    p.add_argument("--seasonal", action="store_true",
+                   help="Additionally compute the pooled verification statistics "
+                        "per meteorological season (DJF, MAM, JJA, SON): printed, "
+                        "written to the stats file and plotted in "
+                        "<var>_<y0>-<y1>_seasonal.png with JJA highlighted")
     p.add_argument("--mask-file", default=None,
                    help="NetCDF mask file; may contain the {var} and {var_nc} "
                         "tokens (config mode: --steady-masks from "
@@ -1389,6 +1406,16 @@ def pooled_stats(se, sse, sae, sr, ssr, sn, ssn, cnr, n):
 
 MOMENT_KEYS = ("se", "sse", "sae", "sr", "ssr", "sn", "ssn", "cnr")
 
+# meteorological seasons, index 0..3 used for the --seasonal groupby
+SEASON_NAMES = ("DJF", "MAM", "JJA", "SON")
+SEASONAL_KEYS = ("seas_se", "seas_sse", "seas_sae", "seas_sr", "seas_ssr",
+                 "seas_sn", "seas_ssn", "seas_cnr", "seas_cnt",
+                 # coarse input, on the points where NN, ref AND coarse are valid
+                 "seas_c_se", "seas_c_sse", "seas_c_sae", "seas_c_sr", "seas_c_ssr",
+                 "seas_c_sn", "seas_c_ssn", "seas_c_cnr", "seas_c_cnt",
+                 # NN absolute error on those same points (FGC numerator)
+                 "seas_fgc_num")
+
 
 def moment_sums(pred, ref, prefix, where=None):
     """Lazy pooled moment sums of a prediction (NN or coarse baseline)
@@ -1749,8 +1776,13 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                            var_file_coarse, keep_mask, out_dir, tag, unit=""):
     """PASS 3 (per year): probabilistic scores of the hurdle-gamma predictive
     distribution (CRPS, Brier score, reliability) and wet/dry spell metrics,
-    each next to the coarse input. Returns the lines for the stats file."""
+    each next to the coarse input. Returns the lines for the stats file and
+    the fraction-of-gap-closed rows of these scores (vs the coarse input) for
+    the per-metric FGC table and heatmap: (label, pooled, per-cell map or
+    None, list of components or None)."""
     lines = []
+    fgc_extra = []
+    m_gap = getattr(args, "fgc_min_gap", 0.05)
 
     def out(s=""):
         print(s)
@@ -1774,7 +1806,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     spell_thr = (mm_day if str(args.spell_threshold).strip().lower() == "auto"
                  else float(args.spell_threshold))
     if not (do_prob or do_spell):
-        return lines
+        return lines, fgc_extra
 
     thr = 0.1
     shift = False
@@ -1939,6 +1971,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             if have_coarse:
                 maps["mae_coarse"] = to_map(np.where(cell_ok, acc["ae_c"] / n, np.nan))
                 maps["crpss_vs_coarse"] = to_map(1 - acc["crps_nn"] / acc["ae_c"])
+                # CRPS of the distribution vs the coarse input's absolute error
+                fgc_extra.append(("CRPS", 1 - crps_nn / mae_c if mae_c > 0 else np.nan,
+                                  maps["crpss_vs_coarse"], None))
 
             out()
             out("Brier score of exceedance events (lower is better; BSS = 1 - BS/BS_ref).")
@@ -1949,6 +1984,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             hdr += f"{'BS coarse':>11s}" if have_coarse else ""
             hdr += f"{'BS clim':>10s}{'BSS clim':>10s}" + (f"{'BSS coarse':>12s}" if have_coarse else "")
             out(hdr)
+            bss_coarse = []
             for t in brier_thr:
                 o = acc[f"o_{t}"]
                 obar = np.where(cell_ok, o / np.maximum(n, 1), 0.0)
@@ -1961,8 +1997,14 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                        + f"{bs_clim:10.4f}{1 - bs_nn / bs_clim:10.4f}"
                        + (f"{1 - bs_nn / bs_c:12.4f}" if have_coarse else ""))
                 out(row)
+                if have_coarse and bs_c > 0:
+                    bss_coarse.append(1 - bs_nn / bs_c)
                 maps[f"bss_clim_{t:g}"] = to_map(
                     1 - acc[f"bs_nn_{t}"] / (n * obar * (1 - obar)))
+            if bss_coarse:
+                # Brier skill of the NN probability vs the coarse input's 0/1
+                # forecast, one value per threshold
+                fgc_extra.append(("Brier", float(np.mean(bss_coarse)), None, bss_coarse))
             out()
             out("Reliability (forecast probability bin -> mean forecast / observed "
                 "frequency / share of points):")
@@ -2006,6 +2048,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
         map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
                      "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
         out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
+        spell_pss_fgc = []
         for kind, value in (("dry", 0), ("wet", 1)):
             res, masks = {}, {}
             for f in fields:
@@ -2029,7 +2072,32 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                                ("fbias", "frequency bias"), ("pss", "Peirce skill score")):
                 out(f"{f'days in {kind} spells: {label}:':46s}{'':>{col_w}s}" + "".join(
                     f"{skill[f][key]:{col_w}.3f}" for f in fields[1:]))
+            # fraction of gap closed of the evaluated field vs the coarse input:
+            # days per year in long spells (1 - |NN - ref| / |coarse - ref|,
+            # only where the coarse input misses by >= --fgc-min-gap x ref)
+            # and the day-by-day PSS as a skill score ((S - S_c) / (1 - S_c))
+            if "coarse input" in fields:
+                r_ = res["reference"]["days"]
+                n_ = res[nn_label]["days"]
+                c_ = res["coarse input"]["days"]
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    gap = np.abs(c_ - r_)
+                    cell = np.where(gap >= m_gap * np.abs(r_) + 1e-9,
+                                    1 - np.abs(n_ - r_) / gap, np.nan)
+                    rm, nm, cm = (float(np.nanmean(v)) for v in (r_, n_, c_))
+                    pooled = (1 - abs(nm - rm) / abs(cm - rm)
+                              if abs(cm - rm) >= m_gap * abs(rm) + 1e-9 else np.nan)
+                label_ = f"{kind.capitalize()} spells"
+                fgc_extra.append((label_, pooled, to_map(cell), None))
+                maps[f"{kind}_days_fgc"] = to_map(cell)
+                p_nn, p_c = skill[nn_label]["pss"], skill["coarse input"]["pss"]
+                if np.isfinite(p_nn) and np.isfinite(p_c) and p_c < 1 - 1e-12:
+                    spell_pss_fgc.append((p_nn - p_c) / (1 - p_c))
+                out(f"{f'fraction of gap closed, days in {kind} spells:':46s}"
+                    f"{pooled:{col_w}.3f}")
             out()
+        if spell_pss_fgc:
+            fgc_extra.append(("Spell PSS", float(np.mean(spell_pss_fgc)), None, spell_pss_fgc))
 
     if maps:
         nc = out_dir / f"{tag}_prob_spell_maps.nc"
@@ -2040,7 +2108,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                          "brier_thresholds": ",".join(f"{t:g}" for t in brier_thr)})
         ds.to_netcdf(nc)
         print(f"Probabilistic / spell maps written to {nc}")
-    return lines
+    return lines, fgc_extra
 
 
 def main() -> None:
@@ -2196,6 +2264,8 @@ def main() -> None:
     doy_acc = {"doy_sum_ref": None, "doy_cnt_ref": None,
                "doy_sum_nn": None, "doy_cnt_nn": None,
                "doy_sum_coarse": None, "doy_cnt_coarse": None}
+    # per-season moment sums (--seasonal), accumulated over the years
+    seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
 
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
@@ -2366,6 +2436,55 @@ def main() -> None:
                 stats_members["doy_sum_coarse"] = coarse.groupby(doy).sum()
                 stats_members["doy_cnt_coarse"] = coarse.groupby(doy).count()
 
+        if fgc_mom_y is not None:
+            stats_members.update({f"fgc_mom_{k}": v
+                                  for k, v in fgc_mom_y.items()})
+
+        # per-season pooled moment sums (--seasonal), same single pass;
+        # season 0=DJF (Dec + Jan/Feb), 1=MAM, 2=JJA, 3=SON
+        if args.seasonal:
+            m = ref["time"].dt.month
+            season_da = xr.where((m == 12) | (m <= 2), 0,
+                                 xr.where(m <= 5, 1,
+                                          xr.where(m <= 8, 2, 3))).astype("int32")
+            season_da = season_da.rename("season")
+
+            def seas_sum(da):
+                # group by season, then sum over all remaining (spatial) dims
+                g = da.groupby(season_da).sum()
+                return g.sum(dim=[d for d in g.dims if d != "season"])
+
+            valid = err.notnull()
+            err_v = err.where(valid)
+            ref_v = ref.where(valid)
+            nn_v = nn.where(valid)
+            stats_members["seas_se"] = seas_sum(err_v)
+            stats_members["seas_sse"] = seas_sum(err_v ** 2)
+            stats_members["seas_sae"] = seas_sum(np.abs(err_v))
+            stats_members["seas_sr"] = seas_sum(ref_v)
+            stats_members["seas_ssr"] = seas_sum(ref_v ** 2)
+            stats_members["seas_sn"] = seas_sum(nn_v)
+            stats_members["seas_ssn"] = seas_sum(nn_v ** 2)
+            stats_members["seas_cnr"] = seas_sum(nn_v * ref_v)
+            stats_members["seas_cnt"] = seas_sum(valid)
+            if coarse is not None:
+                # common points of NN, ref and coarse input (as the main FGC):
+                # coarse sums and count, and the NN error on the same points
+                valid_c = valid & coarse.notnull()
+                c_v = coarse.where(valid_c)
+                r_c = ref.where(valid_c)
+                err_cv = c_v - r_c
+                stats_members["seas_c_se"] = seas_sum(err_cv)
+                stats_members["seas_c_sse"] = seas_sum(err_cv ** 2)
+                stats_members["seas_c_sae"] = seas_sum(np.abs(err_cv))
+                stats_members["seas_c_sr"] = seas_sum(r_c)
+                stats_members["seas_c_ssr"] = seas_sum(r_c ** 2)
+                stats_members["seas_c_sn"] = seas_sum(c_v)
+                stats_members["seas_c_ssn"] = seas_sum(c_v ** 2)
+                stats_members["seas_c_cnr"] = seas_sum(c_v * r_c)
+                stats_members["seas_c_cnt"] = seas_sum(valid_c)
+                stats_members["seas_fgc_num"] = seas_sum(np.abs(err.where(valid_c)))
+
         # one .compute() -> ONE pass over the data per year
         stats = xr.Dataset(stats_members).compute()
 
@@ -2381,6 +2500,10 @@ def main() -> None:
         fgc_vr_maps.append(stats["fgc_vr"])
         if fgc_mom_y is not None:
             fgc_mom_maps.append({k: stats[f"fgcm_{k}"] for k in fgc_mom_y})
+        if "fgc_mom_cnt" in stats.variables:
+            fgc_mom_maps.append({k[len("fgc_mom_"):]: stats[k]
+                                 for k in stats.variables
+                                 if k.startswith("fgc_mom_")})
         rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
@@ -2414,6 +2537,12 @@ def main() -> None:
                     continue
                 v = stats[k].astype("float64")
                 doy_acc[k] = v if doy_acc[k] is None else doy_acc[k] + v
+        if args.seasonal:
+            for k in SEASONAL_KEYS:
+                if k not in stats:
+                    continue
+                v = stats[k].astype("float64")
+                seas_acc[k] = v if seas_acc[k] is None else seas_acc[k] + v
 
     # ---------------- aggregate across years ----------------------------
     def mean_over_years(maps):
@@ -2463,6 +2592,44 @@ def main() -> None:
         n_vr_m = xr.where(r_ok, var_["n"] / var_["r"], np.nan)
         fgc_vr_map = xr.where(np.abs(c_vr_m - 1) >= args.fgc_min_gap,
                               1 - np.abs(n_vr_m - 1) / np.abs(c_vr_m - 1), np.nan)
+
+    # ---- seasonal pooled statistics (--seasonal) ------------------------
+    seasonal = None
+    if args.seasonal and seas_acc["seas_se"] is not None:
+        seasonal = {}
+        for i, sname in enumerate(SEASON_NAMES):
+            g = {k: (float(seas_acc[k].reindex(season=[i], fill_value=0.0)
+                          .isel(season=0)) if seas_acc[k] is not None
+                     else np.nan) for k in SEASONAL_KEYS}
+            nn_s = pooled_stats(g["seas_se"], g["seas_sse"], g["seas_sae"],
+                                g["seas_sr"], g["seas_ssr"], g["seas_sn"],
+                                g["seas_ssn"], g["seas_cnr"], g["seas_cnt"])
+            entry = {"nn": nn_s}
+            if np.isfinite(g.get("seas_c_cnt", np.nan)) and g["seas_c_cnt"] >= 2:
+                c_s = pooled_stats(g["seas_c_se"], g["seas_c_sse"],
+                                   g["seas_c_sae"], g["seas_c_sr"], g["seas_c_ssr"],
+                                   g["seas_c_sn"], g["seas_c_ssn"], g["seas_c_cnr"],
+                                   g["seas_c_cnt"])
+                entry["coarse"] = c_s
+                # MAE fraction of gap closed on the common points
+                if g["seas_c_sae"] > 0:
+                    entry["fgc"] = 1 - g["seas_fgc_num"] / g["seas_c_sae"]
+            seasonal[sname] = entry
+        print("Seasonal statistics (pooled over all years and grid cells), NN"
+              + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":")
+        print(f"  {'season':<6s}{'n':>9s}{'bias':>9s}{'RMSE':>9s}{'MAE':>9s}"
+              f"{'EV':>8s}{'corr':>8s}{'var_r':>8s}"
+              + (f"{'cRMSE':>9s}{'cMAE':>9s}{'FGC':>8s}" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else ""))
+        for sname in SEASON_NAMES:
+            e = seasonal[sname]
+            nn_s = e["nn"]
+            line = (f"  {sname:<6s}{nn_s['n']:>9d}{nn_s['bias']:>9.4f}"
+                    f"{nn_s['rmse']:>9.4f}{nn_s['mae']:>9.4f}{nn_s['ev']:>8.3f}"
+                    f"{nn_s['corr']:>8.3f}{nn_s['var_ratio']:>8.3f}")
+            if "coarse" in e:
+                line += (f"{e['coarse']['rmse']:>9.4f}{e['coarse']['mae']:>9.4f}"
+                         f"{e.get('fgc', np.nan):>8.3f}")
+            print(line)
 
     # ---- VALUE-style per-cell maps (mean over the years) -----------------
     rank_mean = mean_over_years(rank_maps)
@@ -2671,10 +2838,16 @@ def main() -> None:
               f"ROCSS wet = {rocss_wet_s:.4f}")
 
     # ---------------- PASS 3: probabilistic scores, dry/wet spells -------
-    prob_lines = prob_and_spell_metrics(
+    prob_lines, prob_fgc = prob_and_spell_metrics(
         args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
         chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag,
         unit=unit)
+    # CRPS, Brier, spell scores join the per-metric FGC table and heatmap
+    if prob_fgc and show_c:
+        fgc_rows.extend(prob_fgc)
+        print("Fraction of gap closed per metric, probabilistic / spell scores:")
+        for label, pooled, _, _ in prob_fgc:
+            print(f"  {label:<12s} {pooled:.4f}")
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
@@ -3011,8 +3184,10 @@ def main() -> None:
                         "EMD favour --nn-suffix sample)\n")
             for label, pooled, cmap_, extra in fgc_rows:
                 if extra is not None:
+                    over = {"PSS": "ROC quantiles", "Brier": "thresholds",
+                            "Spell PSS": "dry and wet spells"}.get(label, "components")
                     f.write(f"  {label:<12s} {pooled:.6f}  "
-                            f"(mean+-std over ROC quantiles: "
+                            f"(mean+-std over {over}: "
                             f"{float(np.mean(extra)):.6f} +- "
                             f"{float(np.std(extra)):.6f})\n")
                 elif cmap_ is not None:
@@ -3054,6 +3229,22 @@ def main() -> None:
                     f"{float(wet_rel_map.mean()):.6f}\n")
             f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
                     f"{float(rocss_wet_map.mean()):.6f}\n")
+        if seasonal:
+            f.write("\nSeasonal statistics (pooled over all years and grid cells), NN"
+                    + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":\n")
+            f.write(f"  {'season':<6s}{'n':>9s}{'bias':>9s}{'RMSE':>9s}{'MAE':>9s}"
+                    f"{'EV':>8s}{'corr':>8s}{'var_r':>8s}"
+                    + (f"{'cRMSE':>9s}{'cMAE':>9s}{'FGC':>8s}" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + "\n")
+            for sname in SEASON_NAMES:
+                e = seasonal[sname]
+                nn_s = e["nn"]
+                line = (f"  {sname:<6s}{nn_s['n']:>9d}{nn_s['bias']:>9.6f}"
+                        f"{nn_s['rmse']:>9.6f}{nn_s['mae']:>9.6f}{nn_s['ev']:>8.4f}"
+                        f"{nn_s['corr']:>8.4f}{nn_s['var_ratio']:>8.4f}")
+                if "coarse" in e:
+                    line += (f"{e['coarse']['rmse']:>9.6f}{e['coarse']['mae']:>9.6f}"
+                             f"{e.get('fgc', np.nan):>8.4f}")
+                f.write(line + "\n")
         f.write(f"Valid space-time points:        {n_total}\n")
         if point_stats_on:
             if args.point_radius_km > 0:
@@ -3374,6 +3565,34 @@ def main() -> None:
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
         plt.tight_layout()
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
+        plt.close(fig)
+
+    # --- seasonal statistics: bars per season, JJA highlighted -------------
+    if seasonal:
+        metrics = [("rmse", "RMSE"), ("mae", "MAE"), ("ev", "Explained variance"),
+                   ("corr", "Correlation")]
+        if any("fgc" in seasonal[s] for s in SEASON_NAMES):
+            metrics.append(("fgc", "FGC (MAE)"))
+        fig, axes = plt.subplots(1, len(metrics),
+                                 figsize=(3.2 * len(metrics), 3.6))
+        if len(metrics) == 1:
+            axes = [axes]
+        for ax, (key, label) in zip(axes, metrics):
+            vals = [seasonal[s]["nn"].get(key, np.nan) if key != "fgc"
+                    else seasonal[s].get("fgc", np.nan) for s in SEASON_NAMES]
+            colors = ["C3" if s == "JJA" else "C0" for s in SEASON_NAMES]
+            ax.bar(SEASON_NAMES, vals, color=colors)
+            if key in ("ev", "corr"):
+                ax.axhline(0, color="k", lw=0.8)
+            if key == "fgc":
+                ax.axhline(0, color="k", lw=0.8)
+                ax.axhline(1, color="gray", lw=0.8, ls=":")
+            ax.set_ylabel(label)
+            ax.set_title(label)
+        axes[0].set_title(f"RMSE (JJA = summer, red)")
+        fig.suptitle(with_meta(f"Seasonal statistics, {ylab}"))
+        plt.tight_layout()
+        fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
 
     # --- ROC curves for exceedance events (AUC / PSS) ----------------------
