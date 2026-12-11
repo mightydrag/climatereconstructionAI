@@ -11,10 +11,12 @@
 #   sbatch submit_process_era5.sh 2t 2020-2023 --germany-only --no-005 --no-lowres --land-only
 #   sbatch submit_process_era5.sh 2t 2020 --subdaily --interval 3
 #
-# Output region is EXCLUSIVE (one region per run): --region europe (default)
-# writes the full Europe products (15W-35E, 34-72N) without _ger crops;
-# --region germany (alias --germany-only) writes ONLY the Germany crop
-# products (4-16E, 46-56N), with values identical to a full run's crops.
+# Output regions: by default the full Europe products (15W-35E, 34-72N) PLUS
+# the regional crops of --regions (default ger,ger16,ger32 -- the same boxes as
+# the CERRA script: ger 4-16E/46-56N, ger16 16x16 deg, ger32 32x32 deg Central
+# Europe). --germany-only writes ONLY the regional crops, with values identical
+# to a full run's crops:
+#   sbatch submit_process_era5.sh 2t 1985-2025 --germany-only --regions ger16,ger32
 #
 # Job parameters below can be overridden at submission:
 #   sbatch -J era5_2t -t 06:00:00 --mem=60000 --cpus-per-task=16 \

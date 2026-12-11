@@ -22,6 +22,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
  Examples
     # Germany box (default), default loss
     "t2m-ger":          exp("t2m", DRIVERS),
+    # 16 x 16 deg box (2 deg: 8 x 8) / 32 x 32 deg Central Europe (2 deg: 16 x 16)
+    "t2m-ger16":        exp("t2m", DRIVERS, box="ger16"),
+    "t2m-ger32-boxland": exp("t2m", DRIVERS, box="ger32", steady_region="boxland"),
     # Central Europe box, plain L1, +-1 day window, seasonal inputs
     "t2m-ceu-l1":       exp("t2m", DRIVERS + SEASON, box="ceu", method="l1", window=(1, 1)),
     # precipitation: hurdle-gamma head with ensemble / Bernoulli-gamma
@@ -153,13 +156,27 @@ BOXES = {
     "ceu":    dict(reg="ceu", dataset_name="cerra_ceu01_mult_file", batch_size=32,
                    steady_region="germany"),
     # Central Europe, 42-58N 0-24E, 0.125 deg (128 x 192 = 12 x 8 coarse 2 deg
-    # cells of 16 x 16 fine cells); products of pre_process_cerra_indv_years_with_sub.py
-    # --region ceu --box 0,24,42,58 --fine-grid 0125deg; steady_region="boxland"
+    # cells of 16 x 16 fine cells); LEGACY: products of the former notebooks/ copy
+    # of the preprocessing script (--region ceu --box 0,24,42,58 --fine-grid
+    # 0125deg), which the slurm-scripts version does not support -- use the
+    # ger16 / ger32 boxes for new runs; steady_region="boxland"
     # in an experiment puts the loss on all land of the box (docs, section 8)
     "ceu0125": dict(reg="ceu", high_res="0125deg", dataset_name="cerra_ceu0125_mult_file",
                     batch_size=32),
     # Germany on the old 0.05 deg dataset definition (legacy runs)
     "ger005": dict(reg="ger", dataset_name="cerra_ger_mult_file"),
+    # 16 x 16 deg box around Germany, cell edges 2-18E, 43-59N, 0.1 deg
+    # (160 x 160 = 8 x 8 coarse 2 deg cells); region ger16 of
+    # input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py (--regions)
+    # and of pre_process_era5.py. Loss on land in Germany by default,
+    # steady_region="boxland" -> all land of the box. batch_size: first guess
+    # from the pixel count (ceu 160 x 240 runs with 32), tune to the GPU memory
+    "ger16":  dict(reg="ger16", dataset_name="cerra_ger16_01_mult_file", batch_size=32),
+    # 32 x 32 deg Central Europe box, same centre as ger16, cell edges 6W-26E,
+    # 35-67N, 0.1 deg (320 x 320 = 16 x 16 coarse 2 deg cells); region ger32 of
+    # the same scripts. Much sea (North Sea, Baltic, Mediterranean, Biscay):
+    # all-sea 2 deg cells are missing in the land-only products
+    "ger32":  dict(reg="ger32", dataset_name="cerra_ger32_01_mult_file", batch_size=8),
 }
  
 # ---- 2c. METHODS (downscaling method = loss setup) ---------------------------
@@ -383,6 +400,15 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    # the same on the larger boxes (ger16: 2 deg 8 x 8, ger32: 2 deg 16 x 16),
+    # loss on all land of the box
+    **{f"vpd-{bx}-daily-joint-upper-atmo-boxland":
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box=bx, window=(1, 1),
+        steady_region="boxland",
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+       for bx in ("ger16", "ger32")},
     # local predictor standardisation (--local-norm monthly), targets unchanged
     "vpd-ger-daily-joint-upper-atmo-localnorm":
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),

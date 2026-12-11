@@ -224,10 +224,13 @@ OPTIONS
                                region of --regions), box+3deg margin as
                                coarse-remap source, so values match a
                                full-grid run exactly.
-    --regions R[,R...]         Germany crops to write (default ger,ger16):
+    --regions R[,R...]         regional crops to write (default ger,ger16,ger32):
                                ger   = original box 4-16E, 46-56N (*_ger*)
                                ger16 = 16x16 deg, cell edges 2-18E, 43-59N
                                        (*_ger16*, 0.1deg 160x160, 2deg 8x8)
+                               ger32 = 32x32 deg Central Europe, cell edges
+                                       6W-26E, 35-67N (*_ger32*, 0.1deg
+                                       320x320, 1deg 32x32, 2deg 16x16)
     --no-lowres                skip the 1deg/2deg products (and their crops).
     --no-01deg                 do NOT write the 0.1deg products. By default
                                (since change 17) every run writes them on top
@@ -903,11 +906,17 @@ from pathlib import Path
 #           keeps cells whose CENTRE lies inside the box, edges included, so the
 #           bounds sit half a cell inside to get exact sizes: 0.05deg 320x320,
 #           0.1deg 160x160 (2^5*5 -> 5 clean U-Net halvings), 1deg 16x16, 2deg 8x8
+#   ger32 : 32 x 32 deg Central Europe box, same centre as ger16 (10E, 51N), cell
+#           edges 6W-26E, 35-67N of the 2deg grid; same half-cell-inside bounds:
+#           0.05deg 640x640, 0.1deg 320x320 (2^6*5), 1deg 32x32, 2deg 16x16.
+#           The margin is clipped at the southern edge of the Europe grids (34N);
+#           the southernmost 2deg row (35-37N) still has all its source cells.
 REGIONS = {
     "ger":   ("4,16,46,56", "1,19,43,59"),
     "ger16": ("1.99,17.96,42.99,58.96", "-1.01,20.96,39.99,61.96"),
+    "ger32": ("-6.01,25.96,34.99,66.96", "-9.01,28.96,31.99,69.96"),
 }
-DEFAULT_REGIONS = ("ger", "ger16")
+DEFAULT_REGIONS = ("ger", "ger16", "ger32")
 # regions whose files from before the crop_box stamp existed are valid without
 # it (the old script always cut 'ger' with exactly this box)
 LEGACY_REGIONS = {"ger"}

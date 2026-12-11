@@ -90,14 +90,14 @@ VAR_NAMES = {
 }
 #STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
 STATIC_VARS = {}
-# Domain: the products of pre_process_cerra_indv_years_with_sub.py carry the
-# region tag (--region) and the fine-grid suffix (--fine-grid / --01deg) in
-# their names. Germany at 0.1 deg (the original setup):
-#     REG = "_ger", HIGH_RES = "_01deg"
-# Central Europe box 0-24E / 42-58N at 0.125 deg (12 x 8 coarse cells, 16 x 16
-# fine cells per 2 deg cell), produced with
-#     --region ceu --box 0,24,42,58 --fine-grid 0125deg:
-#     REG = "_ceu", HIGH_RES = "_0125deg"
+# Domain: the products of input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
+# carry the region tag (--regions) and the grid suffix in their names:
+#     REG = "_ger",   HIGH_RES = "_01deg"   Germany 4-16E, 46-56N (original setup)
+#     REG = "_ger16", HIGH_RES = "_01deg"   16 x 16 deg, 2-18E, 43-59N (160 x 160, 2 deg 8 x 8)
+#     REG = "_ger32", HIGH_RES = "_01deg"   32 x 32 deg Central Europe, 6W-26E, 35-67N
+#                                           (320 x 320, 2 deg 16 x 16)
+# (legacy: REG = "_ceu", HIGH_RES = "_0125deg" from the former notebooks/ copy
+# of the preprocessing script, --region ceu --box 0,24,42,58 --fine-grid 0125deg)
 REG = "_ger"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
