@@ -60,13 +60,9 @@ OPTIONS
                            the input auto-switches to the hourly 1H tree when
                            one exists (see --subdaily).
   grids and crops
-    DEFAULT: COARSE GRIDS ONLY. Only the 1deg / 2deg products (and their
-    regional crops) are written -- ERA5 serves as the coarse predictor source.
-    The 0.25deg daily product is built in tmp_files as the remap source and
-    deleted afterwards; the 0.05deg chain is skipped (it would only
-    interpolate the 0.25deg data before averaging it up again).
-    --fine                 ALSO write the fine products: 0.25deg, and 0.05deg
-                           unless --no-005 (the previous default)
+    The 0.25deg native product is always written; 0.05deg and 1deg are
+    skipped by default (--with-005 / --with-1deg), only the 2deg coarse
+    grid is produced.
     --regions R[,R...]     regional crops (default ger,ger16,ger32; same
                            boxes as the CERRA script):
                              ger   4-16E, 46-56N (original Germany box)
@@ -726,7 +722,6 @@ class Cfg:
     no_lowres: bool = False
     ger_only: bool = False
     regions: tuple = DEFAULT_REGIONS   # Germany crops (keys of REGIONS)
-    fine: bool = False                  # --fine: also write the fine (0.25/0.05) products
     daily_only: bool = False
     stat: str = "mean"
     comps: tuple = ()            # derived variable: ((code, weight), ...)
@@ -782,9 +777,6 @@ class Cfg:
     def mask005(self):
         return self.tmp_dir / f"mask_land_{self.ntag}_thr{self.lsm_thr:g}_{self.lsm_id}_005deg.nc"
  
-    @property
-    def coarse_only(self): return not self.fine
-
     def coarse_grids(self) -> list:
         """coarse target grids [(product suffix, grid description), ...] enabled here"""
         if self.no_lowres:
@@ -881,11 +873,8 @@ class YearJob:
         """every output file of one product in this mode"""
         c = self.c
         regs = c.regions
-        if c.coarse_only:
-            sufs = []
-        else:
-            sufs = [] if c.ger_only else ["025"] + ([] if c.no_005 else ["005"])
-            sufs += [f"025{r}" for r in regs] + ([] if c.no_005 else [f"005{r}" for r in regs])
+        sufs = [] if c.ger_only else ["025"] + ([] if c.no_005 else ["005"])
+        sufs += [f"025{r}" for r in regs] + ([] if c.no_005 else [f"005{r}" for r in regs])
         if not c.no_lowres:
             if c.no_1deg:
                 sufs += ["ger2deg"] if c.ger_only else ["2deg", "ger2deg"]
@@ -893,11 +882,6 @@ class YearJob:
                 sufs += ["ger1deg", "ger2deg"] if c.ger_only else ["1deg", "2deg", "ger1deg", "ger2deg"]
         return [self.prod_file(pid, s) for s in sufs]
  
-    def tmp025(self, pid: str) -> Path:
-        """coarse-only runs: the 0.25deg daily product, kept in tmp_files only
-        as the source of the 1deg/2deg remaps"""
-        return self.c.tmp_dir / self.prod_file(pid, "025").name.replace(".nc", "_src.nc")
-
     def uptodate(self, f: Path, expts: int) -> bool:
         return (not self.c.force) and expts > 0 and f.exists() and ntime(f) == expts
  
@@ -1258,26 +1242,8 @@ class YearJob:
         # In --germany-only mode the products are cropped right inside the
         # chain (-sellonlatbox is per-cell and commutes with the temporal
         # operators, so the values equal a full run's crop).
-        if c.coarse_only:
-            if c.ger_only:
-                self.log("step 3/5: fine products skipped (coarse grids only; "
-                         "step 4 averages the 0.25deg intermediate directly)")
-            for p in ([] if c.ger_only else prods):
-                f = self.tmp025(p.id)
-                if all(self.uptodate(g, p.expts) for g in self.prod_files(p.id)):
-                    self.log(f"step 3/5: {p.id} coarse outputs complete -- no 0.25deg source needed")
-                    continue
-                if self.uptodate(f, p.expts):
-                    self.log(f"step 3/5: {p.id} reusing 0.25deg remap source {f.name}")
-                    continue
-                self.log(f"step 3/5: {p.id} 0.25deg remap source (tmp, from {src025})")
-                if not cdo(f"{p.id} on 0.25deg (remap source)",
-                           [*p.chain, *self.tfix], [src025], f, self.pre):
-                    self.issue(f"step 3 failed ({p.id} 0.25deg remap source)")
-                    return False
-                self.finish(f, log_size=False)
-        for p in ([] if c.coarse_only else prods):
-            # 0.25deg family (always produced with --fine)
+        for p in prods:
+            # 0.25deg family (always produced)
             if c.ger_only:
                 for r in c.regions:
                     box = REGIONS[r][0]
@@ -1434,10 +1400,7 @@ class YearJob:
                     self.log(f"   {hsize(f)}  {n} timesteps  {f}")
         if c.is_pr and not bad:
             # factor-24 guard: European / German annual-mean precipitation is ~1-4 mm/day
-            if c.coarse_only:
-                f = self.prod_file(day_pid, f"{c.regions[0]}1deg" if c.ger_only else "1deg")
-            else:
-                f = self.prod_file(day_pid, f"025{c.regions[0]}" if c.ger_only else "025")
+            f = self.prod_file(day_pid, f"025{c.regions[0]}" if c.ger_only else "025")
             v = cdo_float(["output", "-timmean", "-fldmean", f])
             if v is None:
                 self.log("   WARNING: precipitation plausibility check failed to run")
@@ -1451,8 +1414,7 @@ class YearJob:
                     bad = True
         if not bad:
             if not c.keep_tmp:
-                for f in (self.in005, self.in025, self.msk25, self.msk05, *self.tmp_parts,
-                          *(self.tmp025(p.id) for p in prods)):
+                for f in (self.in005, self.in025, self.msk25, self.msk05, *self.tmp_parts):
                     rm(f)
             self.log(f"================= year ok in {fmt_elapsed(time.time() - t0)} =================")
         else:
@@ -1704,9 +1666,6 @@ def parse_args() -> tuple:
                     help="also produce the 0.05deg products (default: skipped)")
     ap.add_argument("--with-1deg", dest="no_1deg", action="store_false", default=True,
                     help="also produce the 1deg products (default: skipped, only 2deg)")
-    ap.add_argument("--fine", action="store_true",
-                    help="also write the fine products (0.25deg, and 0.05deg with "
-                         "--with-005); default: coarse grids only")
     ap.add_argument("--no-lowres", dest="no_lowres", action="store_true")
     ap.add_argument("--level", default="", metavar="V",
                     help="select one pressure level (pl variables, e.g. 500)")
@@ -1733,9 +1692,6 @@ def parse_args() -> tuple:
                          "memory-heavy GRIB ingest -- independent of "
                          "--max-parallel; 0 = unlimited (default)")
     a = ap.parse_args()
-    if not a.fine and a.no_lowres:
-        die("--no-lowres without --fine leaves nothing to write (the default writes only "
-            "the coarse 1deg/2deg products)")
     regions = tuple(dict.fromkeys(r.strip() for r in a.regions.split(",") if r.strip()))
     bad_r = [r for r in regions if r not in REGIONS]
     if bad_r or not regions:
@@ -1927,7 +1883,7 @@ def parse_args() -> tuple:
         grid_dir=grid_dir, g025=g025, level=a.level, allow_partial=a.allow_partial,
         land_only=a.land_only, lsm_file=lsm_file, lsm_var=a.lsm_var, lsm_thr=a.lsm_threshold,
         remap=remap, native_remap=native_remap, no_005=a.no_005, no_1deg=a.no_1deg,
-        no_lowres=a.no_lowres, fine=a.fine,
+        no_lowres=a.no_lowres,
         ger_only=a.germany_only, daily_only=a.daily_only, stat=stat, channel=channel,
         comps=DERIVED.get(var, ()),
         subdaily=a.subdaily, interval_h=a.interval,
@@ -1964,7 +1920,7 @@ def main() -> int:
     log(f"  options   : native-regrid=remap{cfg.native_remap} (inline setgridtype,regular on the "
         f"raw GRIB)  coarse-regrid=remap{cfg.remap}  land_only={cfg.land_only} "
         f"stat={cfg.stat} channel={cfg.channel} daily_only={cfg.daily_only} subdaily={cfg.subdaily} interval={cfg.interval_h} ger_only={cfg.ger_only} "
-        f"force={cfg.force} fine={cfg.fine} no_005={cfg.no_005} no_1deg={cfg.no_1deg} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
+        f"force={cfg.force} no_005={cfg.no_005} no_1deg={cfg.no_1deg} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
         f"allow_partial={cfg.allow_partial} min_res={MIN_RES_H}h "
         f"zip={os.environ.get('ERA5_ZIP') or 'off'} heavy={cfg.heavy_par or 'unlimited'}")
     log(f"  input dirs: {cfg.in_main} | {cfg.in_alt}")
