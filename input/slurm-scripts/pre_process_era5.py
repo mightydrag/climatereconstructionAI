@@ -726,6 +726,7 @@ class Cfg:
     no_lowres: bool = False
     ger_only: bool = False
     regions: tuple = DEFAULT_REGIONS   # Germany crops (keys of REGIONS)
+    fine: bool = False                  # --fine: also write the fine (0.25/0.05) products
     daily_only: bool = False
     stat: str = "mean"
     comps: tuple = ()            # derived variable: ((code, weight), ...)
@@ -781,6 +782,9 @@ class Cfg:
     def mask005(self):
         return self.tmp_dir / f"mask_land_{self.ntag}_thr{self.lsm_thr:g}_{self.lsm_id}_005deg.nc"
  
+    @property
+    def coarse_only(self): return not self.fine
+
     def coarse_grids(self) -> list:
         """coarse target grids [(product suffix, grid description), ...] enabled here"""
         if self.no_lowres:
@@ -1700,6 +1704,9 @@ def parse_args() -> tuple:
                     help="also produce the 0.05deg products (default: skipped)")
     ap.add_argument("--with-1deg", dest="no_1deg", action="store_false", default=True,
                     help="also produce the 1deg products (default: skipped, only 2deg)")
+    ap.add_argument("--fine", action="store_true",
+                    help="also write the fine products (0.25deg, and 0.05deg with "
+                         "--with-005); default: coarse grids only")
     ap.add_argument("--no-lowres", dest="no_lowres", action="store_true")
     ap.add_argument("--level", default="", metavar="V",
                     help="select one pressure level (pl variables, e.g. 500)")
@@ -1920,7 +1927,7 @@ def parse_args() -> tuple:
         grid_dir=grid_dir, g025=g025, level=a.level, allow_partial=a.allow_partial,
         land_only=a.land_only, lsm_file=lsm_file, lsm_var=a.lsm_var, lsm_thr=a.lsm_threshold,
         remap=remap, native_remap=native_remap, no_005=a.no_005, no_1deg=a.no_1deg,
-        no_lowres=a.no_lowres,
+        no_lowres=a.no_lowres, fine=a.fine,
         ger_only=a.germany_only, daily_only=a.daily_only, stat=stat, channel=channel,
         comps=DERIVED.get(var, ()),
         subdaily=a.subdaily, interval_h=a.interval,
@@ -1957,7 +1964,7 @@ def main() -> int:
     log(f"  options   : native-regrid=remap{cfg.native_remap} (inline setgridtype,regular on the "
         f"raw GRIB)  coarse-regrid=remap{cfg.remap}  land_only={cfg.land_only} "
         f"stat={cfg.stat} channel={cfg.channel} daily_only={cfg.daily_only} subdaily={cfg.subdaily} interval={cfg.interval_h} ger_only={cfg.ger_only} "
-        f"force={cfg.force} no_005={cfg.no_005} no_1deg={cfg.no_1deg} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
+        f"force={cfg.force} fine={cfg.fine} no_005={cfg.no_005} no_1deg={cfg.no_1deg} no_lowres={cfg.no_lowres} thr={cfg.lsm_thr} "
         f"allow_partial={cfg.allow_partial} min_res={MIN_RES_H}h "
         f"zip={os.environ.get('ERA5_ZIP') or 'off'} heavy={cfg.heavy_par or 'unlimited'}")
     log(f"  input dirs: {cfg.in_main} | {cfg.in_alt}")
