@@ -49,6 +49,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    e.g. "0125deg") besides reg / steady_region / dataset_name
     window         (days before, days after) -> --lstm-steps; None = no temporal window
     static         static fields, default ["orography"]
+                   Inputs with an `era5` source in variables.py (q850, q700) are
+                   read from the ERA5 products instead of CERRA (see ERA5_NC_TPL);
+                   they can only be inputs, not targets or static fields
     input_grid     "filled" (default): inputs as blocky 2 deg values on the 0.1 deg grid;
                    "native": inputs on their own 2 deg grid (the _ger_2deg products),
                    static fields first as the 0.1 deg primary stream, no attention
@@ -88,6 +91,9 @@ import sys
 # =============================================================================
 ml_path = "/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions"
 data_root = "/work/uo1075/u244085/cerra_data"
+# products of input/slurm-scripts/pre_process_era5.py (its ERA5_BASE); read for
+# the input variables with an era5 source in variables.py (q850, q700, ...)
+era5_root = "/work/uo1075/u244085/era5_data"
  
 res = "2deg"                  # coarse input resolution (part of the file names)
 high_res = "01deg"            # target grid
@@ -137,6 +143,9 @@ VARIABLES = _load_variables_table().cerra_config()
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
 UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
 UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
+# specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
+# MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
+UPPER_ATMO_Q = ["q850", "q700"]
 SOIL_STATIC = ["orography","vwp","vtso"]
 THERMO = ["t2max", "t2min", "dewpoint",
           "mslp", "u", "v", "tp"]
@@ -282,6 +291,9 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     need(method, METHODS, "method")
     for v in [*targets, *inputs, *static]:
         need(v, VARIABLES, "variable")
+    bad = [v for v in [*targets, *static] if VARIABLES[v].get("era5")]
+    if bad:
+        raise ValueError(f"{bad}: variables with an ERA5 source can only be inputs")
  
     b = dict(BOXES[box])
     cfg = {
@@ -404,6 +416,14 @@ EXPERIMENTS = {
     # loss on all land of the box
     **{f"vpd-{bx}-daily-joint-upper-atmo-boxland":
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box=bx, window=(1, 1),
+        steady_region="boxland",
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+       for bx in ("ger16", "ger32")},
+    # the same with specific humidity (ERA5) instead of relative humidity aloft
+    **{f"vpd-{bx}-daily-joint-upper-atmo-q-boxland":
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850"] + UPPER_ATMO_Q + ["mslp","u","v"],  box=bx, window=(1, 1),
         steady_region="boxland",
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
@@ -663,6 +683,24 @@ NATIVE_JSON_TPL = {
 NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
                                         "u700", "t700", "geopot500", "geopot700")}
 
+# ---- ERA5 inputs (variables with an `era5` source in variables.py) ----
+# CERRA has no specific humidity on pressure levels, so q850/q700 are trained
+# from ERA5 (MPI-GE supplies hus at inference). The 2 deg product of
+# pre_process_era5.py ("source", e.g. era5_data/q/era5_dm_q_lev850_1985_remapcon_ger16_2deg.nc)
+# is turned into the same two layouts as the CERRA inputs, with the variable
+# renamed to its short name:
+#   filled : 2a_grid_change_cerra_ger.py (ERA5_VARS) -- the identical block fill
+#            on the 0.1 deg grid of the region, all-ones filled mask
+#   native : cdo setmisstonn + chname (make_native_inputs_*.sh, like the CERRA ones)
+# These templates only enter the hash of experiments that use an ERA5 variable.
+ERA5_NC_TPL = {
+    "source":       "{era5_root}/{evar}/era5_dm_{evar}{elev}_{year}_{etag}{reg_sfx}{res_sfx}.nc",
+    "input":        "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{descriptor}{high_res_sfx}.nc",
+    "mask":         "{mask_folder}/era5_dm_{var}_{year}{reg_sfx}_filled_mask{high_res_sfx}.nc",
+    "native_input": "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{res_sfx}_nnfill.nc",
+    "native_mask":  "{mask_folder}/era5_dm_{var}_{year}{reg_sfx}_filled_mask{res_sfx}.nc",
+}
+
 # Former sub-daily templates. NOT used for any file -- they only enter the hash
 # so that run names of experiments created before the sub-daily removal stay
 # the same (existing snapshots keep matching).
@@ -737,13 +775,41 @@ def ordered_inputs(cfg):
     return sts + ins if is_native(cfg) else ins + sts
 
 
+def era5_spec(var):
+    """ERA5 source of an input variable (dict var/level/tag) or None (CERRA)."""
+    e = VARIABLES.get(var, {}).get("era5")
+    return dict(tag="remapcon", **e) if e else None
+
+
+def era5_vars(cfg):
+    return [v for v in cfg["input_vars"] if era5_spec(v)]
+
+
+def era5_ctx(ctx, var):
+    e = era5_spec(var)
+    return dict(ctx, era5_root=era5_root, evar=e["var"], etag=e["tag"],
+                elev=f"_lev{e['level']}" if e.get("level") else "")
+
+
+def era5_source_file(ctx, var, year):
+    """pre_process_era5.py 2 deg product of an ERA5 input variable"""
+    return ERA5_NC_TPL["source"].format(**era5_ctx(ctx, var), var=var, year=year)
+
+
 def input_file(ctx, cfg, var, year):
+    if era5_spec(var):
+        tpl = ERA5_NC_TPL["native_input" if is_native(cfg) else "input"]
+        return tpl.format(**ctx, var=var, year=year)
     if is_native(cfg):
         return NATIVE_NC_TPL["input"].format(**native_ctx(ctx, var), var=var, year=year)
     return fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year)
 
 
 def input_mask_file(ctx, cfg, var, year, json_key="mask"):
+    if era5_spec(var):
+        # the filled ERA5 masks are all ones: the same file for train and test
+        tpl = ERA5_NC_TPL["native_mask" if is_native(cfg) else "mask"]
+        return tpl.format(**ctx, var=var, year=year)
     if is_native(cfg):
         return NATIVE_NC_TPL["mask"].format(**ctx, var=var, year=year)
     return fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=year)
@@ -751,19 +817,41 @@ def input_mask_file(ctx, cfg, var, year, json_key="mask"):
 
 def native_prep_commands(key, cfg):
     """cdo commands that make the missing native inputs (nearest-neighbour
-    filled 2 deg files) and their all-ones 2 deg masks, all splits."""
+    filled 2 deg files) and their all-ones 2 deg masks, all splits. ERA5
+    inputs are taken from the pre_process_era5.py product and renamed to
+    their short name."""
     ctx = cfg_context(cfg)
     cmds = []
     for year in _years("train", "val", "test"):
         for var in cfg["input_vars"]:
-            src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
+            e = era5_spec(var)
+            if e:
+                src = era5_source_file(ctx, var, year)
+                prep = f"-chname,{e['var']},{var_names[var]} -setmisstonn"
+            else:
+                src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
+                prep = "setmisstonn"
             dst = input_file(ctx, cfg, var, year)
             msk = input_mask_file(ctx, cfg, var, year)
             if not os.path.isfile(dst):
-                cmds.append(f"cdo -s setmisstonn {src} {dst}")
+                cmds.append(f"cdo -s {prep} {src} {dst}")
             if not os.path.isfile(msk):
                 cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
     return cmds
+
+
+def era5_filled_hint(key, cfg):
+    """What to run when the filled ERA5 inputs of an experiment are missing."""
+    ev = era5_vars(cfg)
+    if not ev or is_native(cfg):
+        return ""
+    ctx = cfg_context(cfg)
+    reg_ = cfg_reg(cfg)
+    srcs = "\n".join(f"      {era5_source_file(ctx, v, '<year>')}" for v in ev)
+    return (f"  [{key}] filled ERA5 inputs ({', '.join(ev)}): make them with "
+            f"notebooks/2a_grid_change_cerra_ger.py, REG = \"_{reg_}\", VAR_NAMES = {{}} and\n"
+            f"      ERA5_VARS = [{', '.join(repr(v) for v in ev)}] (sources: pre_process_era5.py\n"
+            f"{srcs})")
 
 
 def fmt_tpl(tpl, ctx, cfg, **kw):
@@ -967,6 +1055,10 @@ def experiment_fingerprint(key, cfg):
         spec["input_grid"] = "native"
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}
         spec["native_other"] = NATIVE_OTHER
+    if era5_vars(cfg):
+        spec["era5_tpl"] = ERA5_NC_TPL
+        spec["era5_root"] = era5_root
+        spec["era5_vars"] = {v: era5_spec(v) for v in era5_vars(cfg)}
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
  
@@ -1143,6 +1235,9 @@ def main(sel):
             print(f"  [{key}] {len(files)} missing:")
             for f in files:
                 print(f"    {f}")
+            hint = era5_filled_hint(key, run_configs[key])
+            if hint:
+                print(hint)
             cmds = native_prep_commands(key, run_configs[key]) if is_native(run_configs[key]) else []
             if cmds:
                 os.makedirs(config_out_dir, exist_ok=True)

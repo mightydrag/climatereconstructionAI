@@ -18,6 +18,16 @@ plus the "filled" variants (blocky: every HR cell of a coarse cell gets the coar
 value), named ..._{year}{add_sfx}{reg}{high_res}.nc, ..._filled_mask{high_res}.nc and
 ..._steady_mask{high_res}.nc under mask/ and {var}/.
 
+ERA5 inputs (ERA5_VARS, variables with an `era5` source in
+climatereconstructionai/variables.py, e.g. q850 / q700): the 2 deg product of
+input/slurm-scripts/pre_process_era5.py is block-filled the same way onto the
+HR grid of the region (taken from the static HR orography) and written as
+
+  {var}/era5_dm_{var}_{year}{reg}_lowres_values{coarse_res}_filled_highres_grid{high_res}.nc
+  mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc      (all ones)
+
+the names notebooks/cerra_experiment_config.py expects (ERA5_NC_TPL).
+
 Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
 steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
 
@@ -132,6 +142,9 @@ STATIC_YEAR = 2005               # year of the static files (lsm, orography)
 GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (first use downloads)
 
 BASE = Path("/work/uo1075/u244085/cerra_data")
+# ERA5 inputs: products of input/slurm-scripts/pre_process_era5.py (its ERA5_BASE)
+ERA5_BASE = Path("/work/uo1075/u244085/era5_data")
+ERA5_VARS = []                   # e.g. ["q850", "q700"] (filled pipeline only)
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
 
 MODE = "filled"                    # "single", "filled" or "both"
@@ -172,6 +185,20 @@ def nearest_idx(grid_vals, target_vals):
     """index into grid_vals nearest to each target value"""
     return np.abs(np.asarray(grid_vals, dtype="f8")[:, None]
                   - np.asarray(target_vals, dtype="f8")[None, :]).argmin(axis=0)
+
+
+def block_fill(coarse_data, lat_hr, lon_hr):
+    """Blocky coarse values on the HR grid: every HR cell gets the value of the
+    coarse cell it lies in (nearest centre), 0 outside all coarse cells.
+    Returns a (time, lat_hr, lon_hr) numpy array."""
+    dlat_c = abs(coarse_data.lat.values[1] - coarse_data.lat.values[0])
+    dlon_c = abs(coarse_data.lon.values[1] - coarse_data.lon.values[0])
+    ic_lat = nearest_idx(coarse_data.lat.values, lat_hr)
+    ic_lon = nearest_idx(coarse_data.lon.values, lon_hr)
+    inside = ((np.abs(coarse_data.lat.values[ic_lat] - lat_hr) <= dlat_c / 2 + 1e-6)[:, None]
+              & (np.abs(coarse_data.lon.values[ic_lon] - lon_hr) <= dlon_c / 2 + 1e-6)[None, :])
+    blocky = coarse_data.values[:, ic_lat[:, None], ic_lon[None, :]]
+    return np.where(inside[None, :, :], blocky, 0)
 
 
 def to_time(da, template):
@@ -398,17 +425,9 @@ def run_filled(var, var_file, year):
         f"time mismatch {var} {year}"
 
     # ---- block fill: every HR cell of a coarse cell gets the coarse value ----
-    lat_hr, lon_hr = original_data.lat.values, original_data.lon.values
-    dlat_c = abs(coarse_data.lat.values[1] - coarse_data.lat.values[0])
-    dlon_c = abs(coarse_data.lon.values[1] - coarse_data.lon.values[0])
-    ic_lat = nearest_idx(coarse_data.lat.values, lat_hr)
-    ic_lon = nearest_idx(coarse_data.lon.values, lon_hr)
-    inside = ((np.abs(coarse_data.lat.values[ic_lat] - lat_hr) <= dlat_c / 2 + 1e-6)[:, None]
-              & (np.abs(coarse_data.lon.values[ic_lon] - lon_hr) <= dlon_c / 2 + 1e-6)[None, :])
-    blocky = coarse_data.values[:, ic_lat[:, None], ic_lon[None, :]]
-
     masked_data = original_data.copy()
-    masked_data[:] = np.where(inside[None, :, :], blocky, 0)
+    masked_data[:] = block_fill(coarse_data, original_data.lat.values,
+                                original_data.lon.values)
     masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
 
     # ---- filled mask file: 1 everywhere, same time dim as the data ----
@@ -430,6 +449,98 @@ def run_filled(var, var_file, year):
 
     print(f"filled: var {var} year {year} done")
     return original_data, coarse_data, masked_data, mask, steady
+
+
+# =========================================================
+# Pipeline 3: ERA5 inputs (ERA5_VARS), filled like pipeline 2
+# =========================================================
+_ERA5_SPECS = None
+
+
+def era5_spec(var):
+    """era5 source of var from climatereconstructionai/variables.py (loaded by
+    path, no torch import): dict(var, level, tag)."""
+    global _ERA5_SPECS
+    if _ERA5_SPECS is None:
+        import importlib.util
+        try:
+            root = Path(__file__).resolve().parents[1]
+        except NameError:                  # notebook: run from notebooks/
+            root = Path.cwd().parent
+        spec = importlib.util.spec_from_file_location(
+            "crai_variables", root / "climatereconstructionai" / "variables.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ERA5_SPECS = {k: mod.era5_source(k) for k in mod.VARIABLES}
+        _ERA5_SPECS["_short"] = {k: v["short"] for k, v in mod.VARIABLES.items()}
+    e = _ERA5_SPECS.get(var)
+    if not e:
+        raise ValueError(f"{var} has no era5 source in climatereconstructionai/variables.py")
+    return e, _ERA5_SPECS["_short"][var]
+
+
+def era5_source_file(var, year):
+    e, _ = era5_spec(var)
+    lev = f"_lev{e['level']}" if e.get("level") else ""
+    return (ERA5_BASE / e["var"]
+            / f"era5_dm_{e['var']}{lev}_{year}_{e['tag']}{REG}{COARSE_RES}.nc")
+
+
+def run_filled_era5(var, year):
+    """ERA5 2 deg product -> blocky values on the HR grid of the region (the
+    grid of the static HR orography), variable renamed to the short name;
+    all-ones filled mask. No land masking: ERA5 inputs are upper-air fields."""
+    e, short = era5_spec(var)
+    src = era5_source_file(var, year)
+    with xr.open_dataset(src) as ds:
+        name = e["var"] if e["var"] in ds.data_vars else next(
+            v for v in ds.data_vars if {"lat", "lon"} <= set(ds[v].dims))
+        coarse_data = normalize_lon(ds[name].load())
+    if "lev" in coarse_data.dims or "plev" in coarse_data.dims:
+        coarse_data = coarse_data.squeeze(drop=True)
+    if coarse_data.time.size != 365:
+        print(f"WARNING: {src.name} has {coarse_data.time.size} days "
+              "(CERRA products: 365, Feb 29 removed)")
+
+    hr = load_static("orog", "orography", sfx=f"{STATIC_ADD_SFX}{REG}{HIGH_RES}")
+    lat_hr, lon_hr = hr.lat.values, hr.lon.values
+    filled = block_fill(coarse_data, lat_hr, lon_hr)
+    filled = np.where(np.isnan(filled), 0, filled).astype("float32")
+    out = xr.DataArray(filled, dims=("time", "lat", "lon"),
+                       coords={"time": coarse_data.time, "lat": hr.lat, "lon": hr.lon},
+                       name=short, attrs=dict(coarse_data.attrs))
+    out.attrs["source"] = f"ERA5 {src.name}, block-filled by 2a_grid_change_cerra_ger.py"
+
+    (BASE / var).mkdir(parents=True, exist_ok=True)
+    (BASE / "mask").mkdir(parents=True, exist_ok=True)
+    xr.ones_like(out, dtype="float32").rename(short).to_netcdf(
+        BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
+        encoding={short: MASK_ENC})
+    out.to_netcdf(BASE / var / (f"era5_dm_{var}_{year}{REG}_lowres_values{COARSE_RES}"
+                                f"_filled_highres_grid{HIGH_RES}.nc"))
+    print(f"filled ERA5: var {var} year {year} done ({src.name})")
+
+
+def _run_era5_in_child(var, year):
+    p = mp.get_context("fork").Process(target=run_filled_era5, args=(var, year))
+    p.start()
+    p.join()
+    if p.exitcode != 0:
+        raise RuntimeError(f"ERA5 {var} {year} failed (exit code {p.exitcode})")
+
+
+def run_all_era5():
+    """filled ERA5 inputs of every variable in ERA5_VARS for its years"""
+    if MODE not in ("filled", "both"):
+        return
+    for var in ERA5_VARS:
+        era5_spec(var)                        # fail early on an unknown variable
+        for year in years_for(var):
+            if ISOLATE:
+                _run_era5_in_child(var, year)
+            else:
+                run_filled_era5(var, year)
+            free_memory()
 
 
 # =========================================================
@@ -519,6 +630,7 @@ def _run_task(i, task, n_tasks, keep_last, default_sfx):
 # Main
 # =========================================================
 def main():
+    run_all_era5()
     last = run_all(keep_last=PLOT)
     if PLOT and last is not None and last[2] is not None:
         var, year, (original_data, _, masked_data, mask, steady_mask) = last
