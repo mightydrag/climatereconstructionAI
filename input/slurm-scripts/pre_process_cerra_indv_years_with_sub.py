@@ -398,7 +398,8 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
      step 3  coarse grids (0.1 / 1 / 2deg) remapped from the step-2 products
      step 4  Germany crops of every grid
      phase 2 --ndays: trailing N-day windows, after ALL years are done
-             (each year needs the previous year's daily means)
+             (each year needs the previous year's daily means); --lags /
+             --leads: daily means of the previous / next day(s)
    Rule behind the order: every NONLINEAR operation (wind direction,
    humidity/temperature formulas, layer weighting) happens first, on the
    original grid and time steps; only linear operations (conservative
@@ -547,6 +548,21 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
    Masks and remaps are inherited from the daily means (mean and sum are
    linear). Files: $BASE/<VAR>_<N>d<op>/cerra_dm_<VAR>_<N>d<op>_<YEAR>_*,
    field <field>_<N>d<op>.
+
+7b. LAGGED / LED DAYS (--lags K[,K...], --leads K[,K...], phase 2)
+   The daily means of another day, stamped with day d, as input channels for
+   the neighbouring days (instead of an LSTM window):
+       lag K : value(d) = daily mean of d-K    (--lags 1  -> <VAR>_lag1)
+       lead K: value(d) = daily mean of d+K    (--leads 1 -> <VAR>_lead1)
+   Day steps of the dm files (Feb 29 already dropped), so Mar 1's lag1 is
+   Feb 28. The last K days of YEAR-1 (lag) or the first K days of YEAR+1
+   (lead) cross the year boundary; they are used only if that file directly
+   adjoins YEAR (Dec 31 / Jan 1). Without it the first (lag) or last (lead)
+   K days take the nearest day of YEAR itself (ISSUE line). Each value keeps
+   YEAR's time axis (365 steps, aligned with the dm files). Files:
+   $BASE/<VAR>_lag<K>/cerra_dm_<VAR>_lag<K>_<YEAR>_*, field <field>_lag<K>
+   (lead: _lead<K>). MPI-GE counterpart: variables.py "lag" entries
+   (notebooks/mpige_preprocess.py).
 
 8. GERMANY PRODUCTS
    * Regions (REGIONS, selected with --regions, default both), each cut
@@ -910,6 +926,10 @@ from __future__ import annotations
 #  23. Coarse products are OPTIONAL: by default only the 0.1deg products are
 #      written. --lowres adds 2deg, --lowres 1deg,2deg both (with crops and
 #      coarse masks). --no-lowres stays accepted (= the default).
+#  24. NEW OPTIONS: --lags K[,K...] / --leads K[,K...]
+#      daily means of the previous / next K-th day as their own products
+#      (<VAR>_lag<K>, <VAR>_lead<K>), phase 2 like --ndays; YEAR-1 / YEAR+1
+#      fill the days across the year boundary. Docs: section 7b.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1443,6 +1463,8 @@ class Cfg:
     interval_h: int = 0
     ndays: tuple = ()           # --ndays: trailing N-day windows, e.g. (3, 7, 30)
     ndays_ops: tuple = ("mean",)  # --ndays-op: mean and/or sum
+    lags: tuple = ()            # --lags: previous-day products, e.g. (1,)
+    leads: tuple = ()           # --leads: next-day products, e.g. (1,)
     heavy_par: int = 0           # --parallel-heavy: cap for the big step-1 remap
     lowres: tuple = ()           # coarse grids to write: ("2deg",), ("1deg", "2deg"), or none
     force_data: bool = False
@@ -1534,6 +1556,10 @@ class Cfg:
     @property
     def nday_labels(self) -> list:
         return [s[0] for s in self.nday_specs]
+    @property
+    def shift_specs(self) -> list:
+        """[(label, K), ...] for --lags (K > 0) / --leads (K < 0), e.g. ('lag1', 1)"""
+        return [(f"lag{k}", k) for k in self.lags] + [(f"lead{k}", -k) for k in self.leads]
     def nday_dir(self, lab: str) -> Path:
         """output directory of an --ndays product: $BASE/<VAR>_<N>d<op> (tp -> $BASE/tp_30dsum)"""
         return self.base / f"{self.var}_{lab}"
@@ -3042,6 +3068,87 @@ class YearJob:
             self.log(f"   {hsize(out)}  {nc} timesteps  {out}")
         return True
  
+    # ---- phase 2 (--lags / --leads): daily means of the previous / next day(s)
+    def run_shifts(self) -> bool:
+        """For every --lags / --leads K and every grid/crop the daily means exist
+        on: value of day d = daily mean of d-K (lag) or d+K (lead), with YEAR's
+        time axis. YEAR-1 / YEAR+1 supply the days across the year boundary."""
+        c = self.c
+        prev_job, next_job = YearJob(c, self.year - 1), YearJob(c, self.year + 1)
+        ok_all = True
+        for lab, k in c.shift_specs:
+            od = c.nday_dir(lab)              # $BASE/<VAR>_lag1, like the N-day products
+            mk(od)
+            for suf in self.suffixes():
+                for cur, prev, nxt in zip(self.comp_files("dm", suf),
+                                          prev_job.comp_files("dm", suf),
+                                          next_job.comp_files("dm", suf)):
+                    out = od / cur.name.replace(f"_{self.year}_", f"_{lab}_{self.year}_", 1)
+                    ok_all &= self.shift_one(k, lab, cur, prev if k > 0 else nxt, out)
+        return ok_all
+
+    def shift_one(self, k: int, lab: str, cur: Path, nb: Path, out: Path) -> bool:
+        """One lag (k > 0) / lead (k < 0) product: cat the |k| boundary days of the
+        neighbouring year (nb) to YEAR, select the shifted steps and put them on
+        YEAR's time axis (cdo add with 0 x YEAR's daily means)."""
+        c, y = self.c, self.year
+        n = abs(k)
+        what = f"step 5: {lab} {out.name}"
+        nc = (ntime(cur) or 0) if cur.exists() else (365 if dry() else 0)
+        if (not c.force_data and nc and out.exists() and ntime(out) == nc
+                and all(nm.endswith(f"_{lab}") for nm in cdo_query(["showname", out]).split() or ["?"])
+                and (not is_ger(out) or box_ok(out, self.pre))):
+            self.log(f"   {what}: exists and complete -- skipped")
+            return True
+        if not dry() and not nc:
+            self.issue(f"{lab}: daily means {cur.name} missing or empty -- skipped")
+            return False
+        if nc < n:
+            self.issue(f"{lab}: {cur.name} has only {nc} day(s) -- skipped")
+            return False
+        names = self.field_names(cur)
+        ren = "chname," + ",".join(f"{nm},{nm}_{lab}" for nm in names)   # tp -> tp_lag1
+        ny = y - 1 if k > 0 else y + 1
+        if dry():
+            nn = 365
+            nb_ok = nb.exists() or ny in c.years
+        else:
+            nn = (ntime(nb) or 0) if nb.exists() else 0
+            nb_ok = nn >= n
+            if nb_ok:
+                be, ce = edge_dates(nb), edge_dates(cur)
+                nb_ok = bool(be and ce and (
+                    (be[1] == date(y - 1, 12, 31) and ce[0] == date(y, 1, 1)) if k > 0 else
+                    (ce[1] == date(y, 12, 31) and be[0] == date(y + 1, 1, 1))))
+        if nb_ok:
+            edge = ([f"-seltimestep,{nn - n + 1}/{nn}", nb] if k > 0 else
+                    [f"-seltimestep,1/{n}", nb])
+        else:
+            self.issue(f"{lab}: no usable {ny} daily means {'before' if k > 0 else 'after'} "
+                       f"{y} ({nb.name}) -- the {'first' if k > 0 else 'last'} {n} day(s) "
+                       "take the nearest day of the year itself")
+            edge = [f"-duplicate,{n}", f"-seltimestep,{1 if k > 0 else nc}", cur]
+        parts = [*edge, cur] if k > 0 else [cur, *edge]
+        first = 1 if k > 0 else n + 1
+        cat = c.tmp_dir / f"{out.stem}.shiftcat.nc"
+        ok = (cdo(f"{lab}: {y} + {n} boundary day(s) of {ny}", ["cat"], parts, cat, self.pre)
+              and cdo(what, [ren, "-add", "-mulc,0", cur,
+                             f"-seltimestep,{first}/{first + nc - 1}"], [cat], out, self.pre))
+        rm(cat)
+        if not ok:
+            self.issue(f"{what} failed")
+            return False
+        if not dry():
+            nt = ntime(out)
+            if nt != nc:
+                self.issue(f"{out.name}: {nt} timesteps (expected {nc}, like {cur.name})")
+                return False
+            clean_axes(out, self.pre)
+            if is_ger(out):
+                stamp_box(out, self.pre)
+            self.log(f"   {hsize(out)}  {nc} timesteps  {out}")
+        return True
+
     # ---- coarse grids in --germany-only mode
     def coarse_ger_only(self, p: Prod, r: str, mgm: list) -> bool:
         c, y = self.c, self.year
@@ -3077,9 +3184,13 @@ class YearJob:
  
 def process_ndays(cfg: Cfg, year: int) -> tuple[int, bool]:
     try:
-        return year, YearJob(cfg, year).run_ndays()
+        job = YearJob(cfg, year)
+        ok = job.run_ndays() if cfg.ndays else True
+        if cfg.shift_specs:
+            ok &= job.run_shifts()
+        return year, ok
     except Exception as exc:
-        issue(f"[{year}] unhandled exception (N-day products): {exc!r}")
+        issue(f"[{year}] unhandled exception (N-day / lag products): {exc!r}")
         return year, False
  
  
@@ -3207,6 +3318,16 @@ def parse_args() -> tuple[Cfg, int]:
                          "e.g. --ndays 3,7,30 -> $BASE/<VAR>_7dmean/cerra_dm_<VAR>_7dmean_*; "
                          "field renamed <field>_7dmean. Runs after all years (uses YEAR-1's dm file for "
                          "the window at the start of the year)")
+    ap.add_argument("--lags", default="", metavar="K[,K...]",
+                    help="ALSO write the daily means of the K-th PREVIOUS day, stamped with "
+                         "day d (value(d) = dm(d-K), 365 steps, aligned with the dm files), "
+                         "e.g. --lags 1 -> $BASE/<VAR>_lag1/cerra_dm_<VAR>_lag1_*; field "
+                         "renamed <field>_lag1. Phase 2 like --ndays (YEAR-1 supplies the "
+                         "first days)")
+    ap.add_argument("--leads", default="", metavar="K[,K...]",
+                    help="ALSO write the daily means of the K-th NEXT day (value(d) = "
+                         "dm(d+K)), e.g. --leads 1 -> <VAR>_lead1; YEAR+1 supplies the "
+                         "last days")
     ap.add_argument("--ndays-op", default="mean", metavar="mean|sum|mean,sum",
                     help="statistic of the --ndays windows: mean (default), sum "
                          "(accumulation, e.g. precipitation), or both")
@@ -3414,6 +3535,15 @@ def parse_args() -> tuple[Cfg, int]:
             die(f"invalid --ndays entry '{t}' (whole days, 2..365)")
         if int(t) not in ndays:
             ndays.append(int(t))
+    shifts = {}
+    for opt, raw in (("--lags", a.lags), ("--leads", a.leads)):
+        ks: list[int] = []
+        for t in (x for x in raw.replace(" ", "").split(",") if x):
+            if not t.isdigit() or not 1 <= int(t) <= 31:
+                die(f"invalid {opt} entry '{t}' (whole days, 1..31)")
+            if int(t) not in ks:
+                ks.append(int(t))
+        shifts[opt] = tuple(ks)
     nd_ops = [x for x in a.ndays_op.replace(" ", "").split(",") if x]
     if not nd_ops or any(o not in ("mean", "sum") for o in nd_ops):
         die(f"invalid --ndays-op '{a.ndays_op}' (mean, sum or mean,sum)")
@@ -3457,6 +3587,7 @@ def parse_args() -> tuple[Cfg, int]:
         with01=not a.no01, regions=regions,
         subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, lowres=lowres,
         ndays=tuple(ndays), ndays_ops=tuple(nd_ops),
+        lags=shifts["--lags"], leads=shifts["--leads"],
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
         keep_tmp=a.keep_intermediate, der_mode=mode, vpd_unit=a.vpd_unit,
@@ -3500,6 +3631,7 @@ def main() -> int:
          f"shift={cfg.shift or 'none'} "
          f"static={cfg.static} partial_years={cfg.partial} "
          f"ndays={','.join(cfg.nday_labels) or 'off'} "
+         f"shifts={','.join(l for l, _ in cfg.shift_specs) or 'off'} "
          f"split={'on' if cfg.split_from else 'off'}"
          f"{f' ({cfg.split_shift})' if cfg.split_from and cfg.split_shift else ''}")
     log(f"  output   : {cfg.out_dir}   masks: {cfg.mask_dir}   grids: {cfg.grid_dir}")
@@ -3539,12 +3671,13 @@ def main() -> int:
             if ok:
                 ok_years.append(y)
  
-    # phase 2 (--ndays): N-day windows need the PREVIOUS year's daily means
-    # too, so they run only after every year's dm products exist
-    if cfg.ndays and ok_years:
+    # phase 2 (--ndays, --lags, --leads): N-day windows and lagged days need the
+    # PREVIOUS (and for leads the NEXT) year's daily means too, so they run only
+    # after every year's dm products exist
+    if (cfg.ndays or cfg.shift_specs) and ok_years:
         log("=" * 70)
-        log(f"phase 2: {', '.join(cfg.nday_labels)} running windows "
-            f"(trailing, built from the daily means) for {len(ok_years)} year(s)")
+        log(f"phase 2: {', '.join(cfg.nday_labels + [l for l, _ in cfg.shift_specs])} "
+            f"(built from the daily means) for {len(ok_years)} year(s)")
         with ProcessPoolExecutor(max_workers=1 if dry() else min(max_par, len(ok_years))) as ex:
             futs = [ex.submit(process_ndays, cfg, y) for y in sorted(ok_years)]
             for fut in as_completed(futs):

@@ -18,8 +18,12 @@ Fields per key (the key is the folder name of the files, e.g. cerra_data/t2m/):
                var    CMIP6 variable          table   CMIP6 table (day, Eday)
                level  pressure level [Pa]     ops     cdo operators after remapping
                units  units after conversion  renamed_by_ops  ops already name it
+               reduce_dim  drop the size-1 vertical axis left by ops (soil columns)
   rolling    multi-day variable built from another key's RAW MPI field:
                base (key), stat (sum | mean), days
+  lag        the base key's field of another day: value(d) = base(d - days),
+               days > 0 = previous day(s) (tp_lag1), days < 0 = next day(s)
+               (tp_lead1); built from the RAW MPI field like rolling
   qdm        "add" | "mul" (multiplicative, e.g. precipitation and its sums)
              | None (static field, or not taken from MPI)
   era5       training source is ERA5 instead of CERRA (input variables only):
@@ -48,6 +52,28 @@ G = 9.80665  # m s-2
 
 _NO_DAILY = "not available daily from MPI-ESM1-2-LR (day/Eday)"
 
+# JSBACH soil layers of MPI-ESM1-2-LR (depth_bnds of Eday mrsol) [m]
+JSBACH_SOIL_BOUNDS = ((0.0, 0.065), (0.065, 0.319), (0.319, 1.232),
+                      (1.232, 4.134), (4.134, 9.834))
+
+
+def soil_column_expr(var, name, bottom, top=0.0, bounds=JSBACH_SOIL_BOUNDS):
+    """cdo expr for the volumetric water content [m3 m-3] of the soil column
+    top..bottom from per-layer water mass [kg m-2] (CMIP6 mrsol): every layer
+    weighted by the share of its thickness inside the column (water assumed
+    evenly spread within a layer), divided by 1000 kg m-3 x column depth.
+    0-1 m on JSBACH: layers 1-2 in full + 0.746 x layer 3, / 1000."""
+    if not 0.0 <= top < bottom:
+        raise ValueError("need 0 <= top < bottom, got {}..{}".format(top, bottom))
+    terms = []
+    for i, (a, b) in enumerate(bounds, 1):
+        w = max(0.0, min(b, bottom) - max(a, top)) / (b - a)
+        if w <= 0.0:
+            continue
+        lev = "sellevidx({},{})".format(var, i)
+        terms.append(lev if w >= 1.0 - 1e-9 else "{:.4f}*{}".format(w, lev))
+    return "{}=({})/{:g}".format(name, "+".join(terms), 1000.0 * (bottom - top))
+
 VARIABLES = {
     # ---- temperature / humidity ------------------------------------------------
     "t2m": dict(short="2t", qdm="add", mpi=dict(var="tas", table="day")),
@@ -71,10 +97,30 @@ VARIABLES = {
                       rolling=dict(base="tp", stat="sum", days=30)),
     "tp_10dsum": dict(short="tp_10dsum", qdm="mul",
                       rolling=dict(base="tp", stat="sum", days=10)),
+    # memory of the root zone: short and long precipitation sums, T means
+    # (CERRA: pre_process_cerra_indv_years_with_sub.py tp --ndays 7,90 --ndays-op sum,
+    #  t2m --ndays 30)
+    "tp_7dsum": dict(short="tp_7dsum", qdm="mul",
+                     rolling=dict(base="tp", stat="sum", days=7)),
+    "tp_90dsum": dict(short="tp_90dsum", qdm="mul",
+                      rolling=dict(base="tp", stat="sum", days=90)),
+    "t2m_30dmean": dict(short="2t_30dmean", qdm="add",
+                        rolling=dict(base="t2m", stat="mean", days=30)),
+    # precipitation of the neighbouring days as plain input channels (instead of
+    # an LSTM window), for the timing offsets around the day boundary
+    # (CERRA: tp --lags 1 --leads 1)
+    "tp_lag1": dict(short="tp_lag1", qdm="mul", lag=dict(base="tp", days=1)),
+    "tp_lead1": dict(short="tp_lead1", qdm="mul", lag=dict(base="tp", days=-1)),
+    # volumetric water content 0-1 m [m3 m-3], as the CERRA product (depth-weighted
+    # layers, 0-1 m); MPI: JSBACH layer water mass mrsol [kg m-2] over 0-1 m
+    # (layers 1-2 in full, 74.6 % of layer 3 = 0.319-1.0 of 0.319-1.232 m), see
+    # soil_column_expr. Shallow-soil cells hold little water below their soil
+    # depth and come out low; the per-cell QDM absorbs most of that offset.
     "rzwc": dict(short="vsw", other="remapcon_s1bil_land_thr0.5",
-                 as_target=dict(min_bounds=[0]), qdm=None, mpi=None,
-                 note="Eday rzwc is kg m-2 down to JSBACH's per-cell rooting depth; "
-                      "build a matching quantity from mrsol if needed (only a target)"),
+                 as_target=dict(min_bounds=[0]), qdm="add",
+                 mpi=dict(var="mrsol", table="Eday",
+                          ops=["-expr," + soil_column_expr("mrsol", "vsw", 1.0)],
+                          units="m3 m-3", renamed_by_ops=True, reduce_dim=True)),
     "tciwv": dict(short="tciwv", qdm=None, mpi=None,
                   note=_NO_DAILY + " (no prw); could be integrated from hus on 8 levels"),
     # ---- pressure, wind ----------------------------------------------------------
@@ -116,6 +162,11 @@ VARIABLES = {
     "q700": dict(short="q700", qdm="mul",
                  mpi=dict(var="hus", table="day", level=70000),
                  era5=dict(var="q", level=700)),
+    # mid-troposphere moisture (ablation; MPI-ESM1-2-LR has no daily prw, so the
+    # column water vapour is approximated by the q profile 850/700/500)
+    "q500": dict(short="q500", qdm="mul",
+                 mpi=dict(var="hus", table="day", level=50000),
+                 era5=dict(var="q", level=500)),
     # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
     "geopot700": dict(short="z700", qdm="add",
                       mpi=dict(var="zg", table="day", level=70000,
@@ -221,7 +272,7 @@ def mpi_daily():
         if not m:
             continue
         d = dict(short=v["short"], mpi=m["var"], table=m["table"])
-        for f in ("level", "ops", "units", "renamed_by_ops"):
+        for f in ("level", "ops", "units", "renamed_by_ops", "reduce_dim"):
             if f in m:
                 d[f] = m[f]
         out[key] = d
@@ -232,6 +283,12 @@ def mpi_rolling():
     """Rolling variables in the layout of mpige_preprocess.ROLLING."""
     return {key: dict(short=v["short"], **v["rolling"])
             for key, v in VARIABLES.items() if v.get("rolling")}
+
+
+def mpi_lagged():
+    """Lagged / led variables in the layout of mpige_preprocess.LAGGED."""
+    return {key: dict(short=v["short"], **v["lag"])
+            for key, v in VARIABLES.items() if v.get("lag")}
 
 
 def short_to_key():
@@ -275,7 +332,16 @@ def check():
                     key, r["base"]))
             if r["stat"] not in ("sum", "mean"):
                 raise ValueError("{}: rolling stat must be sum or mean".format(key))
-        if v.get("qdm") and not (v.get("mpi") or r):
+        lg = v.get("lag")
+        if lg:
+            if r:
+                raise ValueError("{}: rolling and lag are exclusive".format(key))
+            if lg["base"] not in VARIABLES or not VARIABLES[lg["base"]].get("mpi"):
+                raise ValueError("{}: lag base {!r} has no MPI source".format(
+                    key, lg["base"]))
+            if not isinstance(lg["days"], int) or lg["days"] == 0:
+                raise ValueError("{}: lag days must be a non-zero integer".format(key))
+        if v.get("qdm") and not (v.get("mpi") or r or lg):
             raise ValueError("{}: qdm set but no MPI source".format(key))
         e = v.get("era5")
         if e is not None:
@@ -306,6 +372,9 @@ def _table():
         elif v.get("rolling"):
             r = v["rolling"]
             src = "{}-day {} of raw {}".format(r["days"], r["stat"], r["base"])
+        elif v.get("lag"):
+            d = v["lag"]["days"]
+            src = "raw {} of day d{:+d}".format(v["lag"]["base"], -d)
         else:
             src = "-- " + v.get("note", "")
         if v.get("era5"):

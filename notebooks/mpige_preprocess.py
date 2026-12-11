@@ -24,6 +24,16 @@ same per-experiment files. They are QDM-corrected like any other variable
 (sums multiplicatively, see --ratio-vars of the fit). Window position and
 year-start handling must match how the CERRA rolling variables were computed.
 
+Lagged / led variables (tp_lag1, tp_lead1; table LAGGED) are the base field of
+the previous (lag) or next (lead) day, on the same continuous series:
+value(d) = base(d - days), via shifttime. The last |days| days of a led
+series (e.g. 31 Dec 2100) have no next day; they keep the day's own value.
+CERRA counterpart: pre_process_cerra_indv_years_with_sub.py --lags / --leads.
+
+Soil columns (rzwc from Eday mrsol): the ops of the variable table sum the
+JSBACH layers over 0-1 m (variables.soil_column_expr) and the vertical axis is
+dropped (reduce_dim).
+
 e.g. .../t2m/t2m_day_MPI-ESM1-2-LR_historical_r1i1p1f1_1985-2014.nc holding
 variable "2t" in K. The folder key and variable name match the CERRA layout
 (cerra_data/t2m/... holding "2t"), so the pooled QDM can be fitted with
@@ -94,10 +104,13 @@ G = VARIABLE_TABLE.G
 VARIABLES = VARIABLE_TABLE.mpi_daily()
 ROLLING = VARIABLE_TABLE.mpi_rolling()
 ROLLING_SUMS = [k for k, v in ROLLING.items() if v["stat"] == "sum"]
+LAGGED = VARIABLE_TABLE.mpi_lagged()
+# multi-day variables built on the continuous per-member series
+CHAINED = dict(ROLLING, **LAGGED)
 
 # Variables without an MPI source (tciwv, surface_pressure, wind_direction, vpd,
-# rzwc, static fields): see the "note" of each entry in the variable table.
-DEFAULT_VARS = list(VARIABLES) + list(ROLLING)
+# static fields): see the "note" of each entry in the variable table.
+DEFAULT_VARS = list(VARIABLES) + list(CHAINED)
 
 ACTIVITY = {"historical": "CMIP", "piControl": "CMIP", "amip": "CMIP"}  # else ScenarioMIP
 FILE_DATES = re.compile(r"_(\d{4})\d{4}-(\d{4})\d{4}\.nc$")
@@ -174,7 +187,7 @@ def out_path(out, key, model, exp, member, first, last):
 def build_cmd(spec, files, first, last, grid, weights, out_file, cdo, threads, settime):
     level = spec.get("level")
     cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads)]
-    if level is not None:
+    if level is not None or spec.get("reduce_dim"):
         cmd.append("--reduce_dim")
     if not spec.get("renamed_by_ops"):
         cmd.append("-setname,{}".format(spec["short"]))
@@ -227,6 +240,53 @@ def build_rolling_cmds(roll, base, files, spin, last, splits, grid, weights, con
     return cmds
 
 
+def build_lag_cmds(lag, base, files, spin, last, splits, grid, weights, cont,
+                   cdo, threads, settime):
+    """Commands for one lagged / led variable of one member.
+
+    1. continuous raw series spin..last (remapped, unit-converted like the
+       base variable) -> cont.raw
+    2. value(d) = base(d - days): shifttime by +days (lag) or -days (lead);
+       a lead has no next day for the last |days| days of the series, which
+       keep their own value (seldate of cont.raw)
+    3. one selyear per experiment: splits = [(first, last, tmp_out), ...]
+    """
+    days = lag["days"]
+    raw = cont + ".raw"
+    cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads)]
+    if base.get("level") is not None or base.get("reduce_dim"):
+        cmd.append("--reduce_dim")
+    cmd += list(base.get("ops", []))
+    cmd.append("-remap,{},{}".format(grid, weights))
+    if base.get("level") is not None:
+        cmd.append("-sellevel,{}".format(base["level"]))
+    cmd.append("-selyear,{}/{}".format(spin, last))
+    cmd.append("-mergetime")
+    cmd += files
+    cmd.append(raw)
+
+    shift = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
+             "-setname,{}".format(lag["short"])]
+    if base.get("units"):
+        shift.append("-setattribute,{}@units={}".format(lag["short"], base["units"]))
+    if settime:
+        shift.append("-settime,{}".format(settime))
+    if days > 0:
+        shift += ["-shifttime,{}day".format(days), raw]
+    else:
+        k = -days
+        if k > 31:
+            raise ValueError("leads of more than 31 days are not supported")
+        shift += ["-mergetime", "-shifttime,-{}day".format(k), raw,
+                  "-seldate,{0}-12-{1:02d},{0}-12-31T23:59:59".format(last, 32 - k), raw]
+    shift.append(cont)
+    cmds = [cmd, shift]
+    for a, b, tmp in splits:
+        cmds.append([cdo, "-O", "-f", "nc4", "-z", "zip_4",
+                     "-selyear,{}/{}".format(a, b), cont, tmp])
+    return cmds
+
+
 def rolling_chains(experiments):
     """Experiments joined into continuous series: historical + each scenario."""
     hist = [e for e in experiments if ACTIVITY.get(e[0]) == "CMIP"]
@@ -256,7 +316,7 @@ def main(argv=None):
                     help="NAME:YYYY-YYYY, e.g. historical:1985-2014 ssp585:2015-2100")
     ap.add_argument("--vars", default=",".join(DEFAULT_VARS),
                     help="comma separated keys (default: all), available: "
-                         + ", ".join(list(VARIABLES) + list(ROLLING)))
+                         + ", ".join(list(VARIABLES) + list(CHAINED)))
     ap.add_argument("--rolling-align", default="trailing",
                     choices=["trailing", "centered"],
                     help="window position of the rolling variables: trailing = "
@@ -279,10 +339,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     keys = [k.strip() for k in args.vars.split(",") if k.strip()]
-    unknown = [k for k in keys if k not in VARIABLES and k not in ROLLING]
+    unknown = [k for k in keys if k not in VARIABLES and k not in CHAINED]
     if unknown:
         raise SystemExit("unknown --vars {}; available: {}".format(
-            unknown, ", ".join(list(VARIABLES) + list(ROLLING))))
+            unknown, ", ".join(list(VARIABLES) + list(CHAINED))))
     experiments = parse_experiments(args.experiments)
     if not args.dry_run and shutil.which(args.cdo) is None:
         raise SystemExit("cdo not found (module load cdo)")
@@ -338,8 +398,8 @@ def main(argv=None):
                                  outputs=[(tmp, out_file)], cleanup=[],
                                  sample=(files[0], spec["mpi"])))
 
-    # ---- rolling variables: continuous series per member and chain ----
-    rolling = [k for k in keys if k in ROLLING]
+    # ---- rolling and lagged variables: continuous series per member and chain ----
+    rolling = [k for k in keys if k in CHAINED]
     hist_dir = exp_dir("historical")
     for chain_i, chain in enumerate(rolling_chains(experiments) if rolling else []):
         spin = min(a for _, a, _ in chain) - 1
@@ -355,7 +415,7 @@ def main(argv=None):
         print("rolling {}: spin-up {}, continuous {}-{}, {} members".format(
             "+".join(e[0] for e in chain), spin, spin + 1, last, len(members)))
         for key in rolling:
-            roll = ROLLING[key]
+            roll = CHAINED[key]
             base = VARIABLES[roll["base"]]
             for mem in members:
                 files, spans, ok = [], [], True
@@ -391,11 +451,17 @@ def main(argv=None):
                     continue
                 cont = os.path.join(args.out, key, ".{}_{}_chain{}_continuous.nc.tmp"
                                     .format(key, mem, chain_i))
-                cmds = build_rolling_cmds(roll, base, files, spin, last, splits, grid,
+                if key in LAGGED:
+                    cmds = build_lag_cmds(roll, base, files, spin, last, splits, grid,
                                           weights, cont, args.cdo, args.cdo_threads,
-                                          args.settime, args.rolling_align)
-                jobs.append(dict(label=("rolling", mem, key), cmds=cmds,
-                                 outputs=outputs, cleanup=[cont],
+                                          args.settime)
+                else:
+                    cmds = build_rolling_cmds(roll, base, files, spin, last, splits, grid,
+                                              weights, cont, args.cdo, args.cdo_threads,
+                                              args.settime, args.rolling_align)
+                jobs.append(dict(label=("lag" if key in LAGGED else "rolling", mem, key),
+                                 cmds=cmds, outputs=outputs,
+                                 cleanup=[cont, cont + ".raw"],
                                  sample=(files[0], base["mpi"])))
 
     # ---- remapping target and weights (once) ----
@@ -480,11 +546,12 @@ def main(argv=None):
 def fit_hint(keys):
     """The --vars / --keys / --ratio-vars options matching the written files."""
     def short(k):
-        return (VARIABLES.get(k) or ROLLING[k])["short"]
+        return (VARIABLES.get(k) or CHAINED[k])["short"]
 
     shorts = [short(k) for k in keys]
     key_map = ",".join("{}={}".format(short(k), k) for k in keys if short(k) != k)
-    ratio = [short(k) for k in keys if k in ROLLING_SUMS]
+    ratio = [short(k) for k in keys if k in ROLLING_SUMS
+             or (k in LAGGED and VARIABLE_TABLE.is_multiplicative(k))]
     hint = "for the QDM fit:  --vars {}".format(",".join(shorts))
     if key_map:
         hint += "  --keys " + key_map
