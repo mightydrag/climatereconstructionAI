@@ -7,7 +7,9 @@ what it changes for existing runs.
 Contents
 
 1. [Evaluation: coarse-input baseline next to every metric](#1-evaluation-coarse-input-baseline-next-to-every-metric)
+   (1b. [Further evaluation options](#1b-further-evaluation-options-output-folder-fraction-of-gap-closed-value-metrics))
 2. [Hurdle-gamma head modes and parameter output](#2-hurdle-gamma-head-modes-and-parameter-output)
+   (2b. [Probabilistic scores and dry/wet spells](#2b-probabilistic-scores-and-drywet-spells-4a-pass-3))
 3. [Residual targets](#3-residual-targets)
 4. [Native coarse-grid inputs](#4-native-coarse-grid-inputs)
 5. [Known data issue: zeros over sea in the filled inputs](#5-known-data-issue-zeros-over-sea-in-the-filled-inputs)
@@ -15,7 +17,8 @@ Contents
 7. [Gaussian head](#7-gaussian-head)
 8. [Domain: Central Europe at 0.125°](#8-domain-central-europe-at-0125)
 9. [Options from the reference implementation; paper U-Net baseline](#9-options-from-the-reference-implementation-paper-u-net-baseline)
-10. [Workflow overview](#10-workflow-overview)
+10. [Local predictor standardisation](#10-local-predictor-standardisation)
+11. [Workflow overview](#11-workflow-overview)
 
 ---
 
@@ -52,6 +55,50 @@ How to read the numbers:
   **mean** of the members, which is smooth by construction: use it for
   RMSE/correlation, and the parameters (section 2) or a single member for
   variance ratio, quantiles and extremes.
+
+## 1b. Further evaluation options: output folder, fraction of gap closed, VALUE metrics
+
+**Output folder.** Without `--output-dir` (`-o` in `4a_submit_evaluation.sh`)
+the results go into the experiment's own evaluation folder,
+`<evaluation-dirs>/<config-name>/<run-name>/analysis/` (`--output-subdir`,
+default `analysis`), next to the NN `data` folder.
+
+**Which NN file.** `--nn-suffix output|sample` (`NN_SUFFIX`): the mean / point
+forecast or the single random draw (`--write-sample`). The default file
+pattern is `cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc`; `{reg}` comes from the
+run's args file, so Germany and `ceu` runs both resolve. To compare a native or
+asymmetric run with an older filled run, point `--coarse-template` at the same
+blocky `lowres_values_in_highres_grid` files, so both are measured against the
+same baseline.
+
+**Fraction of gap closed.** `1 - E_NN / E_coarse` with
+
+| option | values | meaning |
+|---|---|---|
+| `--fgc-error` (`FGC_ERROR`) | `mae` (default), `mse` | error measure; `mse` matches an MSE training loss |
+| `--fgc-aggregate` (`FGC_AGGREGATE`) | `ratio-of-sums` (default), `mean-of-ratios` | per-cell value over the years: sum the errors over all years and divide once (robust for dry cells and years with a tiny baseline error, e.g. precipitation), or the old behaviour, one ratio per year averaged |
+
+The default changed from the old per-year average to `ratio-of-sums`: per-cell
+maps of precipitation runs evaluated before and after this change are not
+directly comparable; rerun the old evaluation with `--fgc-aggregate
+mean-of-ratios` for a like-for-like comparison.
+
+**VALUE-style metrics** (PR #96, merged into `main`), in the stats file and as
+maps, each with the coarse input next to it where it applies:
+
+| metric | option |
+|---|---|
+| Spearman rank correlation | always |
+| percentile biases `P_q(NN) - P_q(ref)` | `--pct-bias-quantiles` (default 0.02, 0.5, 0.98), `--pct-bias-norm mean|none` (relative to the cell mean or in units; use `none` for temperature in °C) |
+| ROC skill score (ROCSS = 2·AUC - 1) per cell | `--rocss-quantiles` (default 0.9; empty disables) |
+| rain frequency: wet-day frequency and its change | `--wet-threshold auto|<value>|off` (auto: 1 mm/day in the file unit, precipitation only) |
+| binary above/below-threshold maps | `--map-thresholds 'bias=0,r2=0.8,...'`, `--map-threshold-mode replace|both`, `--threshold-colors` |
+
+`4a_submit_evaluation.sh` sets each of these as a variable at the top
+(`FGC_ERROR`, `FGC_AGGREGATE`, `PCT_BIAS_QUANTILES`, `PCT_BIAS_NORM`,
+`ROCSS_QUANTILES`, `WET_THRESHOLD`, `MAP_THRESHOLDS`, `MAP_THRESHOLD_MODE`,
+`NN_SUFFIX`, `BRIER_THRESHOLDS`, `HURDLE_SHIFT`, `SPELL_DAYS`,
+`SPELL_THRESHOLD`, `EXTRA_ARGS`) and exports them to the Slurm job.
 
 ## 2. Hurdle-gamma head modes and parameter output
 
@@ -350,6 +397,19 @@ first stage carries the non-power-of-two part of the 20× ratio (bilinear
 resize-convolution, like every decoder stage). The static pyramid is computed
 on the fly from the primary stream, so no extra files per level are needed.
 
+"Static pyramid" is this repository's name for the design, not a term from the
+literature. The closest precedent is DeepSD (Vandal et al. 2017), a stack of
+super-resolution CNNs in which every step gets the high-resolution elevation of
+its own grid; here the same happens inside one network. The coarse encoder with
+an upsampling-only decoder follows the reference U-Net of the intercomparison
+(section 9), which feeds its statics only at the input. Whether the multi-scale
+terrain input helps is untested: compare against the same run with the statics
+only at the input (`--paper-unet --paper-unet-statics`, or the asymmetric net
+with `--asym-static-features`) before relying on it.
+
+`--gnn-layers` defaults to 0 (off). Only `tp-ceu0125-daily-hurdle-asym` sets
+`gnn_layers=1`; compare it with the same run without the GNN.
+
 Data layout and generator: identical to the native inputs of section 4
 (`input_grid="native"`), plus `asymmetric=True` and the `asym_*` flags:
 
@@ -583,7 +643,38 @@ The 4a script evaluates the sample files with `--nn-suffix sample`
 (output files are the default); its default NN pattern now carries the region
 (`cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc`), so `ceu` runs resolve.
 
-## 10. Workflow overview
+## 10. Local predictor standardisation
+
+`--local-norm gridpoint|monthly` (`climatereconstructionai/utils/local_norm.py`)
+turns the time-varying **inputs** into standardised anomalies against a
+climatology of the training period before the usual global z-score of
+`--normalize-data`:
+
+```
+gridpoint:  x'(t, y, x) = (x - mu(y, x)) / sd(y, x)
+monthly:    x'(t, y, x) = (x - mu(month(t), y, x)) / sd(month(t), y, x)
+```
+
+as in the predictor standardisation of the CORDEX ML benchmark (Rossby-UNet:
+local monthly climatologies; DetUNet: grid-point z-scores).
+
+- Targets keep the global statistics: the losses (hurdle-gamma, ASYM, VPD,
+  DTR), the bounds and the Tmin ≤ Tmax / Td ≤ T parameterisations
+  de-normalise targets with one scalar per variable.
+- Static entries (constant in time: orography, terrain fields) are detected
+  and left unchanged. `--local-norm-types` restricts it to listed inputs.
+- The statistics come from the training split only (after QDM and the
+  precipitation transform), are stored in the checkpoint
+  (`train_stats["local"]`) and always reused for validation and evaluation,
+  also without `--use-train-stats`. A future climate (MPI-GE) therefore reaches
+  the network as an anomaly against the CERRA training climate instead of
+  being re-centred away. `monthly` needs a decodable time axis.
+
+Generator examples: `vpd-ger-daily-joint-upper-atmo-localnorm` (the existing
+VPD run with `local_norm="monthly"`) and `tp-ger-daily-hurdle-asym-localnorm`.
+Unit tests: `tests/test_local_norm.py`.
+
+## 11. Workflow overview
 
 ```
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
@@ -600,9 +691,18 @@ terrain_features.py (once)                dz, slope, aspect, tpi, coast_dist sta
 train / evaluate                          --hurdle-head direct|features|conv1
         │                                 --asymmetric (encoder on 2°, static pyramid)
         │                                 --gauss-data-types (mean + sigma, NLL)
+        │                                 --paper-unet (published baseline)
+        │                                 --local-norm gridpoint|monthly (inputs)
+        │                                 --early-stopping-mode best (generator default)
         │                                 <name>_hurdle_params.nc for hurdle targets
+        │                                 <name>_sample.nc with --write-sample
         ▼
-add_coarse_back.py (residual runs)  →  4a_analysis_script.py (NN | coarse input)
+add_coarse_back.py (residual runs)  →  4a_analysis_script.py (4a_submit_evaluation.sh)
+        pass 1: metrics, NN | coarse input; fraction of gap closed (--fgc-*);
+                VALUE metrics (Spearman, percentile biases, ROCSS, rain frequency)
+        pass 2: deseasonalised metrics
+        pass 3: CRPS, Brier / reliability (hurdle runs), dry/wet spells ≥ 10 days
+        → <run>/analysis/ (stats file, maps, <tag>_prob_spell_maps.nc)
 ```
 
 ### Testing status
@@ -614,3 +714,10 @@ training, run a short job (e.g. `--max-iter 200`) plus an evaluation for one
 hurdle run (`direct` and `features`), one residual run, one native run and one
 asymmetric run (`tp-ger-daily-hurdle-asym`) and one Gaussian-head run
 (`t2m-td-ger-daily-gauss-asym`).
+
+Checked offline in addition: the closed-form hurdle-gamma CRPS against
+numerical integration (agrees to 5 decimals) and Monte-Carlo, the exceedance
+probabilities (calibrated on synthetic data), the spell counting on
+hand-made series, and pass 3 of the 4a script end to end on synthetic data
+with stubbed file loaders (no real NetCDF files, xarray not available
+offline). `--local-norm` has unit tests (`tests/test_local_norm.py`).
