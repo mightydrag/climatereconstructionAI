@@ -204,11 +204,12 @@ OPTIONS
     tree is picked up automatically, ERA5_TYPE=an|fc forces one.
  
   total precipitation (tp, 228)
-    --roll N               additionally aggregate the daily product over a trailing
-                           N-day window: -runmean,N for --stat mean, -runsum,N for
-                           --stat sum (CERRA rolling style, e.g. tp_10dsum).
-                           Product files get a _rNd suffix (era5_dm_r10d_*) and hold
-                           365-N+1 timesteps (Feb 29 removed as usual).
+    --roll N[,N...]         additionally aggregate the daily product over trailing
+                           N-day windows: -runmean,N for --stat mean, -runsum,N for
+                           --stat sum (CERRA rolling style, e.g. tp_10dsum). Each
+                           window adds one product with a _rNd suffix
+                           (era5_dm_r10d_*, era5_dm_r30d_*), holding 365-N+1
+                           timesteps (Feb 29 removed as usual).
     --stat mean (default): channel 'pr' in kg m-2 s-1 = daily MEAN total
     precipitation flux over the 00-00 UTC calendar day (MPI-ESM / CMIP pr).
     --stat sum: channel 'tp' in mm (= kg m-2) = daily TOTAL, 00-00 UTC,
@@ -729,7 +730,7 @@ class Cfg:
     regions: tuple = DEFAULT_REGIONS   # Germany crops (keys of REGIONS)
     daily_only: bool = False
     stat: str = "mean"
-    roll: int = 0               # --roll N: trailing N-day runmean/runsum product
+    roll: tuple = ()            # --roll N[,N...]: trailing N-day runmean/runsum products
     comps: tuple = ()            # derived variable: ((code, weight), ...)
     channel: str = ""            # netCDF variable + file-name stem (t2max, pr, ...)
     subdaily: bool = False
@@ -1102,14 +1103,12 @@ class YearJob:
         # ---- product list: id | cdo operator chain | expected ntime
         day_pid = "dm" if c.stat == "mean" else "day"
         day_chain = chain(f"day{astat}")
-        day_expect = expect
-        if c.roll:
+        prods = [Prod(day_pid, day_chain, expect)]
+        for n in c.roll:
             # trailing N-day window over the daily values (CERRA rolling style,
             # e.g. tp_10dsum): cdo runmean/runsum, window ends at the current day
-            day_chain = (*day_chain, f"-run{astat},{c.roll}")
-            day_pid += f"_r{c.roll}d"
-            day_expect = max(expect - c.roll + 1, 0)
-        prods = [Prod(day_pid, day_chain, day_expect)]
+            prods.append(Prod(f"{day_pid}_r{n}d", (*day_chain, f"-run{astat},{n}"),
+                              max(expect - n + 1, 0)))
         agg_refused = False
         if c.interval_h:
             n = c.interval_h
@@ -1656,10 +1655,11 @@ def parse_args() -> tuple:
     ap.add_argument("--daily-only", action="store_true",
                     help="write only the daily product (era5_dm_*/era5_day_*); overrides "
                          "--subdaily / --interval")
-    ap.add_argument("--roll", type=int, default=0, metavar="N",
-                    help="also aggregate the daily product over a trailing N-day "
-                         "window (runmean/runsum, CERRA rolling style, e.g. tp_10dsum); "
-                         "only with --stat mean|sum; product id gets a _rNd suffix")
+    ap.add_argument("--roll", default="", metavar="N[,N...]",
+                    help="also aggregate the daily product over trailing N-day "
+                         "windows (runmean/runsum, CERRA rolling style, e.g. tp_10dsum); "
+                         "comma list for several: --roll 10,30,90; only with --stat "
+                         "mean|sum; each window adds a _rNd product")
     ap.add_argument("--stat", choices=STATS, default="mean",
                     help="daily statistic (default mean); max|min|sum read hourly "
                          "data; channel name e.g. 2t + max -> t2max")
@@ -1735,10 +1735,17 @@ def parse_args() -> tuple:
             log(f"NOTE: --daily-only: ignoring {' '.join(dropped)} -- "
                 "only the daily product (era5_dm_* / era5_day_*) is written")
         a.subdaily, a.interval = False, 0
-    if a.roll and a.roll < 2:
-        die(f"invalid --roll {a.roll} (days; >= 2, or 0 = off)")
-    if a.roll and a.stat not in ("mean", "sum"):
+    roll = ()
+    if a.roll:
+        try:
+            roll = tuple(int(v) for v in a.roll.split(",") if v.strip())
+        except ValueError:
+            die(f"invalid --roll '{a.roll}' (comma-separated day counts, e.g. 10,30,90)")
+        if not roll or any(v < 2 for v in roll):
+            die(f"invalid --roll '{a.roll}' (each window >= 2 days)")
+    if roll and a.stat not in ("mean", "sum"):
         die(f"--roll {a.roll} needs --stat mean|sum (got {a.stat})")
+    a.roll = roll
     if a.interval and (a.interval < MIN_RES_H or a.interval > 24 or 24 % a.interval):
         die(f"invalid --interval {a.interval} (hours; minimum {MIN_RES_H} "
              "(minimum output resolution), must divide 24)")
