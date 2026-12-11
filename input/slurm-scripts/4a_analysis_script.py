@@ -108,7 +108,9 @@ FRACTION OF GAP CLOSED:
   coarse input)): printed, written to the stats file and plotted as
   a variable x metric heatmap <var>_<y0>-<y1>_fgc_metrics.png with each
   cell annotated mean ± std (across grid cells for the per-cell metrics,
-  across ROC quantiles for PSS). Bias, variance-ratio and p98 FGCs are NaN
+  across ROC quantiles for PSS). The whole-region view is drawn as
+  <var>_<y0>-<y1>_fgc_region.png: per-cell FGC map next to region-wide FGC
+  bars per metric. Bias, variance-ratio and p98 FGCs are NaN
   where the coarse input has no real gap (--fgc-min-gap); the per-cell
   bias / variance-ratio maps follow --fgc-aggregate (ratio-of-sums: cell
   bias and variances over all years, then one ratio). Pooled NN values are
@@ -3567,6 +3569,26 @@ def main() -> None:
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
         plt.tight_layout()
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
+        plt.close(fig)
+
+        # whole-region view: per-cell FGC map next to the region-wide FGC per
+        # metric (same values as the heatmap above, as bars with the spread)
+        fig, (ax_map, ax_bar) = plt.subplots(
+            1, 2, figsize=(14, 5), gridspec_kw={"width_ratios": [3, 2]}
+        )
+        fgc_map.plot(ax=ax_map, cmap="RdBu_r", vmin=-1, vmax=1,
+                     cbar_kwargs={"label": "Fraction of gap closed"})
+        ax_map.set_title(with_meta(f"FGC per grid cell (whole region), {ylab}"))
+        x = np.arange(len(labels))
+        ax_bar.bar(x, means, yerr=stds, color="C0", capsize=3)
+        ax_bar.axhline(0, color="k", lw=1)
+        ax_bar.axhline(1, color="gray", lw=0.8, ls=":")
+        ax_bar.set_xticks(x)
+        ax_bar.set_xticklabels(labels, rotation=30, ha="right")
+        ax_bar.set_ylabel("Fraction of gap closed (region mean ± std)")
+        ax_bar.set_title(f"Region-wide FGC per metric, {ylab}")
+        plt.tight_layout()
+        fig.savefig(out_dir / f"{tag}_fgc_region.png", dpi=150)
         plt.close(fig)
 
     # --- seasonal statistics: bars per season, JJA highlighted -------------
