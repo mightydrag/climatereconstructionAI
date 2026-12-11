@@ -333,6 +333,13 @@ EXPERIMENTS = {
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
         vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
+    # local predictor standardisation (--local-norm monthly), targets unchanged
+    "vpd-ger-daily-joint-upper-atmo-localnorm":
+        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
+        loss_criterion=15, lambda_loss="dtr_valid,1.0",
+        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",
+        local_norm="monthly"),
     "vpd-ger-daily-joint-upper-atmo-atten": 
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"], box="ger", window=(1, 1),
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
@@ -375,6 +382,17 @@ EXPERIMENTS = {
             static=TERRAIN_STATIC, hurdle_head="features",
             asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
             asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
+    # the same with local predictor standardisation (--local-norm monthly): each
+    # predictor becomes a standardised anomaly against the monthly climatology
+    # of its grid cell in the training period (statics stay as they are)
+    "tp-ger-daily-hurdle-asym-localnorm":
+        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                   "geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            static=TERRAIN_STATIC, hurdle_head="features",
+            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32,
+            local_norm="monthly"),
     # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
     # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
     "tp-ceu0125-daily-hurdle-asym":

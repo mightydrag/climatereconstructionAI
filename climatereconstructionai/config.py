@@ -772,6 +772,26 @@ def set_common_args():
         help="Normalize the input climate data to 0 mean and 1 std",
     )
     arg_parser.add_argument(
+        "--local-norm",
+        choices=("none", "gridpoint", "monthly"),
+        default="none",
+        help="Standardise the time-varying input entries locally before the "
+        "global --normalize-data z-score: 'gridpoint' subtracts a per-cell mean "
+        "and divides by a per-cell std, 'monthly' uses per-cell statistics of "
+        "each calendar month (needs a decodable time axis). Computed on the "
+        "training data only, stored in the checkpoint and reused for validation "
+        "and evaluation (also for MPI-GE). Static entries (constant in time) "
+        "and the targets keep the global statistics. Requires "
+        "--n-target-data > 0. Default: none",
+    )
+    arg_parser.add_argument(
+        "--local-norm-types",
+        type=str_list,
+        default=None,
+        help="Comma separated input data types --local-norm applies to "
+        "(default: all time-varying inputs)",
+    )
+    arg_parser.add_argument(
         "--n-filters",
         type=int,
         default=None,

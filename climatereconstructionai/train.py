@@ -95,6 +95,7 @@ def train(arg_file=None):
         "val",
         cfg.data_types,
         cfg.time_steps,
+        local_stats=dataset_train.local_stats,
     )
     iterator_train = iter(
         DataLoader(
@@ -122,6 +123,9 @@ def train(arg_file=None):
         cfg.conv_factor = max(image_sizes[0])
 
     train_stats = {"mean": dataset_train.img_mean, "std": dataset_train.img_std}
+    if dataset_train.local_stats is not None:
+        # --local-norm climatology of the training inputs, reused at evaluation
+        train_stats["local"] = dataset_train.local_stats
 
     # define network model
     # Temporarily disabled fusion channels for input streams with depth channels

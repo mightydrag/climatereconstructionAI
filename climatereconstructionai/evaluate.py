@@ -102,6 +102,15 @@ def evaluate(arg_file=None, prog_func=None):
             data_stats = ckpt_dict["train_stats"]
         else:
             data_stats = None
+        # --local-norm: the inputs are always standardised with the training
+        # climatology stored in the checkpoint (independent of --use-train-stats)
+        local_stats = (ckpt_dict.get("train_stats") or {}).get("local")
+        if getattr(cfg, "local_norm", "none") not in (None, "none") and local_stats is None:
+            raise ValueError(
+                "--local-norm {} is set, but checkpoint {} has no local "
+                "statistics (trained without --local-norm?)".format(
+                    cfg.local_norm, cfg.model_names[i_model])
+            )
 
         print(cfg.data_root_dir, cfg.data_names)
         dataset_val = NetCDFLoader(
@@ -113,6 +122,7 @@ def evaluate(arg_file=None, prog_func=None):
             cfg.data_types,
             cfg.time_steps,
             data_stats,
+            local_stats=local_stats,
         )
         xrdss = get_xr_dss(cfg.xrdss_paths, cfg.data_types)
 

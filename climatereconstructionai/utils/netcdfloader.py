@@ -9,6 +9,7 @@ import xarray as xr
 from torch.utils.data import Dataset, Sampler
 
 from .netcdfchecker import dataset_formatter
+from .local_norm import local_norm_mode, local_normalization, time_months
 from .normalizer import img_normalization, bnd_normalization, is_precip_data_type, precip_log_transform, precip_forward, precip_transform_name
 from .. import config as cfg
 
@@ -130,7 +131,7 @@ def time_of_year(time_coord, basename):
     return doy, days_in_year
 
 
-def nc_loadchecker(filename, data_type, with_time=False):
+def nc_loadchecker(filename, data_type, with_time=False, with_month=False):
     basename = filename.split("/")[-1]
 
     if not os.path.isfile(filename):
@@ -173,6 +174,12 @@ def nc_loadchecker(filename, data_type, with_time=False):
             )
         time_of_year_vals = time_of_year(ds1["time"], basename)
 
+    # calendar months for --local-norm monthly (None if there is no
+    # decodable time axis, e.g. static fields)
+    months = None
+    if with_month and "time" in ds1.dims:
+        months = time_months(ds1["time"])
+
     ds = ds.drop_vars(data_type)
 
     if cfg.lazy_load:
@@ -189,14 +196,19 @@ def nc_loadchecker(filename, data_type, with_time=False):
     ds1 = ds1.drop_vars(ds1.keys())
     ds1 = ds1.drop_dims("time")
 
-    return [ds, ds1, dims, coords], data, data.shape[0], data.shape[1:], time_of_year_vals
+    return [ds, ds1, dims, coords], data, data.shape[0], data.shape[1:], time_of_year_vals, months
 
 
-def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
+def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=(),
+                month_entries=None):
     # time_entries: indices of data entries whose calendar time is decoded
     # (returned as day-of-year / days-in-year per file, None for the others)
+    # month_entries: if not None, indices of entries whose calendar months are
+    # decoded; the per-entry, per-file months are then returned as an extra
+    # last element (None for undecodable or unlisted entries)
     if data_names is None:
-        return (None, None, None, None, None) if keep_dss else (None, None, None, None)
+        out = (None, None, None, None, None) if keep_dss else (None, None, None, None)
+        return out + (None,) if month_entries is not None else out
     else:
         assert len(data_names) == len(data_types), (
                 f"Number of data names ({len(data_names)}) does not match number of "
@@ -217,12 +229,14 @@ def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
                 'Unsupported filetype. All data names must uniformly contain ".nc", ".h5" or ".json".'
             )
 
-        dss, data, lengths, sizes, times = [], [], [], [], []
+        dss, data, lengths, sizes, times, months = [], [], [], [], [], []
         for i in range(len(data_paths)):
-            dss_list, data_list, length, size, time_list = zip(
+            with_month = month_entries is not None and i in month_entries
+            dss_list, data_list, length, size, time_list, month_list = zip(
                 *[
                     nc_loadchecker(
-                        data_paths[i][j], data_types[i], with_time=i in time_entries
+                        data_paths[i][j], data_types[i], with_time=i in time_entries,
+                        with_month=with_month,
                     )
                     for j in range(len(data_paths[i]))
                 ]
@@ -232,6 +246,7 @@ def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
             lengths.append(length)
             sizes.append(size[0])
             times.append(time_list)
+            months.append(list(month_list) if with_month else None)
 
     agg_active = getattr(cfg, "target_aggregation", "none") != "none" and cfg.n_target_data > 0
     if agg_active and len(data_names) > cfg.n_target_data:
@@ -251,10 +266,8 @@ def load_netcdf(path, data_names, data_types, keep_dss=False, time_entries=()):
     else:
         assert len(set(lengths)) == 1
 
-    if keep_dss:
-        return dss, data, lengths, sizes, times
-    else:
-        return data, lengths, sizes, times
+    out = (dss, data, lengths, sizes, times) if keep_dss else (data, lengths, sizes, times)
+    return out + (months,) if month_entries is not None else out
 
 
 def n_highres_inputs(n_inputs=None):
@@ -363,6 +376,7 @@ class NetCDFLoader(Dataset):
         data_types,
         time_steps,
         train_stats=None,
+        local_stats=None,
     ):
 
         super(NetCDFLoader, self).__init__()
@@ -380,6 +394,11 @@ class NetCDFLoader(Dataset):
         # the time-of-year channels
         self.time_entry = int(getattr(cfg, "time_encoding_entry", 0) or 0)
         time_entries = (self.time_entry,) if getattr(cfg, "time_encoding", False) else ()
+        # --local-norm monthly: decode the months of the input entries
+        self.local_norm = local_norm_mode()
+        n_inputs = len(data_types) - getattr(cfg, "n_target_data", 0)
+        month_entries = tuple(range(n_inputs)) if self.local_norm == "monthly" else None
+        self.img_months = None
 
         mask_path = mask_root
         if split == "infill":
@@ -390,8 +409,10 @@ class NetCDFLoader(Dataset):
                 img_all_lengths,
                 self.img_sizes,
                 self.img_times,
+                *img_months,
             ) = load_netcdf(
-                data_path, img_names, data_types, keep_dss=True, time_entries=time_entries
+                data_path, img_names, data_types, keep_dss=True, time_entries=time_entries,
+                month_entries=month_entries,
             )
         else:
             if split == "train":
@@ -405,7 +426,11 @@ class NetCDFLoader(Dataset):
                 img_all_lengths,
                 self.img_sizes,
                 self.img_times,
-            ) = load_netcdf(data_path, img_names, data_types, time_entries=time_entries)
+                *img_months,
+            ) = load_netcdf(data_path, img_names, data_types, time_entries=time_entries,
+                            month_entries=month_entries)
+        if img_months:
+            self.img_months = img_months[0]
 
         self.mask_data, mask_all_lengths, mask_sizes, _ = load_netcdf(
             mask_path, mask_names, data_types
@@ -506,6 +531,21 @@ class NetCDFLoader(Dataset):
                     self.img_data[i] = [
                         precip_forward(np.asarray(a)) for a in self.img_data[i]
                     ]
+
+        # --local-norm: standardised anomalies of the time-varying inputs
+        # against the training climatology (before the global z-score)
+        self.local_stats = None
+        if self.local_norm != "none":
+            if split != "train" and local_stats is None:
+                raise ValueError(
+                    "--local-norm: the {} data must be standardised with the "
+                    "climatology of the training data (pass local_stats, stored "
+                    "in the checkpoint as train_stats['local'])".format(split)
+                )
+            self.img_data = list(self.img_data)
+            self.local_stats = local_normalization(
+                self.img_data, self.img_months, data_types, local_stats
+            )
 
         self.img_mean, self.img_std, self.img_znorm = img_normalization(
             self.img_data, train_stats
