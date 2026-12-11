@@ -52,7 +52,8 @@ SEASONAL (--seasonal): pooled verification statistics per meteorological
   season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
   ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
   gap closed per season; printed, written to the stats file and plotted in
-  <var>_<y0>-<y1>_seasonal.png with JJA (summer) highlighted. Coarse values
+  <var>_<y0>-<y1>_seasonal.png (one panel per metric) with JJA (summer)
+  highlighted. Coarse values
   and the FGC use the points where NN, reference and coarse input are all
   valid (as the main FGC). 4a_slurm_evaluation.sh always passes --seasonal.
 
@@ -333,7 +334,8 @@ def parse_args() -> argparse.Namespace:
                    help="Additionally compute the pooled verification statistics "
                         "per meteorological season (DJF, MAM, JJA, SON): printed, "
                         "written to the stats file and plotted in "
-                        "<var>_<y0>-<y1>_seasonal.png with JJA highlighted")
+                        "<var>_<y0>-<y1>_seasonal.png (one panel per metric) "
+                        "with JJA highlighted")
     p.add_argument("--mask-file", default=None,
                    help="NetCDF mask file; may contain the {var} and {var_nc} "
                         "tokens (config mode: --steady-masks from "
@@ -3552,28 +3554,36 @@ def main() -> None:
 
     # --- seasonal statistics: bars per season, JJA highlighted -------------
     if seasonal:
-        metrics = [("rmse", "RMSE"), ("mae", "MAE"), ("ev", "Explained variance"),
-                   ("corr", "Correlation")]
+        # all available metrics of the seasonal NN stats (every pooled_stats
+        # key except the sample count), plus FGC (MAE) with the coarse input
+        labels = {"bias": "Bias", "rmse": "RMSE", "ubrmse": "ubRMSE", "mae": "MAE",
+                  "ev": "Explained variance", "corr": "Correlation", "r2": "R\u00b2",
+                  "var_ratio": "Variance ratio"}
+        metrics = [(k, labels.get(k, k)) for k in seasonal[SEASON_NAMES[0]]["nn"]
+                   if k != "n"]
         if any("fgc" in seasonal[s] for s in SEASON_NAMES):
             metrics.append(("fgc", "FGC (MAE)"))
-        fig, axes = plt.subplots(1, len(metrics),
-                                 figsize=(3.2 * len(metrics), 3.6))
-        if len(metrics) == 1:
-            axes = [axes]
-        for ax, (key, label) in zip(axes, metrics):
+        ncols = min(len(metrics), 5)
+        nrows = int(np.ceil(len(metrics) / ncols))
+        fig, axes = plt.subplots(nrows, ncols,
+                                 figsize=(3.2 * ncols, 3.2 * nrows), squeeze=False)
+        for ax, (key, label) in zip(axes.ravel(), metrics):
             vals = [seasonal[s]["nn"].get(key, np.nan) if key != "fgc"
                     else seasonal[s].get("fgc", np.nan) for s in SEASON_NAMES]
             colors = ["C3" if s == "JJA" else "C0" for s in SEASON_NAMES]
             ax.bar(SEASON_NAMES, vals, color=colors)
-            if key in ("ev", "corr"):
-                ax.axhline(0, color="k", lw=0.8)
             if key == "fgc":
                 ax.axhline(0, color="k", lw=0.8)
                 ax.axhline(1, color="gray", lw=0.8, ls=":")
+            elif key == "var_ratio":
+                ax.axhline(1, color="gray", lw=0.8, ls=":")
+            else:
+                ax.axhline(0, color="k", lw=0.8)
             ax.set_ylabel(label)
-            ax.set_title(label)
-        axes[0].set_title(f"RMSE (JJA = summer, red)")
-        fig.suptitle(with_meta(f"Seasonal statistics, {ylab}"))
+            ax.set_title(label, fontsize=10)
+        for ax in axes.ravel()[len(metrics):]:
+            ax.axis("off")
+        fig.suptitle(with_meta(f"Seasonal statistics (JJA = summer, red), {ylab}"))
         plt.tight_layout()
         fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
