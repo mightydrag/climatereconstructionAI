@@ -209,8 +209,9 @@ OPTIONS
     --stat sum: channel 'tp' in mm (= kg m-2) = daily TOTAL, 00-00 UTC,
     files era5_day_tp_*. --stat max|min is refused. Daily 1D files are used where they exist
     (DKRZ 1D = CDS daily-statistics method: daily mean of the hourly
-    accumulations [m] -> pr: / 3.6, tp: x 24000); set ERA5_TP_1D=sum if
-    they turn out to be daily totals (-> pr: / 86.4, tp: x 1000). Without 1D files (or with --subdaily /
+    accumulations [m] -> pr: / 3.6, tp: x 24000); auto-detected from a
+    sample file (max cell > 0.02 m -> daily totals: pr: / 86.4, tp: x 1000);
+    set ERA5_TP_1D=mean|sum to override. Without 1D files (or with --subdaily /
     --interval) the hourly fc tree is used: hourly accumulations, valid at
     the END of their hour -> shifttime -1h, plus the boundary day files of
     the neighbouring years and selyear. A final plausibility check (domain
@@ -1812,9 +1813,23 @@ def parse_args() -> tuple:
             return h, True
         return d, False
  
+    in_main_1d = in_main          # keep the 1D path for the tp convention check
     in_main, s1 = to_1h(in_main, bool(os.environ.get("ERA5_IN_MAIN")))
     in_alt, s2 = to_1h(in_alt, bool(os.environ.get("ERA5_IN_ALT")))
     era5t_dir, s3 = to_1h(era5t_dir, False)
+    # ---- auto-detect the 1D tp convention (daily MEAN of hourly accumulations
+    # vs daily TOTAL) from one sample file: the max cell of a daily total is
+    # >= ~0.02 m even in dry months, while a mean of hourly accumulations in
+    # m/h never reaches that (0.02 m/h = 480 mm/day). Explicit ERA5_TP_1D wins.
+    if code == 228 and not os.environ.get("ERA5_TP_1D") and not s1:
+        d = in_main_1d / code3
+        sample = sorted(d.glob("*_1D_*.grb"))[:1] if d.is_dir() else []
+        if sample:
+            v = cdo_float(["output", "-timmax", "-fldmax", sample[0]])
+            if v is not None:
+                os.environ["ERA5_TP_1D"] = "sum" if v > 0.02 else "mean"
+                log(f"   tp 1D convention auto-detected: ERA5_TP_1D={os.environ['ERA5_TP_1D']} "
+                    f"(max cell {v:.3g} m in {sample[0].name}); set ERA5_TP_1D to override")
     switched = [d for d, s in ((in_main, s1), (in_alt, s2), (era5t_dir, s3)) if s]
     why = "--subdaily/--interval/--stat needs subdaily data" if need_hourly \
         else f"no daily 1D files for code {code3}"
