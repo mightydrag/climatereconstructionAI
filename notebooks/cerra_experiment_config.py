@@ -263,9 +263,53 @@ VPD_JOINT = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
                  vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
 
 
+# ---- optional: predictor area larger than the target area (asymmetric net) ----
+# exp(..., predictor_box=KEY): the native 2 deg predictors come from their own
+# region (files *_<reg>_2deg*, made by pre_process_cerra_indv_years_with_sub.py
+# --region <reg> --box <extent>), the targets and statics from `box`. The
+# generator sets --asym-target-window from the two extents: the target grid's
+# cell edges (TARGET_GRID_EDGES) on the predictor grid, in 2 deg cells.
+# The 2 deg grid (europe_2deg.txt, input/coarse_centers_2deg_lonlat.txt:
+# xfirst=-15, yfirst=34, 2 deg) has cell edges at even longitudes and odd
+# latitudes; predictor extents must lie on them. Both grids are assumed to
+# have the same axis orientation (latitude ascending, as cdo writes lonlat
+# grids with a positive yinc); for boxes centred on the same point the window
+# is the same either way.
+COARSE_DEG = 2.0
+PREDICTOR_BOXES = {
+    # 16 x 16 cells of 2 deg around Germany (centre 10E, 51N), as the 16 x 16
+    # predictor grids of CORDEX-ML-Bench; reaches the Bay of Biscay, southern
+    # Norway, the northern Mediterranean and Poland
+    "ceu16": dict(reg="ceu16", extent=(-6, 26, 35, 67)),
+}
+# cell edges (lon1, lon2, lat1, lat2) of the target grids: first/last grid
+# point -/+ half a cell (static/dataset_format.json)
+TARGET_GRID_EDGES = {
+    "ger": (3.95, 16.05, 45.95, 56.05),        # 0.1 deg, points 4.0..16.0, 46.0..56.0
+    "ceu0125": (0.0, 24.0, 42.0, 58.0),        # 0.125 deg, cell centres
+}
+
+
+def target_window(box, predictor_box):
+    """--asym-target-window 'ROW0,COL0,ROWS,COLS' (2 deg cells, lat ascending)."""
+    plon1, plon2, plat1, plat2 = PREDICTOR_BOXES[predictor_box]["extent"]
+    if plon1 % 2 or plon2 % 2 or not (plat1 % 2) or not (plat2 % 2):
+        raise ValueError(f"predictor box {predictor_box}: edges must be even longitudes "
+                         "and odd latitudes (2 deg cell edges)")
+    if box not in TARGET_GRID_EDGES:
+        raise ValueError(f"predictor_box needs the target grid edges of box '{box}' "
+                         "in TARGET_GRID_EDGES")
+    tlon1, tlon2, tlat1, tlat2 = TARGET_GRID_EDGES[box]
+    if not (plon1 <= tlon1 < tlon2 <= plon2 and plat1 <= tlat1 < tlat2 <= plat2):
+        raise ValueError(f"target box {box} is not inside predictor box {predictor_box}")
+    vals = [(tlat1 - plat1) / COARSE_DEG, (tlon1 - plon1) / COARSE_DEG,
+            (tlat2 - tlat1) / COARSE_DEG, (tlon2 - tlon1) / COARSE_DEG]
+    return ",".join(f"{round(v, 6):g}" for v in vals)
+
+
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
-        input_grid="filled", replicas=1, **flags):
+        input_grid="filled", replicas=1, predictor_box=None, native_mask=None, **flags):
     """Build one experiment. See the module docstring for the arguments.
     `target` may be a list of VARIABLES keys (multi-target run); a single
     target stays a plain string in cfg so existing run names remain stable.
@@ -319,6 +363,20 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         model.update(n_highres_inputs=len(static), attention=False,
                      fusion_resize="bilinear", time_encoding_entry=len(static))
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if native_mask is not None:
+        if native_mask not in ("ones", "land"):
+            raise ValueError(f"native_mask must be 'ones' or 'land', got {native_mask!r}")
+        if input_grid != "native":
+            raise ValueError("native_mask needs input_grid='native'")
+        if native_mask == "land":
+            cfg["native_mask"] = "land"
+    if predictor_box is not None:
+        need(predictor_box, PREDICTOR_BOXES, "predictor box")
+        if input_grid != "native" or not model.get("asymmetric"):
+            raise ValueError("predictor_box needs input_grid='native' and asymmetric=True")
+        cfg["predictor_box"] = predictor_box
+        cfg["predictor_reg"] = PREDICTOR_BOXES[predictor_box]["reg"]
+        model["asym_target_window"] = target_window(box, predictor_box)
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
         model.setdefault("out_channels", len(targets))
@@ -449,6 +507,18 @@ EXPERIMENTS = {
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, **ASYM_MATCHED),
+    # + context: the same target and statics, predictors from 16 x 16 cells of 2 deg
+    # around Germany (PREDICTOR_BOXES["ceu16"]); the target area is cut out of the
+    # coarse features by position (--asym-target-window, fractional rows: the
+    # Germany box covers half 2 deg rows)
+    "tp-ger-daily-hurdle-upper-atmo-asym-context":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            predictor_box="ceu16", **ASYM_MATCHED),
+    "tp-ger-daily-hurdle-upper-atmo-asym-context-landmask":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            predictor_box="ceu16", native_mask="land", **ASYM_MATCHED),
     "vpd-ger-daily-joint-upper-atmo-native":
         exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
             input_grid="native", **VPD_JOINT),
@@ -458,6 +528,21 @@ EXPERIMENTS = {
     "vpd-ger-daily-joint-upper-atmo-asym-terrain":
         exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
             input_grid="native", static=TERRAIN_STATIC, **VPD_JOINT, **ASYM_MATCHED),
+    "vpd-ger-daily-joint-upper-atmo-asym-context":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", predictor_box="ceu16", **VPD_JOINT, **ASYM_MATCHED),
+    # + land mask: the land-only surface predictors (2 m Tmax/Tmin/Td, mslp, u, v)
+    # are masked over all-sea 2 deg cells instead of nearest-neighbour filled
+    "vpd-ger-daily-joint-upper-atmo-asym-context-landmask":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", predictor_box="ceu16", native_mask="land",
+            **VPD_JOINT, **ASYM_MATCHED),
+    # T and Td only (daily means), same setup: fewer, smoother targets; Td <= T
+    "t2m-td-ger-daily-upper-atmo-asym-context-landmask":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            predictor_box="ceu16", native_mask="land", dewpoint_depression="dewpoint,2t",
+            **ASYM_MATCHED),
     # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
     "tp-ger-daily-hurdle-native":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
@@ -677,6 +762,18 @@ NATIVE_JSON_TPL = {
 # processing suffix of the 2 deg products per variable (as ADD_SFX_VAR in
 # 2a_grid_change_cerra_ger.py: upper-air fields are not land-masked); all
 # other variables use `other`
+# optional (exp(..., native_mask="land")): the land-only 2 deg predictors
+# (surface fields processed with --land-only, i.e. not in NATIVE_OTHER) get a
+# mask that is 1 where the 2 deg product has a value (cells with land) and 0
+# in all-sea cells, instead of the all-ones mask. The partial convolutions then
+# ignore the nearest-neighbour fill over the sea; the data files stay the
+# filled ones (no NaN reaches the model). The masks are made from the unfilled
+# product (native_prep_commands). Separate names, so all-ones lists stay valid.
+NATIVE_LANDMASK_NC_TPL = "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_landmask{res_sfx}.nc"
+NATIVE_LANDMASK_JSON_TPL = {
+    "mask":      "cerra_{var}{reg_sfx}_native_landmask{res_sfx}.json",
+    "mask_test": "cerra_{var}{reg_sfx}_native_landmask_test{res_sfx}.json",
+}
 NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
                                         "u700", "t700", "geopot500", "geopot700")}
 
@@ -735,6 +832,9 @@ def cfg_context(cfg):
     ctx["other_sfx"] = _sfx(cfg_other(cfg))
     if (cfg or {}).get("high_res"):
         ctx["high_res_sfx"] = _sfx(cfg["high_res"])
+    if (cfg or {}).get("predictor_reg"):
+        # native predictors from their own (larger) region
+        ctx["pred_reg_sfx"] = _sfx(cfg["predictor_reg"])
     return ctx
  
  
@@ -743,7 +843,10 @@ def is_native(cfg):
 
 
 def native_ctx(ctx, var):
-    return dict(ctx, native_sfx=_sfx(NATIVE_OTHER.get(var, other)))
+    c = dict(ctx, native_sfx=_sfx(NATIVE_OTHER.get(var, other)))
+    if "pred_reg_sfx" in ctx:
+        c["reg_sfx"] = ctx["pred_reg_sfx"]
+    return c
 
 
 def ordered_inputs(cfg):
@@ -760,9 +863,17 @@ def input_file(ctx, cfg, var, year):
     return fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year)
 
 
+def native_land_masked(cfg, var):
+    """native_mask='land' and a land-only (surface) predictor"""
+    return (is_native(cfg) and (cfg or {}).get("native_mask") == "land"
+            and var not in NATIVE_OTHER)
+
+
 def input_mask_file(ctx, cfg, var, year, json_key="mask"):
+    if native_land_masked(cfg, var):
+        return NATIVE_LANDMASK_NC_TPL.format(**native_ctx(ctx, var), var=var, year=year)
     if is_native(cfg):
-        return NATIVE_NC_TPL["mask"].format(**ctx, var=var, year=year)
+        return NATIVE_NC_TPL["mask"].format(**native_ctx(ctx, var), var=var, year=year)
     return fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=year)
 
 
@@ -779,7 +890,11 @@ def native_prep_commands(key, cfg):
             if not os.path.isfile(dst):
                 cmds.append(f"cdo -s setmisstonn {src} {dst}")
             if not os.path.isfile(msk):
-                cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
+                if native_land_masked(cfg, var):
+                    # 1 where the unfilled 2 deg product has a value, 0 in all-sea cells
+                    cmds.append(f"cdo -s -setmisstoc,0 -setrtoc,-1e30,1e30,1 {src} {msk}")
+                else:
+                    cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
     return cmds
 
 
@@ -836,10 +951,14 @@ def eval_templates(cfg, targets):
     if is_native(cfg):
         # 2 deg inputs: the analysis script interpolates them onto the target grid
         c = native_ctx(ctx, targets[0])
+        # a separate predictor region is written literally (the slurm scripts
+        # fill {reg} with the target region)
+        reg_tok = (c["reg_sfx"] if "pred_reg_sfx" in ctx
+                   else ("_{{reg}}" if c["reg"] else ""))
         for flag, k in (("data", "input"), ("mask", "mask")):
             et[flag] = (NATIVE_NC_TPL[k]
                         .replace("{var}", "{{var}}").replace("{year}", "{{year}}")
-                        .replace("{reg_sfx}", "_{{reg}}" if c["reg"] else "")
+                        .replace("{reg_sfx}", reg_tok)
                         .format(**c))
     return et
  
@@ -907,8 +1026,11 @@ def write_json_lists(key, cfg):
         flags[split] = []
         for kind, var in ordered_inputs(cfg):
             if kind == "input":
-                tpl = NATIVE_JSON_TPL["input"] if is_native(cfg) else JSON_TPL["input"]
-                name = fmt_tpl(tpl, ctx, cfg, var=var, split=split)
+                if is_native(cfg):
+                    name = fmt_tpl(NATIVE_JSON_TPL["input"], native_ctx(ctx, var), cfg,
+                                   var=var, split=split)
+                else:
+                    name = fmt_tpl(JSON_TPL["input"], ctx, cfg, var=var, split=split)
                 files = [input_file(ctx, cfg, var, y) for y in years]
             else:   # static: one file, repeated so all lists have equal length
                 name = fmt_tpl(JSON_TPL["static"], ctx, cfg, var=var, split=split)
@@ -932,7 +1054,9 @@ def write_json_lists(key, cfg):
         # even if it is also an input)
         for kind, var in [*ordered_inputs(cfg), *(("target", t) for t in targets)]:
             if kind == "input" and is_native(cfg):
-                name = fmt_tpl(NATIVE_JSON_TPL[json_key], ctx, cfg, var=var)
+                tpl = (NATIVE_LANDMASK_JSON_TPL[json_key] if native_land_masked(cfg, var)
+                       else NATIVE_JSON_TPL[json_key])
+                name = fmt_tpl(tpl, native_ctx(ctx, var), cfg, var=var)
                 files = [input_mask_file(ctx, cfg, var, y) for y in years]
             elif kind == "static":
                 name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
@@ -984,6 +1108,12 @@ def experiment_fingerprint(key, cfg):
         spec["input_grid"] = "native"
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}
         spec["native_other"] = NATIVE_OTHER
+    # only for experiments that use them, so existing run names stay the same
+    if cfg.get("predictor_reg"):
+        spec["predictor_reg"] = cfg["predictor_reg"]
+    if cfg.get("native_mask"):
+        spec["native_mask"] = cfg["native_mask"]
+        spec["native_landmask_tpl"] = {"nc": NATIVE_LANDMASK_NC_TPL, **NATIVE_LANDMASK_JSON_TPL}
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
  

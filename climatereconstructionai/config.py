@@ -721,6 +721,20 @@ def set_common_args():
         "boxes can use more encoder levels; cropped back before upsampling",
     )
     arg_parser.add_argument(
+        "--asym-target-window",
+        type=str,
+        default=None,
+        help="--asymmetric with a predictor area LARGER than the target area: "
+        "'ROW0,COL0,ROWS,COLS', the target area's cell edges on the coarse "
+        "(predictor) grid in coarse-cell units along the array axes (rows = "
+        "dim -2, cols = dim -1; e.g. '4,4,8,8' = the central 8x8 cells of a 16x16 "
+        "predictor grid). The encoder, bottleneck and coarse decoder run on the "
+        "whole predictor grid; the target area is then cut out (whole cells: "
+        "slicing; fractional edges: bilinear resampling by position) and only "
+        "that part is upsampled with the statics. Predictor and target files "
+        "must have the same axis orientation. Default: off (same area)",
+    )
+    arg_parser.add_argument(
         "--asym-static-features",
         type=int,
         default=0,
