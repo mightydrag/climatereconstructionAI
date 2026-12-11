@@ -309,7 +309,7 @@ def target_window(box, predictor_box):
 
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
-        input_grid="filled", replicas=1, predictor_box=None, **flags):
+        input_grid="filled", replicas=1, predictor_box=None, native_mask=None, **flags):
     """Build one experiment. See the module docstring for the arguments.
     `target` may be a list of VARIABLES keys (multi-target run); a single
     target stays a plain string in cfg so existing run names remain stable.
@@ -363,6 +363,13 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         model.update(n_highres_inputs=len(static), attention=False,
                      fusion_resize="bilinear", time_encoding_entry=len(static))
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if native_mask is not None:
+        if native_mask not in ("ones", "land"):
+            raise ValueError(f"native_mask must be 'ones' or 'land', got {native_mask!r}")
+        if input_grid != "native":
+            raise ValueError("native_mask needs input_grid='native'")
+        if native_mask == "land":
+            cfg["native_mask"] = "land"
     if predictor_box is not None:
         need(predictor_box, PREDICTOR_BOXES, "predictor box")
         if input_grid != "native" or not model.get("asymmetric"):
@@ -508,6 +515,10 @@ EXPERIMENTS = {
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             predictor_box="ceu16", **ASYM_MATCHED),
+    "tp-ger-daily-hurdle-upper-atmo-asym-context-landmask":
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700", "geopot500", "mslp"],
+            box="ger", method="hurdle", window=(1, 1), input_grid="native",
+            predictor_box="ceu16", native_mask="land", **ASYM_MATCHED),
     "vpd-ger-daily-joint-upper-atmo-native":
         exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
             input_grid="native", **VPD_JOINT),
@@ -520,6 +531,18 @@ EXPERIMENTS = {
     "vpd-ger-daily-joint-upper-atmo-asym-context":
         exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
             input_grid="native", predictor_box="ceu16", **VPD_JOINT, **ASYM_MATCHED),
+    # + land mask: the land-only surface predictors (2 m Tmax/Tmin/Td, mslp, u, v)
+    # are masked over all-sea 2 deg cells instead of nearest-neighbour filled
+    "vpd-ger-daily-joint-upper-atmo-asym-context-landmask":
+        exp(["t2max", "t2min", "dewpoint"], VPD_INPUTS, box="ger", window=(1, 1),
+            input_grid="native", predictor_box="ceu16", native_mask="land",
+            **VPD_JOINT, **ASYM_MATCHED),
+    # T and Td only (daily means), same setup: fewer, smoother targets; Td <= T
+    "t2m-td-ger-daily-upper-atmo-asym-context-landmask":
+        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
+            box="ger", method="l1", window=(1, 1), input_grid="native",
+            predictor_box="ceu16", native_mask="land", dewpoint_depression="dewpoint,2t",
+            **ASYM_MATCHED),
     # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
     "tp-ger-daily-hurdle-native":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
@@ -739,6 +762,18 @@ NATIVE_JSON_TPL = {
 # processing suffix of the 2 deg products per variable (as ADD_SFX_VAR in
 # 2a_grid_change_cerra_ger.py: upper-air fields are not land-masked); all
 # other variables use `other`
+# optional (exp(..., native_mask="land")): the land-only 2 deg predictors
+# (surface fields processed with --land-only, i.e. not in NATIVE_OTHER) get a
+# mask that is 1 where the 2 deg product has a value (cells with land) and 0
+# in all-sea cells, instead of the all-ones mask. The partial convolutions then
+# ignore the nearest-neighbour fill over the sea; the data files stay the
+# filled ones (no NaN reaches the model). The masks are made from the unfilled
+# product (native_prep_commands). Separate names, so all-ones lists stay valid.
+NATIVE_LANDMASK_NC_TPL = "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_landmask{res_sfx}.nc"
+NATIVE_LANDMASK_JSON_TPL = {
+    "mask":      "cerra_{var}{reg_sfx}_native_landmask{res_sfx}.json",
+    "mask_test": "cerra_{var}{reg_sfx}_native_landmask_test{res_sfx}.json",
+}
 NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
                                         "u700", "t700", "geopot500", "geopot700")}
 
@@ -828,7 +863,15 @@ def input_file(ctx, cfg, var, year):
     return fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year)
 
 
+def native_land_masked(cfg, var):
+    """native_mask='land' and a land-only (surface) predictor"""
+    return (is_native(cfg) and (cfg or {}).get("native_mask") == "land"
+            and var not in NATIVE_OTHER)
+
+
 def input_mask_file(ctx, cfg, var, year, json_key="mask"):
+    if native_land_masked(cfg, var):
+        return NATIVE_LANDMASK_NC_TPL.format(**native_ctx(ctx, var), var=var, year=year)
     if is_native(cfg):
         return NATIVE_NC_TPL["mask"].format(**native_ctx(ctx, var), var=var, year=year)
     return fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=year)
@@ -847,7 +890,11 @@ def native_prep_commands(key, cfg):
             if not os.path.isfile(dst):
                 cmds.append(f"cdo -s setmisstonn {src} {dst}")
             if not os.path.isfile(msk):
-                cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
+                if native_land_masked(cfg, var):
+                    # 1 where the unfilled 2 deg product has a value, 0 in all-sea cells
+                    cmds.append(f"cdo -s -setmisstoc,0 -setrtoc,-1e30,1e30,1 {src} {msk}")
+                else:
+                    cmds.append(f"cdo -s -setrtoc,-1e30,1e30,1 {dst} {msk}")
     return cmds
 
 
@@ -1007,7 +1054,9 @@ def write_json_lists(key, cfg):
         # even if it is also an input)
         for kind, var in [*ordered_inputs(cfg), *(("target", t) for t in targets)]:
             if kind == "input" and is_native(cfg):
-                name = fmt_tpl(NATIVE_JSON_TPL[json_key], native_ctx(ctx, var), cfg, var=var)
+                tpl = (NATIVE_LANDMASK_JSON_TPL[json_key] if native_land_masked(cfg, var)
+                       else NATIVE_JSON_TPL[json_key])
+                name = fmt_tpl(tpl, native_ctx(ctx, var), cfg, var=var)
                 files = [input_mask_file(ctx, cfg, var, y) for y in years]
             elif kind == "static":
                 name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
@@ -1059,6 +1108,12 @@ def experiment_fingerprint(key, cfg):
         spec["input_grid"] = "native"
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}
         spec["native_other"] = NATIVE_OTHER
+    # only for experiments that use them, so existing run names stay the same
+    if cfg.get("predictor_reg"):
+        spec["predictor_reg"] = cfg["predictor_reg"]
+    if cfg.get("native_mask"):
+        spec["native_mask"] = cfg["native_mask"]
+        spec["native_landmask_tpl"] = {"nc": NATIVE_LANDMASK_NC_TPL, **NATIVE_LANDMASK_JSON_TPL}
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
  

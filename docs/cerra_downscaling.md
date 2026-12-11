@@ -321,6 +321,35 @@ writes the cdo commands that make them to
 Run names of existing (filled) experiments do not change: the native templates
 only enter the hash of native experiments.
 
+### Optional: land masks instead of the sea fill (`native_mask="land"`)
+
+How the 2° predictors are made (`pre_process_cerra_indv_years_with_sub.py`):
+with `--land-only`, the native CERRA field is remapped to 0.05°, the 0.05° land
+mask (land fraction ≥ 0.5) is applied with `cdo ifthen` (sea → missing), and
+the result is remapped conservatively (`remapcon`) to 1° and 2°. cdo's
+conservative remap ignores missing source cells, so a coastal 2° cell holds the
+mean over its land part only, and an all-sea 2° cell is missing. These are the
+`_remapcon_land_thr0.5` products (2 m temperature, Tmax, Tmin, dewpoint, mslp,
+u, v, tp, …). The upper-air fields (`_remapcon`, `NATIVE_OTHER`) are not
+masked and complete everywhere. In `--region-only` mode the remap source is
+the box plus `--margin` (3°), so the edge cells are as in a full run.
+
+By default the generator fills the missing all-sea cells from the nearest land
+cell (`setmisstonn`) and gives every predictor an all-ones mask. Over a large
+predictor box (e.g. `ceu16`, much of it sea) that fill is invented data.
+`exp(..., native_mask="land")` instead gives the land-only predictors a mask
+that is 1 where the unfilled 2° product has a value and 0 in all-sea cells
+(`mask/cerra_dm_<var>_<year><reg>_landmask_2deg.nc`, made by
+`cdo -setmisstoc,0 -setrtoc,-1e30,1e30,1 <unfilled product>`). The loader
+multiplies each input by its mask and passes the mask on, so the partial
+convolutions ignore those cells; the data files stay the filled ones. Upper-air
+predictors keep the all-ones masks. Separate file and list names; the option
+enters the run-name hash only of experiments that use it.
+
+Examples: `tp-ger-daily-hurdle-upper-atmo-asym-context-landmask`,
+`vpd-ger-daily-joint-upper-atmo-asym-context-landmask`,
+`t2m-td-ger-daily-upper-atmo-asym-context-landmask` (daily mean T and Td only).
+
 ### Notes
 
 - The Germany box is only 6×5 cells at 2°; a larger input box (e.g. `ceu`) gives
