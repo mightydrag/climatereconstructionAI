@@ -86,7 +86,9 @@ mean-of-ratios` for a like-for-like comparison.
 **Fraction of gap closed per metric** (PR #98 and this extension): besides
 MAE, the same "how much of the coarse input's error is removed" is computed
 for several scores, printed, written to the stats file and drawn as a heatmap
-(`<tag>_fgc_metrics.png`, each cell mean ± std over grid cells or components):
+(`<tag>_fgc_metrics.png`, each cell mean ± std over grid cells or components;
+whole-region view with the per-cell FGC map next to region-wide bars in
+`<tag>_fgc_region.png`):
 
 | column | definition (1 = gap closed, 0 = no gain, < 0 = worse than the coarse input) |
 |---|---|
