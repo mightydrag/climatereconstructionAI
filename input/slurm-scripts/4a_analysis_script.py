@@ -47,7 +47,9 @@ SEASONAL (--seasonal): pooled verification statistics per meteorological
   season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
   ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
   gap closed per season; printed, written to the stats file and plotted in
-  <var>_<y0>-<y1>_seasonal.png with JJA (summer) highlighted.
+  <var>_<y0>-<y1>_seasonal.png with JJA (summer) highlighted. Coarse values
+  and the FGC use the points where NN, reference and coarse input are all
+  valid (as the main FGC). 4a_slurm_evaluation.sh always passes --seasonal.
 
 Outputs (into --output-dir):
   <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt, *.png
@@ -1389,7 +1391,11 @@ MOMENT_KEYS = ("se", "sse", "sae", "sr", "ssr", "sn", "ssn", "cnr")
 SEASON_NAMES = ("DJF", "MAM", "JJA", "SON")
 SEASONAL_KEYS = ("seas_se", "seas_sse", "seas_sae", "seas_sr", "seas_ssr",
                  "seas_sn", "seas_ssn", "seas_cnr", "seas_cnt",
-                 "seas_c_se", "seas_c_sse", "seas_c_sae", "seas_c_cnt")
+                 # coarse input, on the points where NN, ref AND coarse are valid
+                 "seas_c_se", "seas_c_sse", "seas_c_sae", "seas_c_sr", "seas_c_ssr",
+                 "seas_c_sn", "seas_c_ssn", "seas_c_cnr", "seas_c_cnt",
+                 # NN absolute error on those same points (FGC numerator)
+                 "seas_fgc_num")
 
 
 def moment_sums(pred, ref, prefix, where=None):
@@ -2440,11 +2446,22 @@ def main() -> None:
             stats_members["seas_cnr"] = seas_sum(nn_v * ref_v)
             stats_members["seas_cnt"] = seas_sum(valid)
             if coarse is not None:
-                err_cv = (coarse - ref).where(valid)
+                # common points of NN, ref and coarse input (as the main FGC):
+                # coarse sums and count, and the NN error on the same points
+                valid_c = valid & coarse.notnull()
+                c_v = coarse.where(valid_c)
+                r_c = ref.where(valid_c)
+                err_cv = c_v - r_c
                 stats_members["seas_c_se"] = seas_sum(err_cv)
                 stats_members["seas_c_sse"] = seas_sum(err_cv ** 2)
                 stats_members["seas_c_sae"] = seas_sum(np.abs(err_cv))
-                stats_members["seas_c_cnt"] = seas_sum(valid)
+                stats_members["seas_c_sr"] = seas_sum(r_c)
+                stats_members["seas_c_ssr"] = seas_sum(r_c ** 2)
+                stats_members["seas_c_sn"] = seas_sum(c_v)
+                stats_members["seas_c_ssn"] = seas_sum(c_v ** 2)
+                stats_members["seas_c_cnr"] = seas_sum(c_v * r_c)
+                stats_members["seas_c_cnt"] = seas_sum(valid_c)
+                stats_members["seas_fgc_num"] = seas_sum(np.abs(err.where(valid_c)))
 
         # one .compute() -> ONE pass over the data per year
         stats = xr.Dataset(stats_members).compute()
@@ -2566,12 +2583,13 @@ def main() -> None:
             entry = {"nn": nn_s}
             if np.isfinite(g.get("seas_c_cnt", np.nan)) and g["seas_c_cnt"] >= 2:
                 c_s = pooled_stats(g["seas_c_se"], g["seas_c_sse"],
-                                   g["seas_c_sae"], g["seas_sr"], g["seas_ssr"],
-                                   g["seas_sn"], g["seas_ssn"], g["seas_cnr"],
+                                   g["seas_c_sae"], g["seas_c_sr"], g["seas_c_ssr"],
+                                   g["seas_c_sn"], g["seas_c_ssn"], g["seas_c_cnr"],
                                    g["seas_c_cnt"])
                 entry["coarse"] = c_s
-                if c_s["mae"] > 0:
-                    entry["fgc"] = 1 - nn_s["mae"] / c_s["mae"]
+                # MAE fraction of gap closed on the common points
+                if g["seas_c_sae"] > 0:
+                    entry["fgc"] = 1 - g["seas_fgc_num"] / g["seas_c_sae"]
             seasonal[sname] = entry
         print("Seasonal statistics (pooled over all years and grid cells), NN"
               + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":")

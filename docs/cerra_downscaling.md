@@ -114,7 +114,10 @@ additionally computed per meteorological season — DJF (Dec–Feb), MAM, JJA
 correlation, R² and variance ratio of the NN, RMSE/MAE of the coarse input,
 and the MAE fraction of gap closed per season. Printed to stdout, written to
 the stats file, and plotted as per-season bars in `<tag>_seasonal.png` with
-JJA highlighted.
+JJA highlighted. The coarse values and the seasonal gap closed use the
+points where the network, the reference and the coarse input are all valid,
+as the main fraction of gap closed does. `4a_slurm_evaluation.sh` always
+passes `--seasonal`.
 
 **VALUE-style metrics** (PR #96, merged into `main`), in the stats file and as
 maps, each with the coarse input next to it where it applies:
