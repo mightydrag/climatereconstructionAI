@@ -22,6 +22,11 @@ Fields per key (the key is the folder name of the files, e.g. cerra_data/t2m/):
                base (key), stat (sum | mean), days
   qdm        "add" | "mul" (multiplicative, e.g. precipitation and its sums)
              | None (static field, or not taken from MPI)
+  era5       training source is ERA5 instead of CERRA (input variables only):
+               var    ERA5 short name as in pre_process_era5.py (q, t, ...)
+               level  pressure level [hPa]    tag  coarse product tag
+                                              (default remapcon = no land mask)
+             cerra_experiment_config reads era5_dm_* files (see ERA5_NC_TPL there)
   note       why a variable has no MPI source
 
 Command line (no package import, prints for shell scripts):
@@ -98,6 +103,15 @@ VARIABLES = {
                  mpi=dict(var="ua", table="day", level=70000)),
     "t700": dict(short="t700", other="remapcon_d01", qdm="add",
                  mpi=dict(var="ta", table="day", level=70000)),
+    # specific humidity [kg kg-1]: CERRA has no q on pressure levels, so the
+    # training predictor comes from ERA5 (pre_process_era5.py q --level 850);
+    # positive and skewed -> multiplicative QDM against MPI hus
+    "q850": dict(short="q850", qdm="mul",
+                 mpi=dict(var="hus", table="day", level=85000),
+                 era5=dict(var="q", level=850)),
+    "q700": dict(short="q700", qdm="mul",
+                 mpi=dict(var="hus", table="day", level=70000),
+                 era5=dict(var="q", level=700)),
     # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
     "geopot700": dict(short="z700", qdm="add",
                       mpi=dict(var="zg", table="day", level=70000,
@@ -136,11 +150,19 @@ VARIABLES = {
 
 # ------------------------------------------------------------------ helpers ---
 def cerra_config():
-    """{key: dict(short, [other], [as_target])} -- cerra_experiment_config.VARIABLES."""
+    """{key: dict(short, [other], [as_target], [era5])} -- cerra_experiment_config.VARIABLES."""
     out = {}
     for key, v in VARIABLES.items():
-        out[key] = {f: v[f] for f in ("short", "other", "as_target") if f in v}
+        out[key] = {f: v[f] for f in ("short", "other", "as_target", "era5") if f in v}
     return out
+
+
+def era5_source(key):
+    """ERA5 source of a variable with defaults filled in, or None (CERRA)."""
+    e = VARIABLES.get(key, {}).get("era5")
+    if not e:
+        return None
+    return dict(tag="remapcon", **e)
 
 
 def mpi_daily():
@@ -207,6 +229,13 @@ def check():
                 raise ValueError("{}: rolling stat must be sum or mean".format(key))
         if v.get("qdm") and not (v.get("mpi") or r):
             raise ValueError("{}: qdm set but no MPI source".format(key))
+        e = v.get("era5")
+        if e is not None:
+            if not isinstance(e, dict) or not e.get("var"):
+                raise ValueError("{}: era5 needs at least var".format(key))
+            unknown = set(e) - {"var", "level", "tag"}
+            if unknown:
+                raise ValueError("{}: unknown era5 fields {}".format(key, sorted(unknown)))
 
 
 def load_by_path(path=None):
@@ -231,6 +260,10 @@ def _table():
             src = "{}-day {} of raw {}".format(r["days"], r["stat"], r["base"])
         else:
             src = "-- " + v.get("note", "")
+        if v.get("era5"):
+            e = v["era5"]
+            src += "   [training: ERA5 {}{}]".format(
+                e["var"], " @{} hPa".format(e["level"]) if e.get("level") else "")
         rows.append("{:<26s} {:<26s} {:<5s} {}".format(key, v["short"], v.get("qdm") or "-",
                                                          src))
     return "\n".join(rows)
