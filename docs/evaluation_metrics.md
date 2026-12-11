@@ -121,6 +121,16 @@ spell" for the evaluated field, the most likely state of the hurdle
 distribution (P(wet) > 0.5) and the coarse input. Maps in
 `<tag>_prob_spell_maps.nc`.
 
+## Seasonal statistics (`--seasonal`)
+
+The pooled verification metrics above are additionally computed per
+meteorological season — **DJF** (Dec–Feb), **MAM**, **JJA** (summer),
+**SON** — over all years and grid cells: bias, RMSE, ubRMSE, MAE, EV,
+correlation, R², variance ratio of the NN; RMSE/MAE of the coarse input;
+and the MAE fraction of gap closed per season. Printed to stdout, written
+to the stats file, and plotted as per-season bars in
+`<var>_<y0>-<y1>_seasonal.png` with **JJA highlighted in red**.
+
 ## Point / area statistics
 
 Default Hamburg (53.5511 N, 9.9937 E; `--point-lat/--point-lon/--point-name`,

@@ -43,6 +43,12 @@ PASS 2 (only with --deseasonalize, per year):
   per-cell day-of-year climatology (from ALL years) is removed from BOTH
   fields; EV / correlation are recomputed on the anomalies.
 
+SEASONAL (--seasonal): pooled verification statistics per meteorological
+  season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
+  ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
+  gap closed per season; printed, written to the stats file and plotted in
+  <var>_<y0>-<y1>_seasonal.png with JJA (summer) highlighted.
+
 Outputs (into --output-dir):
   <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt, *.png
 
@@ -310,6 +316,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--deseasonalize", action="store_true",
                    help="Remove the per-cell day-of-year climatology (from ALL "
                         "years) from both fields before computing EV/correlation")
+    p.add_argument("--seasonal", action="store_true",
+                   help="Additionally compute the pooled verification statistics "
+                        "per meteorological season (DJF, MAM, JJA, SON): printed, "
+                        "written to the stats file and plotted in "
+                        "<var>_<y0>-<y1>_seasonal.png with JJA highlighted")
     p.add_argument("--mask-file", default=None,
                    help="NetCDF mask file; may contain the {var} and {var_nc} "
                         "tokens (config mode: --steady-masks from "
@@ -1370,6 +1381,12 @@ def pooled_stats(se, sse, sae, sr, ssr, sn, ssn, cnr, n):
 
 MOMENT_KEYS = ("se", "sse", "sae", "sr", "ssr", "sn", "ssn", "cnr")
 
+# meteorological seasons, index 0..3 used for the --seasonal groupby
+SEASON_NAMES = ("DJF", "MAM", "JJA", "SON")
+SEASONAL_KEYS = ("seas_se", "seas_sse", "seas_sae", "seas_sr", "seas_ssr",
+                 "seas_sn", "seas_ssn", "seas_cnr", "seas_cnt",
+                 "seas_c_se", "seas_c_sse", "seas_c_sae", "seas_c_cnt")
+
 
 def moment_sums(pred, ref, prefix, where=None):
     """Lazy pooled moment sums of a prediction (NN or coarse baseline)
@@ -2177,6 +2194,8 @@ def main() -> None:
     doy_acc = {"doy_sum_ref": None, "doy_cnt_ref": None,
                "doy_sum_nn": None, "doy_cnt_nn": None,
                "doy_sum_coarse": None, "doy_cnt_coarse": None}
+    # per-season moment sums (--seasonal), accumulated over the years
+    seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
 
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
@@ -2293,7 +2312,6 @@ def main() -> None:
             "fgc_den": fgc_den_y,
             "fgc_bias": fgc_bias_y,
             "fgc_vr": fgc_vr_y,
-            "fgc_mom": fgc_mom_y,
             "rank_stats": rank_y,
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
@@ -2345,6 +2363,44 @@ def main() -> None:
                 stats_members["doy_sum_coarse"] = coarse.groupby(doy).sum()
                 stats_members["doy_cnt_coarse"] = coarse.groupby(doy).count()
 
+        if fgc_mom_y is not None:
+            stats_members.update({f"fgc_mom_{k}": v
+                                  for k, v in fgc_mom_y.items()})
+
+        # per-season pooled moment sums (--seasonal), same single pass;
+        # season 0=DJF (Dec + Jan/Feb), 1=MAM, 2=JJA, 3=SON
+        if args.seasonal:
+            m = ref["time"].dt.month
+            season_da = xr.where((m == 12) | (m <= 2), 0,
+                                 xr.where(m <= 5, 1,
+                                          xr.where(m <= 8, 2, 3))).astype("int32")
+            season_da = season_da.rename("season")
+
+            def seas_sum(da):
+                # group by season, then sum over all remaining (spatial) dims
+                g = da.groupby(season_da).sum()
+                return g.sum(dim=[d for d in g.dims if d != "season"])
+
+            valid = err.notnull()
+            err_v = err.where(valid)
+            ref_v = ref.where(valid)
+            nn_v = nn.where(valid)
+            stats_members["seas_se"] = seas_sum(err_v)
+            stats_members["seas_sse"] = seas_sum(err_v ** 2)
+            stats_members["seas_sae"] = seas_sum(np.abs(err_v))
+            stats_members["seas_sr"] = seas_sum(ref_v)
+            stats_members["seas_ssr"] = seas_sum(ref_v ** 2)
+            stats_members["seas_sn"] = seas_sum(nn_v)
+            stats_members["seas_ssn"] = seas_sum(nn_v ** 2)
+            stats_members["seas_cnr"] = seas_sum(nn_v * ref_v)
+            stats_members["seas_cnt"] = seas_sum(valid)
+            if coarse is not None:
+                err_cv = (coarse - ref).where(valid)
+                stats_members["seas_c_se"] = seas_sum(err_cv)
+                stats_members["seas_c_sse"] = seas_sum(err_cv ** 2)
+                stats_members["seas_c_sae"] = seas_sum(np.abs(err_cv))
+                stats_members["seas_c_cnt"] = seas_sum(valid)
+
         # one .compute() -> ONE pass over the data per year
         stats = xr.Dataset(stats_members).compute()
 
@@ -2358,8 +2414,10 @@ def main() -> None:
         fgc_den_maps.append(stats["fgc_den"])
         fgc_bias_maps.append(stats["fgc_bias"])
         fgc_vr_maps.append(stats["fgc_vr"])
-        if stats["fgc_mom"] is not None:
-            fgc_mom_maps.append(stats["fgc_mom"])
+        if "fgc_mom_cnt" in stats.variables:
+            fgc_mom_maps.append({k[len("fgc_mom_"):]: stats[k]
+                                 for k in stats.variables
+                                 if k.startswith("fgc_mom_")})
         rank_maps.append(stats["rank_stats"])
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
@@ -2393,6 +2451,12 @@ def main() -> None:
                     continue
                 v = stats[k].astype("float64")
                 doy_acc[k] = v if doy_acc[k] is None else doy_acc[k] + v
+        if args.seasonal:
+            for k in SEASONAL_KEYS:
+                if k not in stats:
+                    continue
+                v = stats[k].astype("float64")
+                seas_acc[k] = v if seas_acc[k] is None else seas_acc[k] + v
 
     # ---------------- aggregate across years ----------------------------
     def mean_over_years(maps):
@@ -2442,6 +2506,43 @@ def main() -> None:
         n_vr_m = xr.where(r_ok, var_["n"] / var_["r"], np.nan)
         fgc_vr_map = xr.where(np.abs(c_vr_m - 1) >= args.fgc_min_gap,
                               1 - np.abs(n_vr_m - 1) / np.abs(c_vr_m - 1), np.nan)
+
+    # ---- seasonal pooled statistics (--seasonal) ------------------------
+    seasonal = None
+    if args.seasonal and seas_acc["seas_se"] is not None:
+        seasonal = {}
+        for i, sname in enumerate(SEASON_NAMES):
+            g = {k: (float(seas_acc[k].reindex(season=[i], fill_value=0.0)
+                          .isel(season=0)) if seas_acc[k] is not None
+                     else np.nan) for k in SEASONAL_KEYS}
+            nn_s = pooled_stats(g["seas_se"], g["seas_sse"], g["seas_sae"],
+                                g["seas_sr"], g["seas_ssr"], g["seas_sn"],
+                                g["seas_ssn"], g["seas_cnr"], g["seas_cnt"])
+            entry = {"nn": nn_s}
+            if np.isfinite(g.get("seas_c_cnt", np.nan)) and g["seas_c_cnt"] >= 2:
+                c_s = pooled_stats(g["seas_c_se"], g["seas_c_sse"],
+                                   g["seas_c_sae"], g["seas_sr"], g["seas_ssr"],
+                                   g["seas_sn"], g["seas_ssn"], g["seas_cnr"],
+                                   g["seas_c_cnt"])
+                entry["coarse"] = c_s
+                if c_s["mae"] > 0:
+                    entry["fgc"] = 1 - nn_s["mae"] / c_s["mae"]
+            seasonal[sname] = entry
+        print("Seasonal statistics (pooled over all years and grid cells), NN"
+              + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":")
+        print(f"  {'season':<6s}{'n':>9s}{'bias':>9s}{'RMSE':>9s}{'MAE':>9s}"
+              f"{'EV':>8s}{'corr':>8s}{'var_r':>8s}"
+              + (f"{'cRMSE':>9s}{'cMAE':>9s}{'FGC':>8s}" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else ""))
+        for sname in SEASON_NAMES:
+            e = seasonal[sname]
+            nn_s = e["nn"]
+            line = (f"  {sname:<6s}{nn_s['n']:>9d}{nn_s['bias']:>9.4f}"
+                    f"{nn_s['rmse']:>9.4f}{nn_s['mae']:>9.4f}{nn_s['ev']:>8.3f}"
+                    f"{nn_s['corr']:>8.3f}{nn_s['var_ratio']:>8.3f}")
+            if "coarse" in e:
+                line += (f"{e['coarse']['rmse']:>9.4f}{e['coarse']['mae']:>9.4f}"
+                         f"{e.get('fgc', np.nan):>8.3f}")
+            print(line)
 
     # ---- VALUE-style per-cell maps (mean over the years) -----------------
     rank_mean = mean_over_years(rank_maps)
@@ -3033,6 +3134,22 @@ def main() -> None:
                     f"{float(wet_rel_map.mean()):.6f}\n")
             f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
                     f"{float(rocss_wet_map.mean()):.6f}\n")
+        if seasonal:
+            f.write("\nSeasonal statistics (pooled over all years and grid cells), NN"
+                    + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":\n")
+            f.write(f"  {'season':<6s}{'n':>9s}{'bias':>9s}{'RMSE':>9s}{'MAE':>9s}"
+                    f"{'EV':>8s}{'corr':>8s}{'var_r':>8s}"
+                    + (f"{'cRMSE':>9s}{'cMAE':>9s}{'FGC':>8s}" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + "\n")
+            for sname in SEASON_NAMES:
+                e = seasonal[sname]
+                nn_s = e["nn"]
+                line = (f"  {sname:<6s}{nn_s['n']:>9d}{nn_s['bias']:>9.6f}"
+                        f"{nn_s['rmse']:>9.6f}{nn_s['mae']:>9.6f}{nn_s['ev']:>8.4f}"
+                        f"{nn_s['corr']:>8.4f}{nn_s['var_ratio']:>8.4f}")
+                if "coarse" in e:
+                    line += (f"{e['coarse']['rmse']:>9.6f}{e['coarse']['mae']:>9.6f}"
+                             f"{e.get('fgc', np.nan):>8.4f}")
+                f.write(line + "\n")
         f.write(f"Valid space-time points:        {n_total}\n")
         if point_stats_on:
             if args.point_radius_km > 0:
@@ -3353,6 +3470,34 @@ def main() -> None:
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
         plt.tight_layout()
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
+        plt.close(fig)
+
+    # --- seasonal statistics: bars per season, JJA highlighted -------------
+    if seasonal:
+        metrics = [("rmse", "RMSE"), ("mae", "MAE"), ("ev", "Explained variance"),
+                   ("corr", "Correlation")]
+        if any("fgc" in seasonal[s] for s in SEASON_NAMES):
+            metrics.append(("fgc", "FGC (MAE)"))
+        fig, axes = plt.subplots(1, len(metrics),
+                                 figsize=(3.2 * len(metrics), 3.6))
+        if len(metrics) == 1:
+            axes = [axes]
+        for ax, (key, label) in zip(axes, metrics):
+            vals = [seasonal[s]["nn"].get(key, np.nan) if key != "fgc"
+                    else seasonal[s].get("fgc", np.nan) for s in SEASON_NAMES]
+            colors = ["C3" if s == "JJA" else "C0" for s in SEASON_NAMES]
+            ax.bar(SEASON_NAMES, vals, color=colors)
+            if key in ("ev", "corr"):
+                ax.axhline(0, color="k", lw=0.8)
+            if key == "fgc":
+                ax.axhline(0, color="k", lw=0.8)
+                ax.axhline(1, color="gray", lw=0.8, ls=":")
+            ax.set_ylabel(label)
+            ax.set_title(label)
+        axes[0].set_title(f"RMSE (JJA = summer, red)")
+        fig.suptitle(with_meta(f"Seasonal statistics, {ylab}"))
+        plt.tight_layout()
+        fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
 
     # --- ROC curves for exceedance events (AUC / PSS) ----------------------
