@@ -14,10 +14,13 @@ plus a Germany crop.  Python port of pre_process_cerra_indv_years.sh.
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,d2m [--daymax --daymin]
                                    (FAO-56 VPD from ALREADY PROCESSED daily products)
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,dewpoint --land-only \
-                     --germany-only --regions ger --no-005deg --no-lowres
+                     --germany-only --regions ger --no-005deg
                                    (only *_ger_01deg, from the *_ger_01deg sources)
     process_cerra.py t2m 1985-2025 --land-only --daymax --daymin
-                                   (default: native -> 0.1deg directly, no 0.05deg)
+                                   (default: native -> 0.1deg directly, no 0.05deg,
+                                    only the 0.1deg products)
+    process_cerra.py t2m 1985-2025 --land-only --lowres
+                                   (+ 2deg products, e.g. for the training inputs)
     process_cerra.py t2m 1985-2025 --via-005deg --land-only
                                    (old route: native -> 0.05deg -> 0.1/1/2deg)
     process_cerra.py --mask-only [options]          (VAR/years optional here)
@@ -95,7 +98,7 @@ OPTIONS
                                (FAO-56 eq. 12 + 14), VPD = max(es - ea, 0).
                                1deg/2deg are remapped from the finest
                                computed VPD. --regions, --germany-only,
-                               --no-lowres, --no-01deg, --ndays work as
+                               --lowres, --no-01deg, --ndays work as
                                usual. Land-masked sources: pass --land-only
                                (and the same --lsm-threshold) so <TAG>
                                (remapcon_land_thr0.5) matches.
@@ -233,7 +236,14 @@ OPTIONS
                                ger32 = 32x32 deg Central Europe, cell edges
                                        6W-26E, 35-67N (*_ger32*, 0.1deg
                                        320x320, 1deg 32x32, 2deg 16x16)
-    --no-lowres                skip the 1deg/2deg products (and their crops).
+    --lowres [GRIDS]           ALSO write coarse products (and their crops):
+                               --lowres = 2deg, --lowres 1deg,2deg = both.
+                               DEFAULT: none -- only the 0.1deg products. The
+                               2deg products are what 2a_grid_change_cerra_ger.py
+                               turns into the training inputs, so input
+                               variables need --lowres.
+    --no-lowres                no coarse products (the default; kept for old
+                               job scripts, overrides --lowres).
     --no-01deg                 do NOT write the 0.1deg products. By default
                                (since change 17) every run writes them on top
                                of the usual ones (cerra_*_01deg and
@@ -897,6 +907,9 @@ from __future__ import annotations
 #      explicitly, so job scripts using them keep working. Names are
 #      unchanged per route: direct = remap<m>_d01, 0.05deg route = remap<m>,
 #      so existing 0.05deg-route files are never taken for direct-route ones.
+#  23. Coarse products are OPTIONAL: by default only the 0.1deg products are
+#      written. --lowres adds 2deg, --lowres 1deg,2deg both (with crops and
+#      coarse masks). --no-lowres stays accepted (= the default).
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1431,7 +1444,7 @@ class Cfg:
     ndays: tuple = ()           # --ndays: trailing N-day windows, e.g. (3, 7, 30)
     ndays_ops: tuple = ("mean",)  # --ndays-op: mean and/or sum
     heavy_par: int = 0           # --parallel-heavy: cap for the big step-1 remap
-    no_lowres: bool = False
+    lowres: tuple = ()           # coarse grids to write: ("2deg",), ("1deg", "2deg"), or none
     force_data: bool = False
     force_mask: bool = False
     keep_tmp: bool = False
@@ -1559,8 +1572,8 @@ class Cfg:
         """coarse target grids [(suffix, grid description), ...] enabled here"""
         # with 0.1deg as the finest grid it is no "coarse" grid any more
         out = [("_01deg", self.g01)] if (self.with01 and not self.fine_suf) else []
-        if not self.no_lowres:
-            out += [("_1deg", self.g1), ("_2deg", self.g2)]
+        grid = {"1deg": self.g1, "2deg": self.g2}
+        out += [(f"_{r}", grid[r]) for r in ("1deg", "2deg") if r in self.lowres]
         return out
     @property
     def lsm_id(self): return re.sub(r"[^A-Za-z0-9._-]", "_", self.lsm_file.stem)
@@ -3240,7 +3253,11 @@ def parse_args() -> tuple[Cfg, int]:
                          "missing!'). Product and mask names carry the tag "
                          "remapcon_s1bil so mixed runs never collide with pure-remapcon "
                          "files. No-op together with --remapbil (global bilinear wins).")
-    ap.add_argument("--no-lowres", action="store_true", help="skip the 1deg / 2deg products")
+    ap.add_argument("--lowres", nargs="?", const="2deg", default="", metavar="GRIDS",
+                    help="also write coarse products: --lowres = 2deg, --lowres 1deg,2deg = "
+                         "both (default: none, only 0.1deg)")
+    ap.add_argument("--no-lowres", action="store_true",
+                    help="no coarse products (the default; overrides --lowres)")
     ap.add_argument("--regions", default=",".join(DEFAULT_REGIONS), metavar="R[,R...]",
                     help="Germany crops to write, comma-separated keys of REGIONS "
                          f"({', '.join(f'{k}: {v[0]}' for k, v in REGIONS.items())}); "
@@ -3315,6 +3332,10 @@ def parse_args() -> tuple[Cfg, int]:
             + (" (--vpd-from-daily is always FAO-56 with ea = e(Td))" if a.vpd_from_daily else ""))
     if a.vpd_src_tag and not a.vpd_from_daily:
         log("WARN: --vpd-src-tag without --vpd-from-daily -- ignored")
+    lowres = () if a.no_lowres else tuple(
+        dict.fromkeys(g.strip() for g in a.lowres.split(",") if g.strip()))
+    if set(lowres) - {"1deg", "2deg"}:
+        die(f"invalid --lowres {a.lowres!r} (1deg, 2deg or 1deg,2deg)")
     # route: --direct-01deg (default) or --via-005deg; the 0.05deg-route-only
     # options --no-01deg / --no-005deg select the old route when neither is given
     if a.direct01 is None:
@@ -3434,7 +3455,7 @@ def parse_args() -> tuple[Cfg, int]:
         remap=remap, s1_bil=a.step1_remapbil,
         land_only=a.land_only, mask_only=a.mask_only, ger_only=a.germany_only,
         with01=not a.no01, regions=regions,
-        subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, no_lowres=a.no_lowres,
+        subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, lowres=lowres,
         ndays=tuple(ndays), ndays_ops=tuple(nd_ops),
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
@@ -3471,7 +3492,7 @@ def main() -> int:
          f"{f'vpd_rh={cfg.vpd_rh} ' if cfg.vpd_daily else ''}"
          f"depth_avg={cfg.depth_avg}{f' weights={cfg.dw}' if cfg.dw else ''}"
          f"{f' out_var={cfg.out_var}' if cfg.out_var != cfg.var else ''} "
-         f"with01={cfg.with01} fine={cfg.fine_lab}{' (direct)' if cfg.direct01 else ''} regions={','.join(cfg.regions)} "
+         f"with01={cfg.with01} lowres={','.join(cfg.lowres) or 'none'} fine={cfg.fine_lab}{' (direct)' if cfg.direct01 else ''} regions={','.join(cfg.regions)} "
          f"force_data={cfg.force_data} force_mask={cfg.force_mask} thr={cfg.lsm_thr} "
          f"orog={'off' if not cfg.orog_on else f'max{cfg.orog_max:g}m (mask files only)'} "
          f"zip={os.environ.get('CERRA_ZIP') or 'off'} "
