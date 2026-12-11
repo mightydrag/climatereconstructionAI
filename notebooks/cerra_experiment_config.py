@@ -103,6 +103,50 @@ splits = {
 #   short      = CERRA short name (`cdo showname`), goes into --data-types
 #   other      = (optional) file processing suffix if it differs from `other`
 #   as_target  = (optional) flags used whenever this variable is the TARGET
+def _load_variables_table():
+    """climatereconstructionai/variables.py, loaded by path (no torch import);
+    from the notebook (no __file__) via ml_path."""
+    import importlib.util
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    except NameError:
+        root = ml_path
+    path = os.path.join(root, "climatereconstructionai", "variables.py")
+    spec = importlib.util.spec_from_file_location("crai_variables", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.check()
+    return mod
+
+
+# key -> dict(short, [other], [as_target]); edit climatereconstructionai/variables.py
+VARIABLES = _load_variables_table().cerra_config()
+ 
+# ---- input groups (just lists, combine with +) ----
+DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
+UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
+UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
+SOIL_STATIC = ["orography","vwp","vtso"]
+THERMO = ["t2max", "t2min", "dewpoint",
+          "mslp", "u", "v", "tp"]
+
+OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "wind_direction"]
+ 
+# ---- 2b. BOXES (domains) -----------------------------------------------------
+#   reg            = region tag in the file names (..._{reg}_...)
+#   steady_region  = (optional) default steady mask region, e.g. "germany" ->
+#                    cerra_dm_{var}_{reg}_germany_steady_mask_01deg.nc
+#   anything else  = training flags (dataset_name must exist in
+#                    climatereconstructionai/static/dataset_format.json)
+BOXES = {
+    # Germany, 46-56N 4-16E, 0.1 deg
+    "ger":    dict(reg="ger", dataset_name="cerra_ger01_mult_file"),
+    # Central Europe, 42-58N 0-24E, 0.1 deg (160 x 240); loss on Germany only
+    "ceu":    dict(reg="ceu", dataset_name="cerra_ceu01_mult_file", batch_size=32,
+                   steady_region="germany"),
+    # Germany on the old 0.05 deg dataset definition (legacy runs)
+    "ger005": dict(reg="ger", dataset_name="cerra_ger_mult_file"),
+}
  
 # ---- 2c. METHODS (downscaling method = loss setup) ---------------------------
 # TARGET is replaced by the short name of the experiment's target variable.
@@ -159,6 +203,7 @@ MODEL_DEFAULTS = {
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
     "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
+    "use_train_stats": True,
 }
  
  
@@ -256,7 +301,7 @@ EXPERIMENTS = {
         exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"], box="ger", window=(1, 1),
         loss_criterion=15, lambda_loss="dtr_valid,1.0",
         temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",attention=True),
+        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",attention=True, n_highres_inputs=3),
  
  
     # ---------------- Germany box ----------------
@@ -267,17 +312,16 @@ EXPERIMENTS = {
     "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
     "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
     "rzwc-all_var-daily-sums":     
-        exp("rzwc", ["rzwc","tp_30dsum","tp_10dsum","t2m_10dmean", "relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
+        exp("rzwc", ["rzwc","tp_30dsum","tp_10dsum","t2m_10dmean", "relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style",window=(2, 0)),
     "rzwc-all_var_wo_rzwc-daily-sums":     
-        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
-    "rzwc-all_var_wo_rzwc-daily-sums":     
-        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style"),
+        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style",window=(2, 0)),
+    
     "tp-ger-daily-hurdle":      
         exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-with-tp-upper-atmo":      
         exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-upper-atmo":      
-        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+        exp("tp", UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
     "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
                                   box="ger005", method="precip_l8", min_bounds=None),

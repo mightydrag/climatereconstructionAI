@@ -48,6 +48,8 @@ YEARS = {
     #"vwp": 2005, 
     # "mslp": [2005, 2010],
     # "tp":   (1990, 2000),
+    "v700": (2015, 2025),
+    "u700": (2015, 2025),
 
 }
 VAR_NAMES = {
@@ -71,14 +73,20 @@ VAR_NAMES = {
     # "v850": "v850",
     # "u850": "u850",
     # "t850": "t850",
-    # "rh700": "r700",
-    # "v700": "v700",
-    # "u700": "u700",
-    # "t700": "t700",
-    "geopot500": "z",
+    #"rh700": "rh700",
+    "v700": "v700",
+    "u700": "u700",
+    #"t700": "t700",
+    #"dewpoint850": "dewpoint850",
+    #"geopot500": "z",
     #"geopot700": "z700"
     # "t2max": "2tmax",
     # "t2min": "2tmin",
+    #"vpd": "vpd",
+    # "tp_30dsum": "tp_30dsum",
+    # "tp_10dsum": "tp_10dsum",    
+    #"t2m_10dmean": "2t_10dmean",
+    #"relative_humidity_10dmean": "relative_humidity_10dmean",
 }
 #STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
 STATIC_VARS = {}
@@ -93,12 +101,15 @@ ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "v850": "_remapcon",
     "u850": "_remapcon",
     "t850": "_remapcon",
-    "rh700": "_remapcon",
-    "v700": "_remapcon",
-    "u700": "_remapcon",
-    "t700": "_remapcon",
+    "rh700": "_remapcon_d01",
+    "v700": "_remapcon_d01",
+    "u700": "_remapcon_d01",
+    "t700": "_remapcon_d01",
     "geopot500": "_remapcon",
     "geopot700": "_remapcon",
+    "dewpoint850": "_remapcon_d01",
+    "t2m_10dmean": "_remapcon_d01",
+    "relative_humidity_10dmean": "_remapcon_d01",
 }
 STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
