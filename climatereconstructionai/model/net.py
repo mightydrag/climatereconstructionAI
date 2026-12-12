@@ -721,3 +721,5 @@ class CRAINet(nn.Module):
                 if hasattr(self.encoder[i].partial_conv, "bn"):
                     if isinstance(self.encoder[i].partial_conv.bn, nn.BatchNorm2d):
                         self.encoder[i].eval()
+        # nn.Module.train/eval return the module (model.eval() chaining)
+        return self

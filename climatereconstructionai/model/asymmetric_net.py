@@ -4,7 +4,8 @@ Encoder on the native coarse grid of the predictors (e.g. 2 deg), decoder that
 only upsamples, up to the target grid (e.g. 0.1 deg). There are no
 high-resolution encoder skips: the static high-resolution fields (orography,
 land-sea fraction, derived terrain fields, see notebooks/terrain_features.py)
-take their place as a *static pyramid* -- average-pooled to the grid of every
+take their place as a *static pyramid* -- mask-weighted average-pooled (mean
+over the valid fine cells only) to the grid of every
 upsampling stage and concatenated to the decoder features there, plus at full
 resolution before the last block.
 
@@ -50,14 +51,25 @@ from .net import CRAINet, encoder_level_size
 from .. import config as cfg
 
 
-def _pool(x, size, is_mask=False):
-    # (B, T, C, H, W) -> (B, T, C, *size) by adaptive average pooling; masks
-    # stay binary (a cell is valid if any pooled cell was valid)
+def _pool(x, mask, size, eps=1e-6):
+    """Masked mean pooling (B, T, C, H, W) -> (B, T, C, *size).
+
+    Every pooled cell is the mean over the *valid* fine cells it covers,
+    sum(x * m) / sum(m), per channel; the pooled mask is 1 where at least one
+    fine cell was valid, 0 elsewhere (value 0 there). A plain average of the
+    masked field would count invalid cells (zeros) in the mean while marking the
+    cell valid, which pulls coastal cells of the statics towards 0 (e.g. a 2 deg
+    cell with 30 % land gets 30 % of its mean land orography). Where the mask is
+    1 everywhere this is identical to adaptive average pooling.
+    """
     b, t, c, h, w = x.shape
-    y = F.adaptive_avg_pool2d(x.reshape(b * t, c, h, w), size)
-    if is_mask:
-        y = (y > 0).to(x.dtype)
-    return y.reshape(b, t, c, *size)
+    x2 = x.reshape(b * t, c, h, w)
+    m2 = mask.reshape(b * t, c, h, w).to(x.dtype)
+    num = F.adaptive_avg_pool2d(x2 * m2, size)
+    den = F.adaptive_avg_pool2d(m2, size)
+    valid = den > eps
+    y = torch.where(valid, num / den.clamp_min(eps), torch.zeros_like(num))
+    return y.reshape(b, t, c, *size), valid.to(x.dtype).reshape(b, t, c, *size)
 
 
 class AsymmetricNet(CRAINet):
@@ -190,6 +202,21 @@ class AsymmetricNet(CRAINet):
 
         # ---- upsampling decoder with the static pyramid as skips ----
         self.up_sizes = [encoder_level_size(self.target_size, n_up - 1 - s) for s in range(n_up)]
+        # every upsampling stage must enlarge the grid: with too many
+        # --asym-up-layers the first stage would be smaller than the coarse
+        # grid and nn.Upsample would silently downsample
+        if (self.up_sizes[0][0] < self.coarse_size[0]
+                or self.up_sizes[0][1] < self.coarse_size[1]):
+            max_up = 1
+            while all(
+                -(-t // 2 ** max_up) >= c for t, c in zip(self.target_size, self.coarse_size)
+            ):
+                max_up += 1
+            raise ValueError(
+                "--asym-up-layers {}: the first upsampling stage {} would be smaller "
+                "than the coarse grid {}; use at most {} stages for the target grid "
+                "{}".format(n_up, self.up_sizes[0], self.coarse_size, max_up, self.target_size)
+            )
         skip_ch = self.static_features or in_channels_static
         # learned static features per level (--asym-static-features)
         self.static_feat = nn.ModuleList([
@@ -230,7 +257,9 @@ class AsymmetricNet(CRAINet):
 
         # report the stage grids: a stage whose size is an integer multiple of
         # the coarse grid keeps the coarse cell boundaries aligned with the
-        # pooled statics (e.g. 2 deg -> 0.125 deg: 12x8 -> 24x16 -> ... -> 192x128)
+        # pooled statics (e.g. 2 deg -> 0.125 deg, 4 stages: 12x8 -> 24x16 -> ... -> 192x128;
+        # 2 deg -> 0.1 deg is a factor 20: 3 stages 8x8 -> 40x40 -> 80x80 -> 160x160 are
+        # all aligned, 4 stages start with a non-integer x2.5 step to 20x20)
         print("AsymmetricNet: coarse grid {}x{}{}, encoder {} block(s) {}, bottleneck {} "
               "block(s) + {} GNN layer(s), {} channels; double conv {}, static features {}, "
               "min channels {}".format(
@@ -262,8 +291,9 @@ class AsymmetricNet(CRAINet):
         )
 
         # encoder input: predictors + statics pooled to the coarse grid
-        x = torch.cat([coarse, _pool(static, self.coarse_size)], dim=2)
-        m = torch.cat([coarse_mask, _pool(static_mask, self.coarse_size, is_mask=True)], dim=2)
+        static_c, static_c_mask = _pool(static, static_mask, self.coarse_size)
+        x = torch.cat([coarse, static_c], dim=2)
+        m = torch.cat([coarse_mask, static_c_mask], dim=2)
         if self.pad_pow2:
             ph, pw = self.enc_size[0] - hc, self.enc_size[1] - wc
             x = F.pad(x, (0, pw, 0, ph))
@@ -294,8 +324,7 @@ class AsymmetricNet(CRAINet):
             h, h_mask = h[..., :hc, :wc], h_mask[..., :hc, :wc]
 
         for s, dec in enumerate(self.decoder_up):
-            skip = _pool(static, self.up_sizes[s])
-            skip_mask = _pool(static_mask, self.up_sizes[s], is_mask=True)
+            skip, skip_mask = _pool(static, static_mask, self.up_sizes[s])
             if self.static_feat is not None:
                 b, t = skip.shape[:2]
                 skip = self.static_feat[s](skip.reshape(b * t, *skip.shape[2:]))
