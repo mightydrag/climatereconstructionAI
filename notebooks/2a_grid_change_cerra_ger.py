@@ -79,12 +79,12 @@ YEARS = {
 
 }
 VAR_NAMES = {
-    #"t2m":               "2t",
+    "t2m":               "2t",
     #"orography":         "orog",
     #"vwp":               "vwiltm",
     #"vtso":              "voltso",
     #"land_sea_mask":     "lsm",
-    #"tp":                "tp",
+    "tp":                "tp",
     #"relative_humidity": "2r",
     #"surface_pressure":  "sp",
     #"wind_speed":        "10si",
@@ -93,29 +93,29 @@ VAR_NAMES = {
     # "v":    "v",
     # "u":    "u",
     # "dewpoint": "dewpoint",
-    # "rzwc": "vsw",
+    "rzwc": "vsw",
     # "mslp": "msl",
     # "rh850": "rh850",
     # "v850": "v850",
     # "u850": "u850",
     # "t850": "t850",
     #"rh700": "rh700",
-    "v700": "v700",
-    "u700": "u700",
+    # "v700": "v700",
+    # "u700": "u700",
     #"t700": "t700",
     #"dewpoint850": "dewpoint850",
     #"geopot500": "z",
     #"geopot700": "z700"
-    # "t2max": "2tmax",
-    # "t2min": "2tmin",
+    "t2max": "2tmax",
+    "t2min": "2tmin",
     #"vpd": "vpd",
     # "tp_30dsum": "tp_30dsum",
     # "tp_10dsum": "tp_10dsum",    
     #"t2m_10dmean": "2t_10dmean",
     #"relative_humidity_10dmean": "relative_humidity_10dmean",
 }
-#STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
-STATIC_VARS = {}
+STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
+# STATIC_VARS = {}
 # Domain: the products of input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
 # carry the region tag (--regions) and the grid suffix in their names:
 #     REG = "_ger",   HIGH_RES = "_01deg"   Germany 4-16E, 46-56N (original setup)
@@ -124,7 +124,7 @@ STATIC_VARS = {}
 #                                           (320 x 320, 2 deg 16 x 16)
 # (legacy: REG = "_ceu", HIGH_RES = "_0125deg" from the former notebooks/ copy
 # of the preprocessing script, --region ceu --box 0,24,42,58 --fine-grid 0125deg)
-REG = "_ger"                     # region tag of the products
+REG = "_ger32"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
 # steady (loss) masks written per variable, {suffix: region}; region is
@@ -140,24 +140,25 @@ HIGH_RES = "_01deg"              # high-resolution suffix
 # land (land-sea mask >= THRESHOLD) and orog <= OROG_MAX_M
 # 12.8 x 12.8 deg around the centre of ger16 / ger32 (10E, 51N): 3.6-16.4E, 44.6-57.4N
 STEADY_REGIONS = {"": True, "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.4)}
-ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
+
+ADD_SFX = "_remapcon_d01"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
-    "rzwc": "_remapcon_s1bil_land_thr0.5",
-    "orography": "_remapcon_land_thr0.5",
-    "land_sea_mask": "_remapcon",   # land fraction over the whole box (no land mask)
-    "rh850": "_remapcon",
-    "v850": "_remapcon",
-    "u850": "_remapcon",
-    "t850": "_remapcon",
-    "rh700": "_remapcon_d01",
-    "v700": "_remapcon_d01",
-    "u700": "_remapcon_d01",
-    "t700": "_remapcon_d01",
-    "geopot500": "_remapcon",
-    "geopot700": "_remapcon",
-    "dewpoint850": "_remapcon_d01",
-    "t2m_10dmean": "_remapcon_d01",
-    "relative_humidity_10dmean": "_remapcon_d01",
+    #"rzwc": "_remapcon_s1bil_d01",
+    #"orography": "_remapcon_land_d01",
+    #"land_sea_mask": "_remapcon",   # land fraction over the whole box (no land mask)
+    # "rh850": "_remapcon",
+    # "v850": "_remapcon",
+    # "u850": "_remapcon",
+    # "t850": "_remapcon",
+    # "rh700": "_remapcon_d01",
+    # "v700": "_remapcon_d01",
+    # "u700": "_remapcon_d01",
+    # "t700": "_remapcon_d01",
+    # "geopot500": "_remapcon",
+    # "geopot700": "_remapcon",
+    # "dewpoint850": "_remapcon_d01",
+    # "t2m_10dmean": "_remapcon_d01",
+    # "relative_humidity_10dmean": "_remapcon_d01",
 }
 STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
 # products of the direct native -> 0.1 deg route (the default of
@@ -167,7 +168,7 @@ STATIC_ADD_SFX = "_remapcon_land_thr0.5"
 # (ger16, ger32), off for the older 0.05 deg-route products (ger, ceu)
 D01 = None
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
-OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
+OROG_MAX_M = 10000.0              # steady mask: discard cells above this elevation
 # Land of the steady (loss) masks: from the land-sea mask (land fraction >=
 # THRESHOLD), independent of how the target was processed -- targets without a
 # land mask (tp, tp_startday) or with filled sea have no missing values to tell
@@ -190,19 +191,25 @@ ERA5_BASE = Path("/work/uo1075/u244085/era5_data")
 # the ERA5 twins <key>_era5 of the CERRA predictors (ERA5_TWINS there). The
 # variables.py entry names the pre_process_era5.py product each one is read from.
 ERA5_VARS = [
-    "q850", "q700",
+    #"q850", "q700",
     # surface
     "t2m_era5", "t2max_era5", "t2min_era5", "dewpoint_era5", "mslp_era5",
     "u_era5", "v_era5",
     # "tp_era5",                   # not an input of the current experiments
     # pressure levels
-    "t850_era5", "t700_era5", "rh850_era5", "rh700_era5",
-    "u850_era5", "u700_era5", "v850_era5", "v700_era5",
-    "geopot700_era5", "geopot500_era5",
+    "t850_era5", "t700_era5", "t500_era5", 
+    "q850_era5", "q700_era5", "q500_era5",
+    "u850_era5", "u700_era5", "u500_era5",
+    "v850_era5", "v700_era5", "v500_era5",
+    "z850_era5", "z700_era5", "z500_era5",
+    "tp_10dsum_era5",
+    "tp_30dsum_era5",
+    "tp_90dsum_era5",
+    #"t2m_10dmean",
 ]
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
 
-MODE = "filled"                    # "single", "filled", "both" or "masks" (masks only)
+MODE = "masks"                    # "single", "filled", "both" or "masks" (masks only)
 MASK_GRIDS = ("high", "coarse")  # MODE "masks": 0.1 deg ("high") and/or 2 deg ("coarse")
 PLOT = False                     # quick-look plots of mask / steady mask
 ISOLATE = True                   # run each (var, year) in a forked child process:
