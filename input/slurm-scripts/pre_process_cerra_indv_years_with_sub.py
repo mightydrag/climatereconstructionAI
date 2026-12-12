@@ -1472,10 +1472,18 @@ def drop_bounds(path: Path, pre: str = "") -> None:
             tmp.unlink(missing_ok=True)
 
 
+ALLOWED_DIMS = ("time", "lat", "lon", "latitude", "longitude")
+
+
 def clean_axes(path: Path, pre: str = "") -> None:
-    """Keep only time/lat/lon + the data variable(s): drop singleton dims (height...),
-    scalar ghost coordinates, dangling 'coordinates' attributes and the bounds
-    variables with their bnds dimension (CRAI cannot read those)."""
+    """Guarantee that a finished file has only time/lat/lon dimensions.
+
+    Drops singleton dims (height...), scalar ghost coordinates, dangling
+    'coordinates' attributes and the bounds variables with their bnds/nv
+    dimension (CRAI cannot read those). If a data variable would lose a real
+    (non-singleton) dimension -- e.g. an un-averaged soil depth axis -- the
+    run dies instead of silently averaging it, and a final check refuses to
+    leave any file with dimensions other than time/lat/lon in place."""
     if dry():
         return
     try:
@@ -1489,22 +1497,21 @@ def clean_axes(path: Path, pre: str = "") -> None:
     except ImportError:
         log("      axis cleanup skipped (netCDF4 not available)", pre)
         return
-    keep = re.compile(r"^(time|lat|lon|latitude|longitude|rlat|rlon|x|y|bnds|bounds|nv|vertices)")
+    allowed = set(ALLOWED_DIMS)
+    aux_name = re.compile(r"(bnds|bounds|vertices)$")
     path = Path(path)
     tmp = path.with_name(path.name + ".ax.nc")
     changed = False
     for _ in range(4):
         with netCDF4.Dataset(path) as ds:
             names = set(ds.variables)
-            dims = [n for n, d in ds.dimensions.items() if len(d) == 1 and not keep.match(n)]
+            dims = [n for n, d in ds.dimensions.items() if len(d) == 1 and n not in allowed]
             scalars = [n for n, v in ds.variables.items() if v.ndim == 0]
             dangling = [n for n, v in ds.variables.items()
                         if "coordinates" in v.ncattrs()
                         and any(r not in names for r in str(v.getncattr("coordinates")).split())]
         if not (dims or scalars or dangling):
-            if not changed:
-                log("      axes ok: time/lat/lon + variable only (nothing to clean)", pre)
-            return
+            break
         stuck = False
         for d in dims:
             if run_tool(["ncwa", "-O", "-a", d, path, tmp]):
@@ -1526,7 +1533,47 @@ def clean_axes(path: Path, pre: str = "") -> None:
             else:
                 tmp.unlink(missing_ok=True)
         if stuck:
+            break
+    # strict guarantee: no dimension other than time/lat/lon may remain
+    with netCDF4.Dataset(path) as ds:
+        dims = {n: len(d) for n, d in ds.dimensions.items()}
+        extra = {n: dims[n] for n in dims if n not in allowed}
+        if not extra:
+            if not changed:
+                log("      axes ok: time/lat/lon + variable only (nothing to clean)", pre)
             return
+        data_vars = [v for v, var in ds.variables.items()
+                     if any(d in extra for d in var.dimensions) and not aux_name.search(v)]
+        if data_vars:
+            die(f"{path.name}: data variable(s) {', '.join(data_vars)} use dimension(s) "
+                f"{sorted(extra)} other than time/lat/lon (un-averaged level axis, or a "
+                "singleton drop that failed) -- refusing to output such a file")
+        drop_vars = sorted({v for v, var in ds.variables.items()
+                            if any(d in extra for d in var.dimensions)
+                            or v.ndim == 0 or aux_name.search(v)})
+    log(f"      removing dimension(s) {sorted(extra)} with auxiliary variable(s) "
+        f"{drop_vars}", pre)
+    with netCDF4.Dataset(path) as src, netCDF4.Dataset(tmp, "w", format="NETCDF4") as out:
+        out.setncatts({a: src.getncattr(a) for a in src.ncattrs()})
+        for n, d in src.dimensions.items():
+            if n in allowed:
+                out.createDimension(n, None if d.isunlimited() else len(d))
+        for n, v in src.variables.items():
+            if n in drop_vars:
+                continue
+            filt = v.filters() if hasattr(v, "filters") else {}
+            ov = out.createVariable(n, v.dtype, v.dimensions,
+                                    zlib=filt.get("zlib", False),
+                                    complevel=filt.get("complevel", 4),
+                                    shuffle=filt.get("shuffle", False))
+            ov.setncatts({a: v.getncattr(a) for a in v.ncattrs()})
+            ov[:] = v[:]
+    os.replace(tmp, path)
+    with netCDF4.Dataset(path) as ds:
+        left = [n for n in ds.dimensions if n not in allowed]
+    if left:
+        die(f"{path.name}: dimensions {left} other than time/lat/lon survived the cleanup")
+    log("      axes ok: only time/lat/lon dimensions remain", pre)
  
  
 # ------------------------------------------------------------------- config
