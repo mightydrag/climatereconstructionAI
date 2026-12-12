@@ -185,6 +185,10 @@ OPTIONS
                                Missing values must be flagged as such in
                                the input (_FillValue / missing_value);
                                bare NaNs are not seen by cdo.
+                               With --depth-average the layers are first
+                               averaged over the layers that exist in each
+                               cell (shallow soils have no deep layers),
+                               and only the 2-D average is filled.
  
   temporal products
     --subdaily                 ALSO write outputs at the original subdaily
@@ -969,6 +973,11 @@ from __future__ import annotations
 #      single timestep), else innermost in the step-1 chain. Names carry
 #      _nnfill (products, intermediates, staged static file), so filled and
 #      unfilled files never mix. Not combinable with --land-only.
+#  27. FIX --fill-missing-nn with --depth-average: the layers were filled one by
+#      one BEFORE the average, so the missing deep layers of shallow soils took
+#      values of distant cells (fragmented maps over land). Now the average runs
+#      over the valid layers of each cell and only the 2-D result is filled.
+#      Products made before with this combination: regenerate (--force-data).
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -2167,7 +2176,10 @@ class YearJob:
             self.log(f"   --static: input has {n} timesteps -- only the FIRST one is used")
         self.log(f"step S: static field -> {diy} daily steps of {y} (copies of timestep 1)")
         # --fill-missing-nn: fill once, on the single timestep, before replicating
-        fill = ["-setmisstonn"] if c.fill_nn else []
+        # (with --depth-average the fill runs on the 2-D average in step 1 instead:
+        # filling single layers would put values of distant cells into the
+        # deep layers of shallow soils)
+        fill = ["-setmisstonn"] if c.fill_nn and not c.depth_avg else []
         if fill:
             self.log("   filling missing cells with the nearest valid cell (setmisstonn, native grid)")
         if not cdo(f"replicate static field to {diy} days of {y}",
@@ -2492,9 +2504,10 @@ class YearJob:
                 cut = [self.span.seldate()] if (self.span and self.span.trimmed) else []
                 args = ([f"remap{c.remap_step1},{c.gfine}", "-del29feb", *cut]
                         + (["-sorttimestamp"] if need_sort else []) + shift1)
-                if c.fill_nn and not c.static:
+                if c.fill_nn and (not c.static or c.depth_avg):
                     # innermost operator: fill on the native grid, before the remap
-                    # (--static inputs were already filled once in step S)
+                    # (--static inputs without --depth-average were already filled
+                    # once in step S; depth averages are filled here, as 2-D fields)
                     args.append("-setmisstonn")
                     self.log("   filling missing cells with the nearest valid cell (setmisstonn, native grid)")
                 if cut:
@@ -3021,8 +3034,21 @@ class YearJob:
                 rm(t)
             self.issue("step 0 failed (depth-average)")
             return False
-        if terms is not None:
+        if terms is not None and c.fill_nn:
+            # --fill-missing-nn: average over the layers that EXIST in each cell
+            # (deep layers are missing on land where the soil is shallower than
+            # the layer), sum(w_i x_i) / sum(w_i) over valid layers; cells without
+            # any layer (sea) stay missing and are filled AFTERWARDS, on the 2-D
+            # average (step 1), so no layer takes values of distant cells
+            lnames = [t.split("*", 1)[1] for t in terms]
+            num = "+".join(f"(isMissval({ln})?0:{wi:g}*{ln})" for wi, ln in zip(w, lnames))
+            den = "+".join(f"(isMissval({ln})?0:{wi:g})" for wi, ln in zip(w, lnames))
+            expr = (f"_num={num};_den={den};"
+                    f"{c.out_var}=(_den>0)?_num/_den:missval({lnames[0]})")
+            self.log("   --fill-missing-nn: depth average over the valid layers of each cell")
+        elif terms is not None:
             expr = f"{c.out_var}=({'+'.join(terms)})/{sum(w):g}"
+        if terms is not None:
             sh = [] if expr_src != src else c.shift_args   # side files were already shifted
             if not cdo("depth-average (expr)", [f"expr,{expr}", *sh], [expr_src], davg, self.pre):
                 for t in tmps:
