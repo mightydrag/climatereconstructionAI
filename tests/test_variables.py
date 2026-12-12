@@ -150,3 +150,24 @@ def test_era5_qdm_references():
     tw = V.VARIABLES["rh850_lead1_era5"]
     assert tw["lag"] == {"base": "rh850", "days": -1} and tw["era5"]["var"] == "r_lead1"
     assert V.era5_twin(["rh850_lead1", "q850"]) == ["rh850_lead1_era5", "q850"]
+
+
+def test_statics_of_the_new_boxes():
+    """ger16/ger32 runs use statics without missing values; older runs keep theirs."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    g = runpy.run_path(os.path.join(root, "notebooks",
+                                    "cerra_experiment_config.py"), run_name="cfg")
+    d01 = g["d01_other"]
+    assert [d01(o) for o in ("remapcon", "remapcon_land_thr0.5",
+                             "remapcon_s1bil_land_thr0.5", "remapcon_nnfill")] == [
+        "remapcon_d01", "remapcon_d01_land_thr0.5", "remapcon_s1bil_d01_land_thr0.5",
+        "remapcon_d01_nnfill"]
+    E = g["EXPERIMENTS"]
+    assert E["rzwc-ger16-daily-agg-boxland"]["static_vars"] == [
+        "orography_full", "vwp_nnfill", "vtso_nnfill", "land_sea_mask"]
+    assert "dz_full" in E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["static_vars"]
+    assert E["tp-ger-daily-hurdle-asym"]["static_vars"][:2] == ["orography", "dz"]
+    cfg = V.cerra_config()
+    assert cfg["orography_full"] == {"short": "orog_full", "other": "remapcon"}
+    assert cfg["vwp_nnfill"] == {"short": "vwiltm_nnfill", "other": "remapcon_nnfill"}
+    assert cfg["tpi_full"]["short"] == "tpi_full"

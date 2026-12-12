@@ -82,6 +82,7 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
      and prints the submit commands.
 """
 import fnmatch
+import re
 import hashlib
 import json
 import os
@@ -286,6 +287,12 @@ TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi",
 
 # ---- shared settings of the new-domain experiments (section 3, "new domains") ----
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
+# Statics of the experiments on NEW_BOXES: versions without missing values over
+# sea (exp() swaps them in), so the older runs keep their static files and names.
+STATIC_NEW_BOXES = {"orography": "orography_full", "vwp": "vwp_nnfill",
+                    "vtso": "vtso_nnfill",
+                    **{k: k + "_full" for k in ("dz", "slope", "aspect_sin", "aspect_cos",
+                                                "tpi", "coast_dist")}}
 # asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
@@ -326,6 +333,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         if name not in table:
             raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
     targets = [targets] if isinstance(targets, str) else list(targets)
+    if box in NEW_BOXES:
+        static = [STATIC_NEW_BOXES.get(v, v) for v in static]
     need(box, BOXES, "box")
     need(method, METHODS, "method")
     for v in [*targets, *inputs, *static]:
@@ -903,7 +912,9 @@ def d01_other(o):
     remapcon_s1bil_land_thr0.5 -> remapcon_s1bil_d01_land_thr0.5."""
     if not o or "_d01" in o or not o.startswith("remap"):
         return o
-    head, sep, tail = o.partition("_land")
+    # _d01 right after the remap tag (remapcon, remapcon_s1bil, ...), before the
+    # land / nnfill markers: remapcon_nnfill -> remapcon_d01_nnfill
+    head, sep, tail = re.match(r"(remap[a-z0-9]*(?:_s1bil)?)(_?)(.*)$", o).groups()
     return f"{head}_d01{sep}{tail}"
 
 
