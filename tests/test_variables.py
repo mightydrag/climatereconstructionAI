@@ -80,6 +80,7 @@ def test_lagged_and_new_rolling_variables():
     # start-day precipitation target: target only, same training defaults as tp
     sd = V.VARIABLES["tp_startday"]
     assert sd["as_target"] == V.VARIABLES["tp"]["as_target"] and not sd.get("mpi")
+    assert V.cerra_config()["tp_startday"]["other"] == "remapcon"
     roll = _plain(V.mpi_rolling())
     assert roll["tp_90dsum"] == {"short": "tp_90dsum", "base": "tp", "stat": "sum", "days": 90}
     assert roll["t2m_30dmean"]["short"] == "2t_30dmean"
