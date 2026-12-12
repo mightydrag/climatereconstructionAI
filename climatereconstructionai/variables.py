@@ -259,12 +259,20 @@ ERA5_TWINS = {
     "u850_lead1": dict(var="u_lead1", level=850),
     "v850_lead1": dict(var="v_lead1", level=850),
     "mslp_lead1": dict(var="msl_lead1", **_S),
+    # rolling means/sums: pre_process_era5.py --roll N (trailing N-day
+    # runmean/runsum, product id gets _rNd: era5_dm_r10d_2t_... / era5_day_r30d_tp_...)
+    "t2m_10dmean":   dict(var="2t", prefix="dm_r10d", **_S),
+    "t2m_30dmean":   dict(var="2t", prefix="dm_r30d", **_S),
+    "tp_7dsum":      dict(var="tp", prefix="day_r7d", **_S),
+    "tp_30dsum":     dict(var="tp", prefix="day_r30d", **_S),
+    "tp_90dsum":     dict(var="tp", prefix="day_r90d", **_S),
 }
 for _k, _e in ERA5_TWINS.items():
     _v = VARIABLES[_k]
     VARIABLES[_k + "_era5"] = dict(short=_v["short"] + "_era5", qdm=_v["qdm"],
                                    mpi=_v.get("mpi"), era5=_e,
-                                   **({"lag": _v["lag"]} if _v.get("lag") else {}))
+                                   **({"lag": _v["lag"]} if _v.get("lag") else {}),
+                                   **({"rolling": _v["rolling"]} if _v.get("rolling") else {}))
 
 # ERA5 tp (00-00 UTC, like MPI-GE) of the previous / next day as inputs; with a
 # 06-06 CERRA target the 00-00 inputs must come from ERA5, not from CERRA tp.
