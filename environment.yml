@@ -19,4 +19,10 @@ dependencies:
   - xesmf>=0.6.2
   - cartopy>=0.20.2
   - numba>=0.55.1
+  - pandas
+  - scipy
+  - scikit-learn
+  - ipython
+  - wandb
+  - properscoring
   - pytest
