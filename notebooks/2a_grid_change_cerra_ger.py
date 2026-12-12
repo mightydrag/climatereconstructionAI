@@ -65,7 +65,7 @@ YEAR_MAX = 2025
 # per-variable year override; variables not listed use YEAR_MIN..YEAR_MAX.
 # value: a single year, a list of years, a range, or a (first, last) tuple
 YEARS = {
-    "orography": 2005,       # static field: one year is enough
+    #"orography": 2005,       # static field: one year is enough
     "orography": 2005, 
     "land_sea_mask": 2005,
     "vwp":2005,
@@ -79,12 +79,18 @@ YEARS = {
 
 }
 VAR_NAMES = {
-    "t2m":               "2t",
+    #"t2m":               "2t",
     #"orography":         "orog",
-    #"vwp":               "vwiltm",
-    #"vtso":              "voltso",
-    #"land_sea_mask":     "lsm",
-    "tp":                "tp",
+    "vwp":               "vwp",
+    "vtso":              "vtso",
+    "land_sea_mask":     "lsm",
+    "tpi":               "tpi",
+    "slope":             "slope",
+    "dz":                "dz",
+    "aspect_sin":        "aspect_sin",
+    "aspect_cos":        "aspect_cos",
+    "coast_dist":        "coast_dist",
+    #"tp":                "tp",
     #"relative_humidity": "2r",
     #"surface_pressure":  "sp",
     #"wind_speed":        "10si",
@@ -93,7 +99,7 @@ VAR_NAMES = {
     # "v":    "v",
     # "u":    "u",
     # "dewpoint": "dewpoint",
-    "rzwc": "vsw",
+    #"rzwc": "rzwc",
     # "mslp": "msl",
     # "rh850": "rh850",
     # "v850": "v850",
@@ -106,8 +112,8 @@ VAR_NAMES = {
     #"dewpoint850": "dewpoint850",
     #"geopot500": "z",
     #"geopot700": "z700"
-    "t2max": "2tmax",
-    "t2min": "2tmin",
+    #"t2max": "2tmax",
+    #"t2min": "2tmin",
     #"vpd": "vpd",
     # "tp_30dsum": "tp_30dsum",
     # "tp_10dsum": "tp_10dsum",    
@@ -115,6 +121,7 @@ VAR_NAMES = {
     #"relative_humidity_10dmean": "relative_humidity_10dmean",
 }
 STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
+
 # STATIC_VARS = {}
 # Domain: the products of input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
 # carry the region tag (--regions) and the grid suffix in their names:
@@ -143,7 +150,7 @@ STEADY_REGIONS = {"": True, "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.
 
 ADD_SFX = "_remapcon_d01"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
-    #"rzwc": "_remapcon_s1bil_d01",
+    "rzwc": "_remapcon_s1bil_d01",
     #"orography": "_remapcon_land_d01",
     #"land_sea_mask": "_remapcon",   # land fraction over the whole box (no land mask)
     # "rh850": "_remapcon",
@@ -193,18 +200,18 @@ ERA5_BASE = Path("/work/uo1075/u244085/era5_data")
 ERA5_VARS = [
     #"q850", "q700",
     # surface
-    "t2m_era5", "t2max_era5", "t2min_era5", "dewpoint_era5", "mslp_era5",
-    "u_era5", "v_era5",
+    #"t2m_era5", "t2max_era5", "t2min_era5", "dewpoint_era5", "mslp_era5",
+    #"u_era5", "v_era5",
     # "tp_era5",                   # not an input of the current experiments
     # pressure levels
-    "t850_era5", "t700_era5", "t500_era5", 
-    "q850_era5", "q700_era5", "q500_era5",
-    "u850_era5", "u700_era5", "u500_era5",
-    "v850_era5", "v700_era5", "v500_era5",
-    "z850_era5", "z700_era5", "z500_era5",
-    "tp_10dsum_era5",
-    "tp_30dsum_era5",
-    "tp_90dsum_era5",
+    #"t850_era5", "t700_era5", "t500_era5", 
+    #"q850_era5", "q700_era5", "q500_era5",
+    #"u850_era5", "u700_era5", "u500_era5",
+    #"v850_era5", "v700_era5", "v500_era5",
+    #"z850_era5", "z700_era5", "z500_era5",
+    #"tp_10dsum_era5",
+    #"tp_30dsum_era5",
+    #"tp_90dsum_era5",
     #"t2m_10dmean",
 ]
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
