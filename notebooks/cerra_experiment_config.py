@@ -718,6 +718,11 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",
     "t2m-td-{bx}-daily-gauss-asym-q-boxland",
     "tp-{bx}-daily-hurdle-asym-localnorm-boxland",
+    # start-day precipitation target, all inputs from ERA5 (00-00 UTC as MPI-GE)
+    "tp-{bx}-startday-hurdle-asym-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
 )]
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
 

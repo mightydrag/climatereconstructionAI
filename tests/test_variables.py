@@ -134,3 +134,18 @@ def test_experiment_config_loads_with_shared_table(monkeypatch, capsys):
     for key, cfg in ns["EXPERIMENTS"].items():
         for v in list(cfg["input_vars"]) + list(cfg.get("static_vars", [])):
             assert v in V.VARIABLES, (key, v)
+
+
+def test_era5_qdm_references():
+    keys = V.era5_keys()
+    assert {"q850", "q850_lead1", "tp_era5", "tp_era5_lead1", "mslp_lead1_era5"} <= set(keys)
+    assert "t2m" not in keys and "tp_startday" not in keys
+    name, pat = V.era5_ref("q850_lead1", "/E", "ger16")
+    assert name == "q_lead1"
+    assert pat == "/E/q_lead1/era5_dm_q_lead1_lev85000_[12][0-9][0-9][0-9]_remapcon_ger16_2deg.nc"
+    name, pat = V.era5_ref("tp_era5", "/E", "ger")
+    assert (name, pat) == ("tp", "/E/tp/era5_day_tp_[12][0-9][0-9][0-9]_remapcon_ger_2deg.nc")
+    # lead twins: ERA5 training file, MPI built as a lag of the base variable
+    tw = V.VARIABLES["rh850_lead1_era5"]
+    assert tw["lag"] == {"base": "rh850", "days": -1} and tw["era5"]["var"] == "r_lead1"
+    assert V.era5_twin(["rh850_lead1", "q850"]) == ["rh850_lead1_era5", "q850"]

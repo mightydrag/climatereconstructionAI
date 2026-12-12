@@ -42,6 +42,9 @@ Command line (no package import, prints for shell scripts):
   python3 climatereconstructionai/variables.py keys   2t,tp_30dsum    -> t2m,tp_30dsum
   python3 climatereconstructionai/variables.py ratio  2t,tp,tp_30dsum -> tp,tp_30dsum
   python3 climatereconstructionai/variables.py table                  -> overview
+  python3 climatereconstructionai/variables.py era5keys               -> q850,q700,...
+  python3 climatereconstructionai/variables.py era5ref ROOT REG q850,tp_era5
+      -> per key one line "key short name glob" of its ERA5 QDM reference
 """
 
 import importlib.util
@@ -249,11 +252,17 @@ ERA5_TWINS = {
     "v850": dict(var="v", level=850), "v700": dict(var="v", level=700),    # v --level ...
     "geopot700": dict(var="z", level=700),               # z --level 700  (m2 s-2, as CERRA)
     "geopot500": dict(var="z", level=500),               # z --level 500
+    # next-day predictors: shift_daily.py --days -1 on the products above
+    "rh850_lead1": dict(var="r_lead1", level=850),
+    "u850_lead1": dict(var="u_lead1", level=850),
+    "v850_lead1": dict(var="v_lead1", level=850),
+    "mslp_lead1": dict(var="msl_lead1", **_S),
 }
 for _k, _e in ERA5_TWINS.items():
     _v = VARIABLES[_k]
     VARIABLES[_k + "_era5"] = dict(short=_v["short"] + "_era5", qdm=_v["qdm"],
-                                   mpi=_v["mpi"], era5=_e)
+                                   mpi=_v.get("mpi"), era5=_e,
+                                   **({"lag": _v["lag"]} if _v.get("lag") else {}))
 
 # ERA5 tp (00-00 UTC, like MPI-GE) of the previous / next day as inputs; with a
 # 06-06 CERRA target the 00-00 inputs must come from ERA5, not from CERRA tp.
@@ -285,6 +294,26 @@ def era5_source(key):
     if not e:
         return None
     return {"tag": "remapcon", "prefix": "dm", "name": e["var"], **e}
+
+
+def era5_keys():
+    """Keys trained on ERA5 that MPI-GE can drive (era5 source and an MPI source)."""
+    return [k for k, v in VARIABLES.items()
+            if v.get("era5") and (v.get("mpi") or v.get("rolling") or v.get("lag"))]
+
+
+def era5_ref(key, era5_root, reg, res="2deg"):
+    """(netCDF name, glob) of the ERA5 product a key was trained on: the QDM
+    reference of MPI-GE for that key (pre_process_era5.py / shift_daily.py files,
+    same layout as ERA5_SOURCE_TPL of cerra_experiment_config)."""
+    e = era5_source(key)
+    if e is None:
+        raise KeyError("{} has no era5 source".format(key))
+    lev = "_lev{}".format(e["level"] * 100) if e.get("level") else ""
+    pat = "{root}/{var}/era5_{prefix}_{var}{lev}_[12][0-9][0-9][0-9]_{tag}_{reg}_{res}.nc".format(
+        root=era5_root, var=e["var"], prefix=e["prefix"], lev=lev, tag=e["tag"],
+        reg=reg, res=res)
+    return e["name"], pat
 
 
 def mpi_daily():
@@ -411,10 +440,23 @@ def _table():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] not in ("shorts", "keys", "ratio", "table", "check"):
+    if not argv or argv[0] not in ("shorts", "keys", "ratio", "table", "check",
+                                   "era5keys", "era5ref"):
         print(__doc__.split("Command line")[1] if "Command line" in __doc__ else __doc__)
         return 2
     check()
+    if argv[0] == "era5keys":
+        print(",".join(era5_keys()))
+        return 0
+    if argv[0] == "era5ref":
+        if len(argv) != 4:
+            print("usage: variables.py era5ref ERA5_ROOT REGION KEY[,KEY...]")
+            return 2
+        for k in (x for x in argv[3].split(",") if x):
+            k = key_of(k)
+            name, pat = era5_ref(k, argv[1], argv[2])
+            print(k, short_of(k), name, pat)
+        return 0
     cmd, items = argv[0], [x for x in (argv[1] if len(argv) > 1 else "").split(",") if x]
     if cmd == "shorts":
         print(",".join(short_of(k) for k in items))

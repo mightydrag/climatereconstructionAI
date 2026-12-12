@@ -25,10 +25,16 @@ Example (ERA5 inputs of the tp experiments; {year} in both templates):
       python3 input/slurm-scripts/shift_daily.py --years 1985-2025 --days -1 \\
         --src "$E/tp/era5_day_tp_{year}_remapcon_${reg}_2deg.nc" \\
         --dst "$E/tp_lead1/era5_day_tp_lead1_{year}_remapcon_${reg}_2deg.nc"
-      python3 input/slurm-scripts/shift_daily.py --years 1985-2025 --days -1 \\
-        --src "$E/q/era5_dm_q_lev85000_{year}_remapcon_${reg}_2deg.nc" \\
-        --dst "$E/q_lead1/era5_dm_q_lead1_lev85000_{year}_remapcon_${reg}_2deg.nc"
+      # next-day predictors (q850_lead1 and the *_lead1_era5 twins)
+      for v in q:85000 r:85000 u:85000 v:85000 msl:; do
+        n=${v%%:*}; l=${v#*:}; lev=${l:+_lev$l}
+        python3 input/slurm-scripts/shift_daily.py --years 1985-2025 --days -1 \\
+          --src "$E/$n/era5_dm_$n${lev}_{year}_remapcon_${reg}_2deg.nc" \\
+          --dst "$E/${n}_lead1/era5_dm_${n}_lead1${lev}_{year}_remapcon_${reg}_2deg.nc"
+      done
     done
+
+MPI-GE is corrected against these ERA5 products (qdm-mpige.sh, ERA5_VARS).
 
 The source files of the year before the first (lag) / after the last (lead)
 year are read if they exist (e.g. 1984, 2026).
