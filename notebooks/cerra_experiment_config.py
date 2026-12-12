@@ -306,9 +306,13 @@ UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700"
 # "rolling" entries in variables.py)
 RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
-# precipitation of the neighbouring days as channels instead of an LSTM window
-# (CERRA: --lags 1 --leads 1, MPI-GE: "lag" entries in variables.py)
-TP_LAGS = ["tp", "tp_lag1", "tp_lead1"]
+# Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
+# d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
+# the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
+# ERA5 tp (00-00) of d-1, d, d+1 (not CERRA tp, which is 06-06)
+TP_LAGS = ["tp_era5", "tp_era5_lag1", "tp_era5_lead1"]
+# next-day dynamics for the 00-06 UTC part of the target window
+PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
 
 
 def exp(targets, inputs, box="ger", method="default", window=None,
@@ -507,15 +511,27 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
-    # tp without an LSTM: tp of d-1, d, d+1 as channels; as
-    # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise; + q850/q700/q500
-    **{f"tp-{bx}-daily-hurdle-asym-lags-localnorm-boxland":
-        exp("tp", TP_LAGS + UPPER_AIR_PR, box=bx, method="hurdle", window=None,
+    # tp without an LSTM, start-day target (tp_startday); as
+    # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
+    # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
+    # 2) ERA5 tp of d-1, d, d+1 as inputs (+ q850/q700/q500)
+    **{f"tp-{bx}-startday-hurdle-asym-localnorm-boxland":
+        exp("tp_startday", UPPER_AIR_PR, box=bx, method="hurdle", window=None,
             steady_region="boxland", hurdle_head="features", local_norm="monthly",
             asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
        for bx in NEW_BOXES},
-    **{f"tp-{bx}-daily-hurdle-asym-lags-q-localnorm-boxland":
-        exp("tp", TP_LAGS + UPPER_AIR_PR + UPPER_ATMO_Q + ["q500"], box=bx,
+    **{f"tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland":
+        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=bx, method="hurdle", window=None,
+            steady_region="boxland", hurdle_head="features", local_norm="monthly",
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
+       for bx in NEW_BOXES},
+    **{f"tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland":
+        exp("tp_startday", TP_LAGS + UPPER_AIR_PR, box=bx, method="hurdle", window=None,
+            steady_region="boxland", hurdle_head="features", local_norm="monthly",
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
+       for bx in NEW_BOXES},
+    **{f"tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland":
+        exp("tp_startday", TP_LAGS + UPPER_AIR_PR + UPPER_ATMO_Q + ["q500"], box=bx,
             method="hurdle", window=None, steady_region="boxland",
             hurdle_head="features", local_norm="monthly",
             asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)

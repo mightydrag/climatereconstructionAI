@@ -140,17 +140,17 @@ def test_unknown_var_rejected(mp, pool, capsys):
 
 def test_build_lag_cmds_lag_and_lead(mp):
     base = mp.VARIABLES["tp"]
-    lag = mp.build_lag_cmds(mp.LAGGED["tp_lag1"], base, ["a.nc", "b.nc"], 1995, 2100,
+    lag = mp.build_lag_cmds(mp.LAGGED["tp_era5_lag1"], base, ["a.nc", "b.nc"], 1995, 2100,
                             [(1996, 2014, "h.tmp"), (2015, 2100, "s.tmp")],
                             "g.txt", "w.nc", "cont.nc", "cdo", 1, None)
     raw = lag[0]
     assert "-mulc,86400" in raw and "-selyear,1995/2100" in raw
     assert raw[-3:] == ["a.nc", "b.nc", "cont.nc.raw"]
     shift = lag[1]
-    assert "-setname,tp_lag1" in shift
+    assert "-setname,tp_era5_lag1" in shift
     assert shift[-3:] == ["-shifttime,1day", "cont.nc.raw", "cont.nc"]
     assert lag[2][-3:] == ["-selyear,1996/2014", "cont.nc", "h.tmp"]
-    lead = mp.build_lag_cmds(mp.LAGGED["tp_lead1"], base, ["a.nc"], 1995, 2100, [],
+    lead = mp.build_lag_cmds(mp.LAGGED["tp_era5_lead1"], base, ["a.nc"], 1995, 2100, [],
                              "g", "w", "c", "cdo", 1, None)[1]
     # the last day of the series has no next day: it keeps its own value
     assert lead[-6:] == ["-mergetime", "-shifttime,-1day", "c.raw",
@@ -159,10 +159,10 @@ def test_build_lag_cmds_lag_and_lead(mp):
 
 def test_dry_run_lag_and_soil_column(mp, pool, capsys):
     out = _run(mp, pool, capsys, "--experiments", "historical:1996-2014",
-               "--vars", "tp_lag1,rzwc", "--members", "1")
+               "--vars", "tp_era5_lag1,rzwc", "--members", "1")
     cmds = _cmds(out)
     assert any("-shifttime,1day" in c and c.endswith("continuous.nc.tmp") for c in cmds)
     rz = [c for c in cmds if "mrsol" in c and "-expr," in c]
     assert len(rz) == 1 and "--reduce_dim" in rz[0]
     assert "sellevidx(mrsol,3)" in rz[0]
-    assert "--ratio-vars tp_lag1" in out and "--keys vsw=rzwc" in out
+    assert "--ratio-vars tp_era5_lag1" in out and "--keys vsw=rzwc" in out

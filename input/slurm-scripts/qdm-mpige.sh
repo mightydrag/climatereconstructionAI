@@ -68,8 +68,11 @@ REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
 DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
 DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 # root-zone soil moisture (JSBACH mrsol over 0-1 m) and its memory windows,
-# precipitation of the neighbouring days
-DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean,tp_lag1,tp_lead1"
+# next-day predictors of the start-day precipitation runs (CERRA --leads 1)
+DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
+DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
+# Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1):
+# the fit's reference is CERRA (REF); they need an ERA5 reference instead.
 PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
 

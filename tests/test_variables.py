@@ -67,9 +67,19 @@ def test_soil_column_expr():
 
 def test_lagged_and_new_rolling_variables():
     lag = _plain(V.mpi_lagged())
-    assert lag == {"tp_lag1": {"short": "tp_lag1", "base": "tp", "days": 1},
-                   "tp_lead1": {"short": "tp_lead1", "base": "tp", "days": -1}}
-    assert V.is_multiplicative("tp_lag1") and V.is_multiplicative("tp_lead1")
+    assert lag["tp_era5_lag1"] == {"short": "tp_era5_lag1", "base": "tp", "days": 1}
+    assert lag["tp_era5_lead1"] == {"short": "tp_era5_lead1", "base": "tp", "days": -1}
+    assert lag["mslp_lead1"] == {"short": "msl_lead1", "base": "mslp", "days": -1}
+    assert lag["q850_lead1"]["base"] == "q850"
+    assert V.is_multiplicative("tp_era5_lag1") and not V.is_multiplicative("rh850_lead1")
+    # ERA5-trained lags: files of input/slurm-scripts/shift_daily.py
+    assert V.era5_source("tp_era5_lead1") == {"var": "tp_lead1", "prefix": "day",
+                                              "tag": "remapcon", "name": "tp_lead1"}
+    assert V.era5_source("q850_lead1")["var"] == "q_lead1"
+    assert V.era5_source("q850_lead1")["level"] == 850
+    # start-day precipitation target: target only, same training defaults as tp
+    sd = V.VARIABLES["tp_startday"]
+    assert sd["as_target"] == V.VARIABLES["tp"]["as_target"] and not sd.get("mpi")
     roll = _plain(V.mpi_rolling())
     assert roll["tp_90dsum"] == {"short": "tp_90dsum", "base": "tp", "stat": "sum", "days": 90}
     assert roll["t2m_30dmean"]["short"] == "2t_30dmean"

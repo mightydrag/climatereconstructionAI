@@ -564,6 +564,19 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
    (lead: _lead<K>). MPI-GE counterpart: variables.py "lag" entries
    (notebooks/mpige_preprocess.py).
 
+7c. START-DAY RELABELING OF ACCUMULATIONS (--relabel-start, phase 2)
+   CERRA stamps its 24 h precipitation total with the END of the window: the
+   value of day d is 06 UTC d-1 -> 06 UTC d (18 h of them on d-1). With
+   --relabel-start every total moves to the day its window STARTS on (the
+   1-day shift / majority-day convention):
+       <VAR>_startday(d) = dm(d+1) = 06 UTC d -> 06 UTC d+1
+   Same machinery as --leads 1 (YEAR+1's first day supplies Dec 31), own
+   product $BASE/<VAR>_startday/cerra_dm_<VAR>_startday_<YEAR>_*, field
+   <field>_startday. The last year of the record needs the first day of the
+   following year (e.g. the 1 Jan 2026 06 UTC total for 31 Dec 2025: process
+   2026 with --partial-years); without it 31 Dec keeps its own (end-stamped)
+   value and an ISSUE line is written.
+
 8. GERMANY PRODUCTS
    * Regions (REGIONS, selected with --regions, default both), each cut
      from every grid (_<R>, _<R>_01deg, _<R>_1deg, _<R>_2deg):
@@ -930,6 +943,8 @@ from __future__ import annotations
 #      daily means of the previous / next K-th day as their own products
 #      (<VAR>_lag<K>, <VAR>_lead<K>), phase 2 like --ndays; YEAR-1 / YEAR+1
 #      fill the days across the year boundary. Docs: section 7b.
+#  25. NEW OPTION: --relabel-start (section 7c): accumulations relabeled to the
+#      start day of their window (<VAR>_startday), phase 2.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1465,6 +1480,7 @@ class Cfg:
     ndays_ops: tuple = ("mean",)  # --ndays-op: mean and/or sum
     lags: tuple = ()            # --lags: previous-day products, e.g. (1,)
     leads: tuple = ()           # --leads: next-day products, e.g. (1,)
+    relabel_start: bool = False  # --relabel-start: <VAR>_startday (06-06 total -> start day)
     heavy_par: int = 0           # --parallel-heavy: cap for the big step-1 remap
     lowres: tuple = ()           # coarse grids to write: ("2deg",), ("1deg", "2deg"), or none
     force_data: bool = False
@@ -1559,7 +1575,8 @@ class Cfg:
     @property
     def shift_specs(self) -> list:
         """[(label, K), ...] for --lags (K > 0) / --leads (K < 0), e.g. ('lag1', 1)"""
-        return [(f"lag{k}", k) for k in self.lags] + [(f"lead{k}", -k) for k in self.leads]
+        specs = [(f"lag{k}", k) for k in self.lags] + [(f"lead{k}", -k) for k in self.leads]
+        return specs + ([("startday", -1)] if self.relabel_start else [])
     def nday_dir(self, lab: str) -> Path:
         """output directory of an --ndays product: $BASE/<VAR>_<N>d<op> (tp -> $BASE/tp_30dsum)"""
         return self.base / f"{self.var}_{lab}"
@@ -3328,6 +3345,12 @@ def parse_args() -> tuple[Cfg, int]:
                     help="ALSO write the daily means of the K-th NEXT day (value(d) = "
                          "dm(d+K)), e.g. --leads 1 -> <VAR>_lead1; YEAR+1 supplies the "
                          "last days")
+    ap.add_argument("--relabel-start", action="store_true",
+                    help="ALSO write the accumulations relabeled to the START day of their "
+                         "window: CERRA's 06-06 precipitation total is stamped with its end "
+                         "day; <VAR>_startday(d) = window 06 UTC d -> 06 UTC d+1 (= the dm "
+                         "value of d+1). $BASE/<VAR>_startday/cerra_dm_<VAR>_startday_*; "
+                         "phase 2, YEAR+1 supplies Dec 31 (see METHODS 7c)")
     ap.add_argument("--ndays-op", default="mean", metavar="mean|sum|mean,sum",
                     help="statistic of the --ndays windows: mean (default), sum "
                          "(accumulation, e.g. precipitation), or both")
@@ -3587,7 +3610,7 @@ def parse_args() -> tuple[Cfg, int]:
         with01=not a.no01, regions=regions,
         subdaily=a.subdaily, daymax=a.daymax, daymin=a.daymin, interval_h=a.interval, lowres=lowres,
         ndays=tuple(ndays), ndays_ops=tuple(nd_ops),
-        lags=shifts["--lags"], leads=shifts["--leads"],
+        lags=shifts["--lags"], leads=shifts["--leads"], relabel_start=a.relabel_start,
         heavy_par=a.parallel_heavy,
         force_data=a.force or a.force_data, force_mask=a.force or a.force_mask,
         keep_tmp=a.keep_intermediate, der_mode=mode, vpd_unit=a.vpd_unit,

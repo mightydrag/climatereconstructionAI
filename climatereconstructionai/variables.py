@@ -106,11 +106,18 @@ VARIABLES = {
                       rolling=dict(base="tp", stat="sum", days=90)),
     "t2m_30dmean": dict(short="2t_30dmean", qdm="add",
                         rolling=dict(base="t2m", stat="mean", days=30)),
-    # precipitation of the neighbouring days as plain input channels (instead of
-    # an LSTM window), for the timing offsets around the day boundary
-    # (CERRA: tp --lags 1 --leads 1)
-    "tp_lag1": dict(short="tp_lag1", qdm="mul", lag=dict(base="tp", days=1)),
-    "tp_lead1": dict(short="tp_lead1", qdm="mul", lag=dict(base="tp", days=-1)),
+    # CERRA tp relabeled to the START of its accumulation window: CERRA stamps the
+    # 24 h total 06 UTC d-1 -> 06 UTC d with its END (d); tp_startday(d) is the total
+    # 06 UTC d -> 06 UTC d+1, i.e. 18 h of calendar day d (the 1-day shift /
+    # majority-day convention, Becherini et al. 2024, doi:10.3390/atmos15040412).
+    # The remaining 6 h (00-06 UTC of d+1) come from the d+1 inputs (*_lead1).
+    # CERRA: pre_process_cerra_indv_years_with_sub.py tp --relabel-start (needs the
+    # first day of the year after the last one). Target only; its steady mask is
+    # the tp one (copy mask/cerra_dm_tp_<reg>..._steady_mask_* to *_tp_startday_*).
+    "tp_startday": dict(short="tp_startday",
+                        as_target=dict(lr=5e-5, conv_factor=512, min_bounds=[0]),
+                        qdm=None, mpi=None,
+                        note="target only: CERRA tp relabeled to the start day"),
     # volumetric water content 0-1 m [m3 m-3], as the CERRA product (depth-weighted
     # layers, 0-1 m); MPI: JSBACH layer water mass mrsol [kg m-2] over 0-1 m
     # (layers 1-2 in full, 74.6 % of layer 3 = 0.319-1.0 of 0.319-1.232 m), see
@@ -167,6 +174,15 @@ VARIABLES = {
     "q500": dict(short="q500", qdm="mul",
                  mpi=dict(var="hus", table="day", level=50000),
                  era5=dict(var="q", level=500)),
+    # ---- next-day predictors (d+1) for the 00-06 UTC part of a start-day 06-06
+    # precipitation target (tp_startday). CERRA: --leads 1 of the variable; ERA5:
+    # input/slurm-scripts/shift_daily.py; MPI-GE: "lag" entries (mpige_preprocess)
+    "rh850_lead1": dict(short="rh850_lead1", qdm="add", lag=dict(base="rh850", days=-1)),
+    "u850_lead1": dict(short="u850_lead1", qdm="add", lag=dict(base="u850", days=-1)),
+    "v850_lead1": dict(short="v850_lead1", qdm="add", lag=dict(base="v850", days=-1)),
+    "mslp_lead1": dict(short="msl_lead1", qdm="add", lag=dict(base="mslp", days=-1)),
+    "q850_lead1": dict(short="q850_lead1", qdm="mul", lag=dict(base="q850", days=-1),
+                       era5=dict(var="q_lead1", level=850)),
     # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
     "geopot700": dict(short="z700", qdm="add",
                       mpi=dict(var="zg", table="day", level=70000,
@@ -238,7 +254,14 @@ for _k, _e in ERA5_TWINS.items():
     _v = VARIABLES[_k]
     VARIABLES[_k + "_era5"] = dict(short=_v["short"] + "_era5", qdm=_v["qdm"],
                                    mpi=_v["mpi"], era5=_e)
-del _k, _e, _v, _S
+
+# ERA5 tp (00-00 UTC, like MPI-GE) of the previous / next day as inputs; with a
+# 06-06 CERRA target the 00-00 inputs must come from ERA5, not from CERRA tp.
+# ERA5: input/slurm-scripts/shift_daily.py on era5_day_tp_* (--days 1 / -1)
+for _k, _d, _lab in (("tp_era5_lag1", 1, "lag1"), ("tp_era5_lead1", -1, "lead1")):
+    VARIABLES[_k] = dict(short=_k, qdm="mul", lag=dict(base="tp", days=_d),
+                         era5=dict(var="tp_" + _lab, prefix="day", **_S))
+del _k, _e, _v, _S, _d, _lab
 
 
 def era5_twin(keys):
