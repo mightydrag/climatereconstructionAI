@@ -131,7 +131,11 @@ VARIABLES = {
     "rzwc": dict(short="vsw", other="remapcon_s1bil_land_thr0.5",
                  as_target=dict(min_bounds=[0]), qdm="add",
                  mpi=dict(var="mrsol", table="Eday",
-                          ops=["-expr," + soil_column_expr("mrsol", "vsw", 1.0)],
+                          # ops run after the remap (cdo chain): column sum on the
+                          # 2 deg grid, then sea / lakes nearest-filled like the
+                          # CERRA rzwc of the ger16/ger32 runs (--fill-missing-nn)
+                          ops=["-setmisstonn",
+                               "-expr," + soil_column_expr("mrsol", "vsw", 1.0)],
                           units="m3 m-3", renamed_by_ops=True, reduce_dim=True)),
     "tciwv": dict(short="tciwv", qdm=None, mpi=None,
                   note=_NO_DAILY + " (no prw); could be integrated from hus on 8 levels"),

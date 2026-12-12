@@ -50,6 +50,7 @@ Edit the SETTINGS block below, then run:
 
 import ctypes
 import gc
+import re
 import multiprocessing as mp
 from pathlib import Path
 
@@ -159,6 +160,17 @@ ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "t2m_10dmean": "_remapcon_d01",
     "relative_humidity_10dmean": "_remapcon_d01",
 }
+# ger16 / ger32: the products without missing values over sea, as
+# cerra_experiment_config uses them there (STATIC_OTHER_NEW_BOXES,
+# DYNAMIC_OTHER_NEW_BOXES); they override ADD_SFX_VAR for these regions
+NEW_BOX_REGS = ("_ger16", "_ger32")
+ADD_SFX_NEW_BOXES = {
+    "rzwc": "_remapcon_s1bil_nnfill",          # --fill-missing-nn (no --land-only)
+    "orography": "_remapcon",                  # orography without land mask
+    "vwp": "_remapcon_nnfill", "vtso": "_remapcon_nnfill",
+    **{k: "_remapcon" for k in ("dz", "slope", "aspect_sin", "aspect_cos", "tpi",
+                                "coast_dist")},
+}
 STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
 # products of the direct native -> 0.1 deg route (the default of
 # pre_process_cerra_indv_years_with_sub.py) carry _d01 after the remap tag
@@ -252,8 +264,17 @@ def sfx_d01(sfx):
     _remapcon_land_thr0.5 -> _remapcon_d01_land_thr0.5"""
     if not use_d01() or not sfx or "_d01" in sfx or not sfx.startswith("_remap"):
         return sfx
-    head, sep, tail = sfx.partition("_land")
+    # _d01 right after the remap tag (_remapcon, _remapcon_s1bil), before the
+    # land / nnfill markers: _remapcon_s1bil_nnfill -> _remapcon_s1bil_d01_nnfill
+    head, sep, tail = re.match(r"(_remap[a-z0-9]*(?:_s1bil)?)(_?)(.*)$", sfx).groups()
     return f"{head}_d01{sep}{tail}"
+
+
+def var_add_sfx(var, default_sfx):
+    """processing suffix of a variable's products for the current REG"""
+    if REG in NEW_BOX_REGS and var in ADD_SFX_NEW_BOXES:
+        return ADD_SFX_NEW_BOXES[var]
+    return ADD_SFX_VAR.get(var, default_sfx)
 
 
 def block_fill(coarse_data, lat_hr, lon_hr):
@@ -773,7 +794,7 @@ def run_all(keep_last=True):
 def _run_task(i, task, n_tasks, keep_last, default_sfx):
     global ADD_SFX
     var, var_file, year = task
-    ADD_SFX = sfx_d01(ADD_SFX_VAR.get(var, default_sfx))
+    ADD_SFX = sfx_d01(var_add_sfx(var, default_sfx))
     is_last = i == n_tasks - 1
     if MODE in ("filled", "both") or (MODE == "masks" and "high" in MASK_GRIDS):
         # built in the parent so forked children inherit it (written once)
