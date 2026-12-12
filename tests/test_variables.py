@@ -80,6 +80,7 @@ def test_lagged_and_new_rolling_variables():
     # start-day precipitation target: target only, same training defaults as tp
     sd = V.VARIABLES["tp_startday"]
     assert sd["as_target"] == V.VARIABLES["tp"]["as_target"] and not sd.get("mpi")
+    assert V.cerra_config()["tp_startday"]["other"] == "remapcon"
     roll = _plain(V.mpi_rolling())
     assert roll["tp_90dsum"] == {"short": "tp_90dsum", "base": "tp", "stat": "sum", "days": 90}
     assert roll["t2m_30dmean"]["short"] == "2t_30dmean"
@@ -149,3 +150,24 @@ def test_era5_qdm_references():
     tw = V.VARIABLES["rh850_lead1_era5"]
     assert tw["lag"] == {"base": "rh850", "days": -1} and tw["era5"]["var"] == "r_lead1"
     assert V.era5_twin(["rh850_lead1", "q850"]) == ["rh850_lead1_era5", "q850"]
+
+
+def test_statics_of_the_new_boxes():
+    """ger16/ger32 runs use statics without missing values; older runs keep theirs."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    g = runpy.run_path(os.path.join(root, "notebooks",
+                                    "cerra_experiment_config.py"), run_name="cfg")
+    d01 = g["d01_other"]
+    assert [d01(o) for o in ("remapcon", "remapcon_land_thr0.5",
+                             "remapcon_s1bil_land_thr0.5", "remapcon_nnfill")] == [
+        "remapcon_d01", "remapcon_d01_land_thr0.5", "remapcon_s1bil_d01_land_thr0.5",
+        "remapcon_d01_nnfill"]
+    E = g["EXPERIMENTS"]
+    rz = E["rzwc-ger16-daily-agg-boxland"]
+    assert rz["static_vars"] == ["orography", "vwp", "vtso", "land_sea_mask"]
+    assert {k: rz["other_vars"][k] for k in ("orography", "vwp", "vtso", "land_sea_mask")} == {
+        "orography": "remapcon", "vwp": "remapcon_nnfill", "vtso": "remapcon_nnfill",
+        "land_sea_mask": "remapcon"}
+    assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
+    old = E["tp-ger-daily-hurdle-asym"]
+    assert "orography" not in old.get("other_vars", {}) and "dz" not in old.get("other_vars", {})

@@ -92,6 +92,10 @@ def main():
     ap.add_argument("--tpi-radius-km", type=float, default=50.0)
     ap.add_argument("--coast-cap-km", type=float, default=500.0)
     ap.add_argument("--keys", default="dz,slope,aspect_sin,aspect_cos,tpi,coast_dist")
+    ap.add_argument("--name-suffix", default="",
+                    help="appended to every field, folder and file name, e.g. _full -> "
+                         "{base}/dz_full/cerra_dm_dz_full_..., field dz_full (the keys of the "
+                         "unmasked statics of the ger16/ger32 experiments)")
     a = ap.parse_args()
 
     ds = xr.open_dataset(a.orog)
@@ -144,17 +148,18 @@ def main():
 
     units = {"dz": "m", "slope": "degree", "aspect_sin": "1", "aspect_cos": "1",
              "tpi": "m", "coast_dist": "km"}
-    for key in a.keys.split(","):
-        f = np.where(land, feats[key], np.nan).astype("f4")
+    for feat in a.keys.split(","):
+        key = feat + a.name_suffix
+        f = np.where(land, feats[feat], np.nan).astype("f4")
         da2d = xr.DataArray(f, dims=(lat_n, lon_n), coords={lat_n: o2d[lat_n], lon_n: o2d[lon_n]})
         da = da2d.broadcast_like(orog).transpose(*orog.dims).rename(key)
-        da.attrs = {"long_name": key, "units": units[key],
+        da.attrs = {"long_name": key, "units": units[feat],
                     "source": f"terrain_features.py from {os.path.basename(a.orog)}"}
         out_dir = os.path.join(a.base, key)
         os.makedirs(out_dir, exist_ok=True)
         out = os.path.join(out_dir, f"cerra_dm_{key}_{a.year}_{a.sfx}_{a.reg}_{a.res}.nc")
         da.to_dataset().to_netcdf(out)
-        print(f"written: {out}  (land mean {np.nanmean(f):.3g} {units[key]})")
+        print(f"written: {out}  (land mean {np.nanmean(f):.3g} {units[feat]})")
         if a.mask:
             mds = xr.open_dataset(a.mask)
             mvar = [v for v in mds.data_vars][0]
