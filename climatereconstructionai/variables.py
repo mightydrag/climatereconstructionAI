@@ -90,6 +90,10 @@ VARIABLES = {
     "relative_humidity_10dmean": dict(short="relative_humidity_10dmean", qdm="add",
                                       rolling=dict(base="relative_humidity", stat="mean",
                                                    days=10)),
+    # humidity memory with an ERA5 twin (ERA5 has no 2 m relative humidity product):
+    # CERRA: pre_process_cerra_indv_years_with_sub.py dewpoint --ndays 10 --ndays-op mean
+    "dewpoint_10dmean": dict(short="dewpoint_10dmean", qdm="add",
+                             rolling=dict(base="dewpoint", stat="mean", days=10)),
     "vpd": dict(short="vpd", qdm=None, mpi=None,
                 note="derive from the corrected 2t and dewpoint (only a target so far)"),
     # ---- precipitation, soil ---------------------------------------------------
@@ -282,6 +286,7 @@ ERA5_TWINS = {
     # runmean/runsum, product id gets _rNd: era5_dm_r10d_2t_... / era5_day_r30d_tp_...)
     "t2m_10dmean": dict(var="2t", prefix="dm_r10d", **_S),
     "t2m_30dmean": dict(var="2t", prefix="dm_r30d", **_S),
+    "dewpoint_10dmean": dict(var="2d", prefix="dm_r10d", **_S),   # 2d --roll 10
     "tp_7dsum": dict(var="tp", prefix="day_r7d", **_S),
     "tp_30dsum": dict(var="tp", prefix="day_r30d", **_S),
     "tp_90dsum": dict(var="tp", prefix="day_r90d", **_S),

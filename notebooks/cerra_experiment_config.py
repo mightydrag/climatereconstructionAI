@@ -319,6 +319,11 @@ UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700"
 # "rolling" entries in variables.py)
 RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
+# the same with a dew point mean instead of the RH mean: every window has an ERA5
+# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
+# (CERRA: dewpoint --ndays 10; ERA5: pre_process_era5.py 2d --roll 10)
+RZWC_AGG_TD = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
+               for v in RZWC_AGG]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
 # d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
 # the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
@@ -529,6 +534,15 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
+    # the same two with the dew point mean instead of the RH mean (ERA5-ready)
+    **{f"rzwc-{bx}-daily-agg-td-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    **{f"rzwc-{bx}-daily-agg-td-norzwc-boxland":
+        exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
     # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
     # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
@@ -725,7 +739,9 @@ EXPERIMENTS = {
 # ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
 # The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
 # variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
-# rzwc has no ERA5 version: its rolling inputs have no ERA5 twins yet.
+# rzwc: only the -agg-td- runs (relative_humidity_10dmean has no ERA5 twin). The
+# coarse rzwc input of rzwc-{bx}-daily-agg-td-boxland stays CERRA (no ERA5 twin;
+# MPI-GE: JSBACH mrsol), the -norzwc- run is ERA5 only.
 def era5_version(cfg):
     """Copy of an experiment whose inputs are their ERA5 twins."""
     return dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
@@ -741,6 +757,9 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    # root-zone soil moisture with the dew point window
+    "rzwc-{bx}-daily-agg-td-boxland",
+    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
 )]
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
 
@@ -755,7 +774,17 @@ SMOKE_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",  # Tmax, Tmin, Td (asymmetric)
     "t2m-td-{bx}-daily-gauss-asym-q-boxland",       # T, Td
     "tp-{bx}-daily-hurdle-asym-localnorm-boxland",  # tp
-    "rzwc-{bx}-daily-sums-boxland",                 # rzwc
+    "rzwc-{bx}-daily-sums-boxland",                 # rzwc (LSTM window, legacy)
+    # start-day tp (no LSTM): baseline, next-day predictors, ERA5 tp lags (+ q)
+    "tp-{bx}-startday-hurdle-asym-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    # rzwc without an LSTM (rolling windows), with / without the coarse rzwc
+    "rzwc-{bx}-daily-agg-boxland",
+    "rzwc-{bx}-daily-agg-norzwc-boxland",
+    "rzwc-{bx}-daily-agg-td-boxland",
+    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
 )]
 SMOKE_OF += [f"{k}-era5" for k in ERA5_OF]          # the ERA5-predictor versions
 
