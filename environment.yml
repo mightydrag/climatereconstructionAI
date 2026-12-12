@@ -26,3 +26,5 @@ dependencies:
   - wandb
   - properscoring
   - pytest
+  - pip:
+      - spei
