@@ -4,6 +4,12 @@ import os
 
 testdir = "tests/"
 
+# data/ is gitignored (DKRZ only); skip the training runs where it is absent
+pytestmark = pytest.mark.skipif(
+    not os.path.exists("data/train/20cr-1ens.nc"),
+    reason="training data data/train/20cr-1ens.nc not available",
+)
+
 
 @pytest.mark.training
 @pytest.mark.parametrize("file", sorted(os.listdir(testdir + "in/training/")))

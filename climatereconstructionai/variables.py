@@ -297,8 +297,8 @@ del _k, _e, _v, _S, _d, _lab
 
 
 def era5_twin(keys):
-    """CERRA keys -> their ERA5 twins where one exists (q850/q700 and static
-    fields stay as they are): era5_twin(["t2m", "q850"]) -> ["t2m_era5", "q850"]."""
+    """CERRA keys -> their ERA5 twins where one exists (static fields stay as
+    they are): era5_twin(["t2m", "q850"]) -> ["t2m_era5", "q850_era5"]."""
     return [k + "_era5" if k in ERA5_TWINS else k for k in keys]
 
 

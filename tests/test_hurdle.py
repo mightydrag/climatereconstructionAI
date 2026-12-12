@@ -64,8 +64,8 @@ def test_hurdle_output_layout():
 
 
 def test_hurdle_head_shapes_and_positivity():
-    head = HurdleGammaHead(in_channels=8, n_hurdle=2)
-    h = torch.randn(2, 8, 10, 12)
+    head = HurdleGammaHead(in_channels=6, n_hurdle=2, mode="direct")
+    h = torch.randn(2, 6, 10, 12)
     logit_p, k, mu = head(h)
     assert logit_p.shape == (2, 2, 10, 12)
     assert k.shape == mu.shape == (2, 2, 10, 12)
@@ -74,7 +74,7 @@ def test_hurdle_head_shapes_and_positivity():
 
 
 def test_hurdle_head_log_space_residual():
-    head = HurdleGammaHead(in_channels=4, n_hurdle=1)
+    head = HurdleGammaHead(in_channels=4, n_hurdle=1, mode="conv1")
     h = torch.randn(1, 4, 6, 6)
     coarse = torch.rand(1, 1, 6, 6) * 10.0
     _, _, mu_res = head(h, coarse_up=coarse)
