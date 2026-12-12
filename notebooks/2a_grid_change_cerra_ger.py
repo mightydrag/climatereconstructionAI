@@ -65,13 +65,17 @@ YEAR_MAX = 2025
 # per-variable year override; variables not listed use YEAR_MIN..YEAR_MAX.
 # value: a single year, a list of years, a range, or a (first, last) tuple
 YEARS = {
-    #"orography": 2005,       # static field: one year is enough
+    "orography": 2005,       # static field: one year is enough
+    "orography": 2005, 
+    "land_sea_mask": 2005,
+    "vwp":2005,
+    "vtso":2005
     #"vtso":2005, 
     #"vwp": 2005, 
     # "mslp": [2005, 2010],
     # "tp":   (1990, 2000),
-    "v700": (2015, 2025),
-    "u700": (2015, 2025),
+    #"v700": (2015, 2025),
+    #"u700": (2015, 2025),
 
 }
 VAR_NAMES = {
