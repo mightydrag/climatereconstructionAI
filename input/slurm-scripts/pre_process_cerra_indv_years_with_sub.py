@@ -189,6 +189,10 @@ OPTIONS
                                averaged over the layers that exist in each
                                cell (shallow soils have no deep layers),
                                and only the 2-D average is filled.
+                               Products of --static / --fill-missing-nn
+                               keep only time/lat/lon (bounds variables such
+                               as time_bnds and their bnds dimension, and
+                               singleton axes such as depth, are removed).
  
   temporal products
     --subdaily                 ALSO write outputs at the original subdaily
@@ -978,6 +982,9 @@ from __future__ import annotations
 #      values of distant cells (fragmented maps over land). Now the average runs
 #      over the valid layers of each cell and only the 2-D result is filled.
 #      Products made before with this combination: regenerate (--force-data).
+#  28. --static / --fill-missing-nn products keep only time/lat/lon: the bounds
+#      variables (time_bnds, depth_bnds, ...) and the bnds dimension are removed
+#      in the axis cleanup as well.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1438,11 +1445,50 @@ def run_tool(cmd: list) -> bool:
     return subprocess.run(list(map(str, cmd)), capture_output=True, text=True, env=ENV).returncode == 0
  
  
+# --static / --fill-missing-nn products: also drop the bounds variables
+# (time_bnds, depth_bnds, ...) and their bnds dimension -> only time/lat/lon
+DROP_BOUNDS = False
+
+
+def drop_bounds(path: Path, pre: str = "") -> None:
+    """Remove bounds variables (dims bnds/nv/vertices, names *_bnds/*_bounds) and
+    the 'bounds' attributes pointing to them; unused dimensions go with them."""
+    import netCDF4
+    path = Path(path)
+    tmp = path.with_name(path.name + ".bn.nc")
+    with netCDF4.Dataset(path) as ds:
+        bvars = [n for n, v in ds.variables.items()
+                 if set(v.dimensions) & {"bnds", "nv", "vertices", "bounds", "nb2"}
+                 or re.search(r"_(bnds|bounds)$", n)]
+        battr = [n for n, v in ds.variables.items() if "bounds" in v.ncattrs()
+                 and n not in bvars]
+    # -C: NCO keeps CF-associated variables (time:bounds) unless told not to
+    if bvars and run_tool(["ncks", "-O", "-C", "-x", "-v", ",".join(bvars), path, tmp]):
+        os.replace(tmp, path)
+        log(f"      removed bounds variable(s): {' '.join(bvars)}", pre)
+    elif bvars:
+        tmp.unlink(missing_ok=True)
+        log("      WARNING: ncks failed removing the bounds variables", pre)
+    for v in battr:
+        if run_tool(["ncatted", "-O", "-a", f"bounds,{v},d,,", path, tmp]):
+            os.replace(tmp, path)
+        else:
+            tmp.unlink(missing_ok=True)
+
+
 def clean_axes(path: Path, pre: str = "") -> None:
     """Keep only time/lat/lon + the data variable(s): drop singleton dims (height...),
-    scalar ghost coordinates and dangling 'coordinates' attributes."""
+    scalar ghost coordinates and dangling 'coordinates' attributes; with
+    DROP_BOUNDS (--static, --fill-missing-nn) also the bounds variables."""
     if dry():
         return
+    try:
+        import netCDF4  # noqa: F401
+    except ImportError:
+        log("      axis cleanup skipped (netCDF4 not available)", pre)
+        return
+    if DROP_BOUNDS:
+        drop_bounds(path, pre)
     try:
         import netCDF4
     except ImportError:
@@ -1480,7 +1526,7 @@ def clean_axes(path: Path, pre: str = "") -> None:
                 tmp.unlink(missing_ok=True); stuck = True
                 log("      WARNING: ncks failed", pre)
         for v in dangling:
-            if run_tool(["ncatted", "-O", "-a", f"coordinates,{v},d", path, tmp]):
+            if run_tool(["ncatted", "-O", "-a", f"coordinates,{v},d,,", path, tmp]):
                 os.replace(tmp, path); changed = True
             else:
                 tmp.unlink(missing_ok=True)
@@ -1957,6 +2003,10 @@ class YearJob:
     def __init__(self, cfg: Cfg, year: int):
         self.c, self.year, self.pre = cfg, year, f"[{year}]"
         self.span: Span | None = None     # --partial-years: complete days of YEAR in the input
+        # worker processes do not inherit main()'s globals (spawn/forkserver): set
+        # the axis-cleanup mode from the config in every job
+        global DROP_BOUNDS
+        DROP_BOUNDS = bool(cfg.static or cfg.fill_nn)
         self._vpdd_conv: dict = {}        # --vpd-from-daily: K/degC conversion per source label
         t = cfg.tmp_dir
         xt = "_dxdn" if cfg.vpd_dxdn else ""     # intermediates with the extra VPDmax/min fields
@@ -3709,6 +3759,8 @@ def parse_args() -> tuple[Cfg, int]:
  
 def main() -> int:
     cfg, max_par = parse_args()
+    global DROP_BOUNDS
+    DROP_BOUNDS = bool(cfg.static or cfg.fill_nn)   # products: time/lat/lon only
     t0 = time.time()
     mk(cfg.out_dir)
     mk(cfg.tmp_dir)
