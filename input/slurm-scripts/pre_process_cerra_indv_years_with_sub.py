@@ -9,6 +9,8 @@ plus a Germany crop.  Python port of pre_process_cerra_indv_years.sh.
                                    (ready daily z-mean files -> direct mode, step 1 bilinear)
     process_cerra.py t2m 1984-2020 --partial-years   (first CERRA year: Sep-Dec 1984)
     process_cerra.py orography <years> --static      (single-timestep field -> daily year)
+    process_cerra.py vwp vwiltm 2005 --static --depth-average --depth-weights W1,...,W7 \
+                     --fill-missing-nn       (soil property: sea filled from the nearest land cell)
     process_cerra.py vpd <years> --vpd-from relative_humidity,t2m [--vpd-unit kPa]
     process_cerra.py vpd_fao <years> --vpd-from relative_humidity,t2m --vpd-method tminmax
     process_cerra.py vpd_td <years> --vpd-from-daily t2max,t2min,d2m [--daymax --daymin]
@@ -170,6 +172,19 @@ OPTIONS
                                --dewpoint-from / --split-from / --interval;
                                --subdaily / --daymax / --daymin are skipped
                                automatically (input is daily).
+    --fill-missing-nn          fill missing cells (e.g. the sea of a soil
+                               field such as the wilting point) with the
+                               value of the NEAREST valid cell (cdo
+                               setmisstonn) on the NATIVE grid, after step
+                               S / step 0 and before any remap, so the
+                               products have no missing values. With
+                               --static the fill runs once on the single
+                               timestep. Product and intermediate names
+                               carry _nnfill. Not combinable with
+                               --land-only (it would mask the sea again).
+                               Missing values must be flagged as such in
+                               the input (_FillValue / missing_value);
+                               bare NaNs are not seen by cdo.
  
   temporal products
     --subdaily                 ALSO write outputs at the original subdaily
@@ -387,7 +402,9 @@ Sections: 1 processing chain, 2 inputs and years, 3 time handling,
              on the NATIVE grid, at the input's own time resolution
      step 1  native grid -> 0.05deg (remap), Feb 29 removed, timestamps
              sorted (only if needed) and shifted (--shift-time), optional
-             rename (--out-var) -> clean 0.05deg intermediate
+             rename (--out-var), optional nearest-neighbour fill of missing
+             cells BEFORE the remap (--fill-missing-nn; with --static in
+             step S) -> clean 0.05deg intermediate
      step 1b --germany-only: crop the intermediate to the Germany box and
              to the box + 3deg margin
      step 2  temporal products on 0.05deg (daily mean, max, min, n-hourly,
@@ -945,6 +962,13 @@ from __future__ import annotations
 #      fill the days across the year boundary. Docs: section 7b.
 #  25. NEW OPTION: --relabel-start (section 7c): accumulations relabeled to the
 #      start day of their window (<VAR>_startday), phase 2.
+#  24. NEW OPTION: --fill-missing-nn
+#      missing cells (e.g. the sea of static soil fields such as the wilting
+#      point) are filled with the nearest valid cell (cdo setmisstonn) on the
+#      native grid before any remap -- in step S for --static (once, on the
+#      single timestep), else innermost in the step-1 chain. Names carry
+#      _nnfill (products, intermediates, staged static file), so filled and
+#      unfilled files never mix. Not combinable with --land-only.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1504,6 +1528,7 @@ class Cfg:
     split_from: str = ""        # chunk pattern(s) with {year}: used when the per-year input file is missing
     split_shift: str = ""       # e.g. "-1hour": -shifttime applied to the chunk BEFORE -selyear
     static: bool = False        # --static: single-timestep input copied to every day of the year
+    fill_nn: bool = False       # --fill-missing-nn: nearest-neighbour fill of missing cells (native grid)
     partial: bool = False       # --partial-years: accept years covering only part of YEAR
     lsm_file: Path = Path()
     lsm_var: str = ""
@@ -1559,7 +1584,11 @@ class Cfg:
     @property
     def land_tag(self): return f"_land_thr{self.lsm_thr:g}"
     @property
-    def tag(self): return self.remap_tag + (self.land_tag if self.land_only else "")
+    def fill_tag(self) -> str:
+        """--fill-missing-nn: marker in product / intermediate names"""
+        return "_nnfill" if self.fill_nn else ""
+    @property
+    def tag(self): return self.remap_tag + (self.land_tag if self.land_only else "") + self.fill_tag
     @property
     def orog_on(self) -> bool:
         """--orog-max given: orography-affected mask FILES are created (for
@@ -1922,6 +1951,7 @@ class YearJob:
         self._vpdd_conv: dict = {}        # --vpd-from-daily: K/degC conversion per source label
         t = cfg.tmp_dir
         xt = "_dxdn" if cfg.vpd_dxdn else ""     # intermediates with the extra VPDmax/min fields
+        xt += cfg.fill_tag                         # --fill-missing-nn: filled intermediates
         self.in005 = t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}{xt}_{cfg.fine_lab}_clean.nc"
         # --germany-only crops of the intermediate, per region: box / margin
         self.inREG = {r: t / f"cerra_{cfg.var}_{year}_{cfg.remap_tag}{xt}_{r}box_{cfg.fine_lab}.nc"
@@ -1934,7 +1964,7 @@ class YearJob:
             mtag = f"_tminmax_rh{cfg.vpd_rh}{xt}" if cfg.vpd_daily else ""
             self.der_in = t / f"cerra_{cfg.var}_from_{cfg.rv1}_{cfg.rv2}_{year}{mtag}_native.nc"
         elif cfg.depth_avg:
-            self.der_in = t / f"cerra_{cfg.var}_davg_{year}_native.nc"
+            self.der_in = t / f"cerra_{cfg.var}_davg_{year}{cfg.fill_tag}_native.nc"
         else:
             self.der_in = t / f"cerra_{cfg.var}_{year}_native.nc"   # never produced in this mode
  
@@ -2127,7 +2157,7 @@ class YearJob:
         Timestamps at 12:00 so a --shift-time of a few hours stays on the same day."""
         c, y = self.c, self.year
         diy = 366 if is_leap(y) else 365
-        out = c.tmp_dir / f"cerra_{c.var}_{y}_static_daily.nc"
+        out = c.tmp_dir / f"cerra_{c.var}_{y}{c.fill_tag}_static_daily.nc"
         if not c.force_data and out.exists() and ntime(out) == diy:
             self.log(f"reusing static daily input: {out} ({diy} steps)")
             return out
@@ -2136,8 +2166,12 @@ class YearJob:
         if n and n > 1:
             self.log(f"   --static: input has {n} timesteps -- only the FIRST one is used")
         self.log(f"step S: static field -> {diy} daily steps of {y} (copies of timestep 1)")
+        # --fill-missing-nn: fill once, on the single timestep, before replicating
+        fill = ["-setmisstonn"] if c.fill_nn else []
+        if fill:
+            self.log("   filling missing cells with the nearest valid cell (setmisstonn, native grid)")
         if not cdo(f"replicate static field to {diy} days of {y}",
-                   [f"settaxis,{y}-01-01,12:00:00,1day", f"-duplicate,{diy}", "-seltimestep,1"],
+                   [f"settaxis,{y}-01-01,12:00:00,1day", f"-duplicate,{diy}", *fill, "-seltimestep,1"],
                    [src], out, self.pre):
             self.issue("--static: replicating the static field failed "
                        "(cdo 'duplicate' needs CDO >= 1.9.x)")
@@ -2458,6 +2492,11 @@ class YearJob:
                 cut = [self.span.seldate()] if (self.span and self.span.trimmed) else []
                 args = ([f"remap{c.remap_step1},{c.gfine}", "-del29feb", *cut]
                         + (["-sorttimestamp"] if need_sort else []) + shift1)
+                if c.fill_nn and not c.static:
+                    # innermost operator: fill on the native grid, before the remap
+                    # (--static inputs were already filled once in step S)
+                    args.append("-setmisstonn")
+                    self.log("   filling missing cells with the nearest valid cell (setmisstonn, native grid)")
                 if cut:
                     self.log(f"   cutting to {self.span.first} .. {self.span.last} ({cut[0][1:]})")
                 if shift1:
@@ -2479,6 +2518,16 @@ class YearJob:
                     return False
             if not dry():
                 self.log(f"   intermediate: {self.in005} ({hsize(self.in005)})")
+                if c.fill_nn:
+                    # missing cells left after the fill (first timestep);
+                    # > 0 e.g. where the target grid reaches outside the CERRA domain
+                    nmiss = cdo_float(["output", "-fldsum", "-setmisstoc,1",
+                                       "-mulc,0", "-seltimestep,1", self.in005])
+                    if nmiss:
+                        self.issue(f"--fill-missing-nn: {nmiss:g} missing cell(s) left in the "
+                                   f"intermediate (outside the source domain?)")
+                    elif nmiss == 0:
+                        self.log("   --fill-missing-nn: no missing cells left")
             clean_axes(self.in005, self.pre)
  
             # step 1b: germany-only crops of the intermediate
@@ -3324,6 +3373,10 @@ def parse_args() -> tuple[Cfg, int]:
                          "on the first day): its first timestep is copied to every day of "
                          "each YEAR -> full-year daily products (365 steps). Uses any year's "
                          "input file if YEAR's is missing")
+    ap.add_argument("--fill-missing-nn", action="store_true",
+                    help="fill missing cells (e.g. the sea of soil fields such as the wilting "
+                         "point) with the nearest valid cell (cdo setmisstonn) on the native grid "
+                         "before any remap; names carry _nnfill. Not with --land-only")
     ap.add_argument("--partial-years", action="store_true",
                     help="accept years the input covers only partly (e.g. the first CERRA "
                          "year, which starts in September 1984): the contiguous run of "
@@ -3573,6 +3626,9 @@ def parse_args() -> tuple[Cfg, int]:
     nd_ops = list(dict.fromkeys(nd_ops))
     if a.ndays_op != "mean" and not ndays:
         log("WARN: --ndays-op without --ndays -- ignored")
+    if a.fill_missing_nn and a.land_only:
+        die("--fill-missing-nn cannot be combined with --land-only (the land mask would "
+            "remove the filled sea cells again)")
     if a.partial_years and a.static:
         log("WARN: --partial-years has no effect with --static (static fields are always "
             "expanded to the whole year)")
@@ -3619,7 +3675,7 @@ def parse_args() -> tuple[Cfg, int]:
         depth_avg=a.depth_average, dw=(a.depth_weights or ""), out_var=(a.out_var or var),
         out_var_exp=bool(a.out_var), shift=(a.shift_time or ""),
         split_from=(a.split_from or ""), split_shift=(a.split_shift or ""),
-        static=a.static, partial=a.partial_years,
+        static=a.static, partial=a.partial_years, fill_nn=a.fill_missing_nn,
         lsm_file=lsm, lsm_var=a.lsm_var, lsm_thr=a.lsm_threshold,
         orog_file=orog, orog_var=a.orog_var, orog_max=a.orog_max)
     return cfg, max(1, a.max_parallel)
@@ -3652,7 +3708,7 @@ def main() -> int:
          f"zip={os.environ.get('CERRA_ZIP') or 'off'} "
          f"heavy={cfg.heavy_par or 'unlimited'} "
          f"shift={cfg.shift or 'none'} "
-         f"static={cfg.static} partial_years={cfg.partial} "
+         f"static={cfg.static} partial_years={cfg.partial} fill_nn={cfg.fill_nn} "
          f"ndays={','.join(cfg.nday_labels) or 'off'} "
          f"shifts={','.join(l for l, _ in cfg.shift_specs) or 'off'} "
          f"split={'on' if cfg.split_from else 'off'}"
