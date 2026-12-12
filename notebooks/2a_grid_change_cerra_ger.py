@@ -352,6 +352,22 @@ def load_static(var_file, name, sfx=""):
             da = da.isel(time=0, drop=True)
         return da.load().rename(var_file)
 
+def load_orog_hr(var_file="orog"):
+    """HR orography static for the current REG: the land-masked suffix first,
+    then the unmasked one (direct-route ger16/ger32 statics may exist only as
+    ..._remapcon_d01_<reg>_01deg.nc, without _land_thr0.5)."""
+    tried = []
+    for sfx in (STATIC_ADD_SFX, "_remapcon"):
+        path = f"{sfx_d01(sfx)}{REG}{HIGH_RES}"
+        tried.append(f"cerra_dm_orography_{STATIC_YEAR}{path}.nc")
+        try:
+            return load_static(var_file, "orography", sfx=path)
+        except (FileNotFoundError, OSError):
+            continue
+    raise FileNotFoundError("no HR orography static for "
+                            f"REG={REG}: tried {tried}")
+
+
 def build_steady_mask(var_file, lat, lon):
     """Steady mask (time-independent, lat/lon): 1 where land (lsm >= THRESHOLD),
     inside/touching the Germany border and orog <= OROG_MAX_M, else 0."""
@@ -597,7 +613,7 @@ def run_masks_era5(var, year):
         coarse = coarse.squeeze(drop=True)
     written = []
     if "high" in MASK_GRIDS:
-        hr = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
+        hr = load_orog_hr()
         written.append(write_ones_mask(
             to_time(hr, coarse), short,
             BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"))
@@ -661,7 +677,7 @@ def run_filled_era5(var, year):
         print(f"WARNING: {src.name} has {coarse_data.time.size} days "
               "(CERRA products: 365, Feb 29 removed)")
 
-    hr = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
+    hr = load_orog_hr()
     lat_hr, lon_hr = hr.lat.values, hr.lon.values
     filled = block_fill(coarse_data, lat_hr, lon_hr)
     filled = np.where(np.isnan(filled), 0, filled).astype("float32")
