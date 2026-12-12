@@ -43,6 +43,11 @@ PASS 2 (only with --deseasonalize, per year):
   per-cell day-of-year climatology (from ALL years) is removed from BOTH
   fields; EV / correlation are recomputed on the anomalies.
 
+CLIMATE MODE (--climate-mode): for free-running model output (MPI-GE), whose
+  days are not the observed days, all day-by-day scores are meaningless;
+  --climate-mode hands the remaining options to 4b_climate_evaluation.py,
+  which compares distributions per season and member (see its --help).
+
 SEASONAL (--seasonal): pooled verification statistics per meteorological
   season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
   ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
@@ -153,6 +158,8 @@ File-name patterns and --mask-file support these placeholders:
 """
 
 import argparse
+import importlib.util
+import sys
 import glob
 import json
 import os
@@ -3796,5 +3803,19 @@ def main() -> None:
     print("All figures written.")
 
 
+def run_climate_mode(argv) -> None:
+    """--climate-mode: unpaired (distribution) evaluation, e.g. for MPI-GE runs,
+    whose days do not correspond to the observed days. Delegates to
+    4b_climate_evaluation.py with the remaining options (see its --help)."""
+    path = Path(__file__).with_name("4b_climate_evaluation.py")
+    spec = importlib.util.spec_from_file_location("climate_evaluation", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.main(argv)
+
+
 if __name__ == "__main__":
-    main()
+    if "--climate-mode" in sys.argv[1:]:
+        run_climate_mode([x for x in sys.argv[1:] if x != "--climate-mode"])
+    else:
+        main()

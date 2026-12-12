@@ -7,7 +7,8 @@ what it changes for existing runs.
 Contents
 
 1. [Evaluation: coarse-input baseline next to every metric](#1-evaluation-coarse-input-baseline-next-to-every-metric)
-   (1b. [Further evaluation options](#1b-further-evaluation-options-output-folder-fraction-of-gap-closed-value-metrics))
+   (1b. [Further evaluation options](#1b-further-evaluation-options-output-folder-fraction-of-gap-closed-value-metrics);
+   1c. [Observations (HYRAS, stations) and MPI-GE](#1c-evaluation-against-observations-hyras-stations-and-for-mpi-ge))
 2. [Hurdle-gamma head modes and parameter output](#2-hurdle-gamma-head-modes-and-parameter-output)
    (2b. [Probabilistic scores and dry/wet spells](#2b-probabilistic-scores-and-drywet-spells-4a-pass-3))
 3. [Residual targets](#3-residual-targets)
@@ -135,6 +136,63 @@ maps, each with the coarse input next to it where it applies:
 `ROCSS_QUANTILES`, `WET_THRESHOLD`, `MAP_THRESHOLDS`, `MAP_THRESHOLD_MODE`,
 `NN_SUFFIX`, `BRIER_THRESHOLDS`, `HURDLE_SHIFT`, `SPELL_DAYS`,
 `SPELL_THRESHOLD`, `EXTRA_ARGS`) and exports them to the Slurm job.
+
+## 1c. Evaluation against observations (HYRAS, stations) and for MPI-GE
+
+**Which scores are valid where**
+
+| run | reference | day-by-day scores (error, correlation, gap closed, CRPS, Brier, AUC/PSS, spell hit rates, seasonal RMSE) | distribution scores (means, std, quantiles, wet-day frequency, spells, Rx1day) |
+|---|---|---|---|
+| CERRA-driven (test years) | CERRA, HYRAS, station | yes: `4a_analysis_script.py`, `station_evaluation.py --mode paired` | yes |
+| MPI-GE (free-running) | HYRAS, CERRA, station | **no**: the model's days are not the observed days | yes: `4b_climate_evaluation.py` (or `4a_analysis_script.py --climate-mode`), `station_evaluation.py --mode climate` |
+
+Do not run the normal 4a evaluation on MPI-GE output: when the time axes have
+the same length it overwrites the NN time axis with the reference's and
+reports day-by-day numbers without an error.
+
+**HYRAS on the target grid** (`notebooks/prepare_hyras.py`). HYRAS-DE comes on
+a projected grid (ETRS89 / LCC Europe, 5 km or 1 km), temperatures in °C,
+humidity in %, precipitation in mm. The script remaps each yearly file to the
+target grid (`cdo remapcon`, or `--method bil|dis|nn` if the files lack cell
+corners), converts temperatures to K, renames the variables to the CERRA names
+(2t, 2tmax, 2tmin, tp, 2r), computes the dewpoint from daily mean T and RH with
+the FAO-56 curve (approximate: daily means of a non-linear relation), and drops
+29 February. Output `hyras_dm_<var>_<year>_ger_01deg.nc`; evaluate with the 4a
+script in manual mode (`--path-original`, `--file-pattern-ref`). Check the
+HYRAS precipitation day against the daily window of the CERRA totals. Errors
+against HYRAS include the CERRA–HYRAS differences: evaluate the CERRA field
+itself against HYRAS too, as the floor for a model trained on CERRA.
+
+**Climate mode** (`input/slurm-scripts/4b_climate_evaluation.py`,
+also `4a_analysis_script.py --climate-mode …`). Per season (ANN, DJF, MAM, JJA,
+SON) and member: mean, standard deviation of the daily values, quantiles,
+quantile distance (mean |q_NN − q_ref| over 49 levels per cell, a Wasserstein-1
+estimate), for precipitation also wet-day frequency, wet-day intensity, mean
+seasonal maximum (Rx1day) and dry/wet spells ≥ `--spell-days` (ANN). Values for
+the reference, the NN (mean and std over `--members`) and the coarse input
+(optional, interpolated to the reference grid), with gap closed
+`1 − |NN − ref| / |coarse − ref|`. Outputs: stats text, a per-member CSV,
+member-mean maps (NetCDF) and a summary figure. The NN time axis is taken from
+the file if its years match, else as 1 Jan … 31 Dec of the file's year (365
+days = 29 Feb dropped); nothing is matched day by day.
+
+**Stations** (`notebooks/station_evaluation.py`). Reads a DWD CDC daily file
+(`produkt_klima_tag_*.txt`: TMK, TXK, TNK, RSK, UPM, VPM; TD = dewpoint from
+VPM) or a generic CSV, and the gridded files at the station: the nearest cell
+or the mean over the cells within `--radius-km`. `--mode paired` (CERRA-driven
+runs): per season n, bias, RMSE, MAE, correlation, std ratio, and for
+precipitation wet-day frequencies and the PSS of wet/dry days; each source
+(NN, optional gridded reference, optional coarse input) against the station.
+`--mode climate` (MPI-GE): distributions per season, members as mean (std),
+plus the mean seasonal cycle and a QQ plot. A 0.1° cell mean is not a point:
+even a perfect model has less day-to-day variance than a rain gauge, so read
+the gridded reference's own scores against the station as the floor.
+`--shift-days` moves the station dates if its precipitation day differs.
+
+Checked offline: the DWD parser and dewpoint from VPM on a synthetic file, the
+paired and distribution statistics, the cell selection (nearest / radius), the
+climate metrics against direct numpy computations, and the HYRAS cdo commands
+(dry run). The xarray file reading was not run here.
 
 ## 2. Hurdle-gamma head modes and parameter output
 
