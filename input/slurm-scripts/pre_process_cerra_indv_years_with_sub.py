@@ -189,10 +189,10 @@ OPTIONS
                                averaged over the layers that exist in each
                                cell (shallow soils have no deep layers),
                                and only the 2-D average is filled.
-                               Products of --static / --fill-missing-nn
-                               keep only time/lat/lon (bounds variables such
-                               as time_bnds and their bnds dimension, and
-                               singleton axes such as depth, are removed).
+                               (All products keep only time/lat/lon: bounds
+                               variables such as time_bnds with their bnds
+                               dimension and singleton axes such as depth
+                               are removed.)
  
   temporal products
     --subdaily                 ALSO write outputs at the original subdaily
@@ -982,9 +982,9 @@ from __future__ import annotations
 #      values of distant cells (fragmented maps over land). Now the average runs
 #      over the valid layers of each cell and only the 2-D result is filled.
 #      Products made before with this combination: regenerate (--force-data).
-#  28. --static / --fill-missing-nn products keep only time/lat/lon: the bounds
-#      variables (time_bnds, depth_bnds, ...) and the bnds dimension are removed
-#      in the axis cleanup as well.
+#  28. All products keep only time/lat/lon: the axis cleanup also removes the
+#      bounds variables (time_bnds, depth_bnds, ...) and the bnds dimension,
+#      which CRAI's loader cannot read.
 # ---------------------------------------------------------------------------
  
 import argparse
@@ -1445,14 +1445,10 @@ def run_tool(cmd: list) -> bool:
     return subprocess.run(list(map(str, cmd)), capture_output=True, text=True, env=ENV).returncode == 0
  
  
-# --static / --fill-missing-nn products: also drop the bounds variables
-# (time_bnds, depth_bnds, ...) and their bnds dimension -> only time/lat/lon
-DROP_BOUNDS = False
-
-
 def drop_bounds(path: Path, pre: str = "") -> None:
     """Remove bounds variables (dims bnds/nv/vertices, names *_bnds/*_bounds) and
-    the 'bounds' attributes pointing to them; unused dimensions go with them."""
+    the 'bounds' attributes pointing to them; unused dimensions go with them.
+    CRAI's loader cannot read files with a bnds dimension."""
     import netCDF4
     path = Path(path)
     tmp = path.with_name(path.name + ".bn.nc")
@@ -1478,8 +1474,8 @@ def drop_bounds(path: Path, pre: str = "") -> None:
 
 def clean_axes(path: Path, pre: str = "") -> None:
     """Keep only time/lat/lon + the data variable(s): drop singleton dims (height...),
-    scalar ghost coordinates and dangling 'coordinates' attributes; with
-    DROP_BOUNDS (--static, --fill-missing-nn) also the bounds variables."""
+    scalar ghost coordinates, dangling 'coordinates' attributes and the bounds
+    variables with their bnds dimension (CRAI cannot read those)."""
     if dry():
         return
     try:
@@ -1487,8 +1483,7 @@ def clean_axes(path: Path, pre: str = "") -> None:
     except ImportError:
         log("      axis cleanup skipped (netCDF4 not available)", pre)
         return
-    if DROP_BOUNDS:
-        drop_bounds(path, pre)
+    drop_bounds(path, pre)
     try:
         import netCDF4
     except ImportError:
@@ -2003,10 +1998,6 @@ class YearJob:
     def __init__(self, cfg: Cfg, year: int):
         self.c, self.year, self.pre = cfg, year, f"[{year}]"
         self.span: Span | None = None     # --partial-years: complete days of YEAR in the input
-        # worker processes do not inherit main()'s globals (spawn/forkserver): set
-        # the axis-cleanup mode from the config in every job
-        global DROP_BOUNDS
-        DROP_BOUNDS = bool(cfg.static or cfg.fill_nn)
         self._vpdd_conv: dict = {}        # --vpd-from-daily: K/degC conversion per source label
         t = cfg.tmp_dir
         xt = "_dxdn" if cfg.vpd_dxdn else ""     # intermediates with the extra VPDmax/min fields
@@ -3759,8 +3750,6 @@ def parse_args() -> tuple[Cfg, int]:
  
 def main() -> int:
     cfg, max_par = parse_args()
-    global DROP_BOUNDS
-    DROP_BOUNDS = bool(cfg.static or cfg.fill_nn)   # products: time/lat/lon only
     t0 = time.time()
     mk(cfg.out_dir)
     mk(cfg.tmp_dir)
