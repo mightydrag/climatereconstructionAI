@@ -23,7 +23,6 @@ dependencies:
   - scipy
   - scikit-learn
   - ipython
-  - wandb
   - properscoring
   - pytest
   - pip:

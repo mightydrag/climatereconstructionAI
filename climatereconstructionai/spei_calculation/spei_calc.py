@@ -27,7 +27,6 @@ import pandas as pd
 import xarray as xr
 import scipy.stats as sps
 import spei as si
-from IPython import embed
 from tqdm import tqdm
 
 
@@ -71,7 +70,6 @@ def compute_spei_from_surplus(
     time = surplus["time"]
     lats = surplus["latitude"].values
     lons = surplus["longitude"].values
-    n_time = len(time)
 
     # We'll compute one SPEI value per year by summing surplus over the
     # requested month indices within each year (1-based positions). The
@@ -101,7 +99,7 @@ def compute_spei_from_surplus(
     if end_idx < start_idx:
         raise ValueError("month_range end must be >= start")
 
-    selected_months = months_first_year[start_idx - 1 : end_idx]
+    selected_months = months_first_year[start_idx - 1: end_idx]
 
     # Build list of unique years and corresponding timestamp for last month in window
     unique_years = np.unique(years)
@@ -177,8 +175,10 @@ if __name__ == "__main__":
     # ========== CONFIGURATION ==========
     # Edit these variables directly when running the script
 
-    input_file = "/work/bk1318/k202208/crai/hindcast-pp/data/spei/cwb/era5/era5-tamsat_cwb_remapped_invlat.nc"  # Path to input NetCDF file containing surplus (P - PET)
-    output_file = "/work/bk1318/k202208/crai/hindcast-pp/data/spei/era5/cwb/era5-tamsat_spei-exponweib_remapped_invlat.nc"  # Path to output NetCDF file for SPEI
+    input_file = ("/work/bk1318/k202208/crai/hindcast-pp/data/spei/cwb/era5/"
+                  "era5-tamsat_cwb_remapped_invlat.nc")  # input: surplus (P - PET)
+    output_file = ("/work/bk1318/k202208/crai/hindcast-pp/data/spei/era5/cwb/"
+                   "era5-tamsat_spei-exponweib_remapped_invlat.nc")  # output: SPEI
     month_range = (
         1,
         3,

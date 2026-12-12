@@ -1,22 +1,15 @@
-import os
 
 from .utils.evaluation import (
-    infill,
-    get_batch_size,
-    get_xr_dss,
     plot_ensemble_correlation_maps,
     plot_gridwise_correlation,
-    plot_gridwise_rmse,
     plot_ensemble_rmse_maps,
     standardize_longitude,
     crps_ensemble_grid,
 )
+from .utils.evaluation import brier_skill_score_between_ensembles
 import xarray as xr
 import numpy as np
-from IPython import embed
 from . import config as cfg
-from .utils import visualization as vs
-from .utils.evaluation import mae_per_member_grid, brier_skill_score_between_ensembles
 
 
 def evaluate_spei_skill(arg_file=None, prog_func=None):
@@ -70,7 +63,7 @@ def evaluate_spei_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"GT Correlation Member {i+1} LY {cfg.lead_year}",
+            title=f"GT Correlation Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,
@@ -80,7 +73,7 @@ def evaluate_spei_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"Output Correlation Member {i+1} LY {cfg.lead_year}",
+            title=f"Output Correlation Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,

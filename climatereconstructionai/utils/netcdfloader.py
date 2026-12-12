@@ -10,7 +10,8 @@ from torch.utils.data import Dataset, Sampler
 
 from .netcdfchecker import dataset_formatter
 from .local_norm import local_norm_mode, local_normalization, time_months
-from .normalizer import img_normalization, bnd_normalization, is_precip_data_type, precip_log_transform, precip_forward, precip_transform_name
+from .normalizer import (img_normalization, bnd_normalization, is_precip_data_type,
+                         precip_forward, precip_transform_name)
 from .. import config as cfg
 
 
@@ -25,7 +26,7 @@ def load_steadymask(path, mask_names, data_types, device):
             ]
         else:
             steady_mask = load_netcdf(
-                path, mask_names, data_types[-cfg.n_target_data :]
+                path, mask_names, data_types[-cfg.n_target_data:]
             )[0]
         # stack + squeeze ensures that it works with steady masks with one timestep or no timestep
         return torch.stack(
@@ -646,9 +647,9 @@ class NetCDFLoader(Dataset):
             mask_index = self.random.randint(0, sum(self.mask_length) - 1)
             mask_ds_index = 0
             current_index = 0
-            for l in range(len(self.mask_length)):
-                if mask_index > current_index + self.mask_length[l]:
-                    current_index += self.mask_length[l]
+            for li in range(len(self.mask_length)):
+                if mask_index > current_index + self.mask_length[li]:
+                    current_index += self.mask_length[li]
                     mask_ds_index += 1
             mask_index -= current_index
 

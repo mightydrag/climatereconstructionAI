@@ -1,9 +1,5 @@
-import os
 
 from .utils.evaluation import (
-    infill,
-    get_batch_size,
-    get_xr_dss,
     plot_ensemble_correlation_maps,
     plot_gridwise_correlation,
     plot_gridwise_rmse,
@@ -12,7 +8,6 @@ from .utils.evaluation import (
 )
 import xarray as xr
 import numpy as np
-from IPython import embed
 from . import config as cfg
 from .utils import visualization as vs
 
@@ -76,7 +71,7 @@ def evaluate_pp_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"GT Correlation Member {i+1} LY {cfg.lead_year}",
+            title=f"GT Correlation Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,
@@ -86,7 +81,7 @@ def evaluate_pp_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"GT RMSE Member {i+1} LY {cfg.lead_year}",
+            title=f"GT RMSE Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,
@@ -96,7 +91,7 @@ def evaluate_pp_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"Output Correlation Member {i+1} LY {cfg.lead_year}",
+            title=f"Output Correlation Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,
@@ -106,7 +101,7 @@ def evaluate_pp_skill(arg_file=None, prog_func=None):
             ref,
             lat=lats,
             lon=lons,
-            title=f"Output RMSE Member {i+1} LY {cfg.lead_year}",
+            title=f"Output RMSE Member {i + 1} LY {cfg.lead_year}",
             save_path=cfg.evaluation_dirs[0],
             mask=mask,
             plot=False,
@@ -231,7 +226,8 @@ def evaluate_pp_skill(arg_file=None, prog_func=None):
         )
     elif cfg.data_types[0] == "fgco2":
         ds_area = xr.open_dataset(
-            "/work/bk1318/k202208/crai/hindcast-pp/data/co2-flux/hindcasts/MPI-ESM1-2-LR-co2flux-oceanonly-dcppA-hindcast/area-co2-hindcast.nc"
+            "/work/bk1318/k202208/crai/hindcast-pp/data/co2-flux/hindcasts/"
+            "MPI-ESM1-2-LR-co2flux-oceanonly-dcppA-hindcast/area-co2-hindcast.nc"
         )
         area = ds_area.cell_area
         vs.create_ensemble_timeseries(

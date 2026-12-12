@@ -41,6 +41,7 @@ class BernoulliLoss(nn.Module):
 
         return loss_dict
 
+
 class BernoulliLossValid(nn.Module):
     def __init__(self, pos_weight=1.0, threshold=0.0):
         super().__init__()

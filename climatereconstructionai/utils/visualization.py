@@ -1,9 +1,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from IPython import embed
 import cartopy.crs as ccrs
-import cartopy.feature as cfeature
 
 
 def calculate_distributions(
@@ -313,7 +311,7 @@ def create_ensemble_timeseries(
         aggregate: str or tuple, determines spatial aggregation type
             "mean": computes spatial mean (default)
             "sum": computes spatial sum (simple integration)
-            ("area", grid_areas): area-weighted integration, where grid_areas is 
+            ("area", grid_areas): area-weighted integration, where grid_areas is
                 np.ndarray of shape (lat, lon) containing the area of each grid cell
     """
     # Convert to numpy if torch tensor
@@ -375,27 +373,27 @@ def create_ensemble_timeseries(
         gt = gt[
             :,
             :,
-            lat_indices[0] : lat_indices[-1] + 1,
-            lon_indices[0] : lon_indices[-1] + 1,
+            lat_indices[0]: lat_indices[-1] + 1,
+            lon_indices[0]: lon_indices[-1] + 1,
         ]
         output = output[
             :,
             :,
-            lat_indices[0] : lat_indices[-1] + 1,
-            lon_indices[0] : lon_indices[-1] + 1,
+            lat_indices[0]: lat_indices[-1] + 1,
+            lon_indices[0]: lon_indices[-1] + 1,
         ]
         if reference is not None:
             reference = reference[
                 :,
-                lat_indices[0] : lat_indices[-1] + 1,
-                lon_indices[0] : lon_indices[-1] + 1,
+                lat_indices[0]: lat_indices[-1] + 1,
+                lon_indices[0]: lon_indices[-1] + 1,
             ]
-        
+
         # Cut grid_areas if provided
         if grid_areas is not None:
             grid_areas = grid_areas[
-                lat_indices[0] : lat_indices[-1] + 1,
-                lon_indices[0] : lon_indices[-1] + 1,
+                lat_indices[0]: lat_indices[-1] + 1,
+                lon_indices[0]: lon_indices[-1] + 1,
             ]
 
     # Compute spatial aggregation for each ensemble member and timestep
@@ -498,7 +496,8 @@ def create_ensemble_timeseries(
 
     # Update title with RMSE and correlation if available
     if rmse_val is not None and corr_val is not None:
-        fig_title = f"{title} (RMSE: ML: {rmse_val:.2e}, GT: {rmse_gt:.2e}, Corr: ML: {corr_val:.2f}, GT: {corr_gt:.2f})"
+        fig_title = (f"{title} (RMSE: ML: {rmse_val:.2e}, GT: {rmse_gt:.2e}, "
+                     f"Corr: ML: {corr_val:.2f}, GT: {corr_gt:.2f})")
 
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
@@ -630,7 +629,7 @@ def create_example_maps(
                 marker=".",
                 transform=ccrs.PlateCarree(),
             )
-        ax0.set_title(f"GT Member 1 - T{t+1}")
+        ax0.set_title(f"GT Member 1 - T{t + 1}")
         plt.colorbar(im0, ax=ax0, fraction=0.046, pad=0.04)
 
         # Output - First ensemble member
@@ -667,7 +666,7 @@ def create_example_maps(
                 marker=".",
                 transform=ccrs.PlateCarree(),
             )
-        ax1.set_title(f"Output Member 1 - T{t+1}")
+        ax1.set_title(f"Output Member 1 - T{t + 1}")
         plt.colorbar(im1, ax=ax1, fraction=0.046, pad=0.04)
 
         # GT Ensemble Mean
@@ -704,7 +703,7 @@ def create_example_maps(
                 marker=".",
                 transform=ccrs.PlateCarree(),
             )
-        ax2.set_title(f"GT Ens Mean - T{t+1}")
+        ax2.set_title(f"GT Ens Mean - T{t + 1}")
         plt.colorbar(im2, ax=ax2, fraction=0.046, pad=0.04)
 
         # Output Ensemble Mean
@@ -741,7 +740,7 @@ def create_example_maps(
                 marker=".",
                 transform=ccrs.PlateCarree(),
             )
-        ax3.set_title(f"Output Ens Mean - T{t+1}")
+        ax3.set_title(f"Output Ens Mean - T{t + 1}")
         plt.colorbar(im3, ax=ax3, fraction=0.046, pad=0.04)
 
         # Reference (if provided)
@@ -779,7 +778,7 @@ def create_example_maps(
                     marker=".",
                     transform=ccrs.PlateCarree(),
                 )
-            ax4.set_title(f"Reference - T{t+1}")
+            ax4.set_title(f"Reference - T{t + 1}")
             plt.colorbar(im4, ax=ax4, fraction=0.046, pad=0.04)
 
     # Last row: Time means

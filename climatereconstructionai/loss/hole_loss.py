@@ -23,7 +23,7 @@ class HoleLoss(nn.Module):
             mask_ch = torch.unsqueeze(mask[:, channel, :, :], dim=1)
             gt_ch = torch.unsqueeze(gt[:, channel, :, :], dim=1)
             output_ch = torch.unsqueeze(output[:, channel, :, :], dim=1)
-    
+
             if loss_mask is not None:
                 loss_mask_ch = torch.unsqueeze(loss_mask[:, channel, :, :], dim=1)
                 combined_hole_mask_ch = (1 - mask_ch) * loss_mask_ch

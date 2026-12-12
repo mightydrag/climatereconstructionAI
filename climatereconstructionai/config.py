@@ -132,7 +132,7 @@ def set_lambdas():
         lambda_dict["tv"] = 0.1
         lambda_dict["prc"] = 0.05
         lambda_dict["style"] = 10.0
-    
+
     elif loss_criterion == 12:
         # gamma loss on the valid region (e.g. wind speed, humidity)
         lambda_dict["valid"] = 1.0
@@ -200,11 +200,10 @@ def eval_args(parser, arg_file=None, prog_func=None):
     for arg in args_dict:
         globals()[arg] = args_dict[arg]
 
-    global evaluation_dir
     global model_dir
 
-    evaluation_dirs[0] = os.path.join(evaluation_dirs[0],config_name,run_name)
-    model_dir = f"{model_dir}/{config_name}/{run_name}/ckpt" # this needs to commented out to make the demo work
+    evaluation_dirs[0] = os.path.join(evaluation_dirs[0], config_name, run_name)
+    model_dir = f"{model_dir}/{config_name}/{run_name}/ckpt"  # this needs to commented out to make the demo work
 
     if not os.path.exists(evaluation_dirs[0]):
         os.makedirs(evaluation_dirs[0])
@@ -246,7 +245,6 @@ def global_args(parser, arg_file=None, prog_func=None):
         skip_layers = 0
     else:
         skip_layers = 1
-
 
     global recurrent_steps
     global n_recurrent_steps
@@ -344,7 +342,7 @@ def global_args(parser, arg_file=None, prog_func=None):
     global log_dir
     global snapshot_dir
 
-    log_dir = os.path.join(log_dir,f"{config_name}/{run_name}")
+    log_dir = os.path.join(log_dir, f"{config_name}/{run_name}")
     snapshot_dir = os.path.join(snapshot_dir, f"{config_name}/{run_name}")
 
     if not os.path.exists(snapshot_dir):
@@ -378,7 +376,8 @@ def set_common_args():
     arg_parser.add_argument(
         "--xrdss-paths",
         type=str_list,
-        default="../data/input-goratz/original_files/anomalies-thetao/thetao_Omon_MPI-ESM-LR_asSEIKERAf_r10i8p4_195801-202010_anomalies.nc",
+        default="../data/input-goratz/original_files/anomalies-thetao/"
+                "thetao_Omon_MPI-ESM-LR_asSEIKERAf_r10i8p4_195801-202010_anomalies.nc",
         help="File with dimensions for the output files",
     )
     arg_parser.add_argument(
@@ -473,7 +472,9 @@ def set_common_args():
         "--steady-masks",
         type=str_list,
         default=None,
-        help="Comma separated list of netCDF files containing a single mask to be applied to all timesteps. The number of steady-masks must be the same as out-channels",
+        help="Comma separated list of netCDF files containing a single mask to be "
+        "applied to all timesteps. The number of steady-masks must be the same "
+        "as out-channels",
     )
     arg_parser.add_argument(
         "--loop-random-seed",

@@ -23,11 +23,8 @@ os.environ["OMP_NUM_THREADS"] = "1"
 import numpy as np
 import pandas as pd
 import xarray as xr
-import scipy.stats as sps
-import spei as si
 from tqdm import tqdm
 from pet import pet
-from IPython import embed
 import argparse
 
 
@@ -289,7 +286,7 @@ if __name__ == "__main__":
         data_path
         + f"hindcasts/t2m/full-values/dwd-hindcast_t2m_{lead_year}-{lead_year}.nc"
     )
-    output_path = f"/work/bk1318/k202208/crai/hindcast-pp/data/spei/cwb/"
+    output_path = "/work/bk1318/k202208/crai/hindcast-pp/data/spei/cwb/"
 
     # Create output directory if it doesn't exist
     if not os.path.exists(output_path):
@@ -297,7 +294,7 @@ if __name__ == "__main__":
 
     # Define output file
     hc_output_file = output_path + f"dwd-hindcast_cwb_ly{lead_year}.nc"
-    ref_output_file = output_path + f"era5-tamsat_cwb_ly.nc"
+    ref_output_file = output_path + "era5-tamsat_cwb_ly.nc"
 
     print(
         f"Computing CWB for all ensemble members (lead year {lead_year}), data type: {data_type}"
