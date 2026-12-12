@@ -188,7 +188,7 @@ class _AutoKeys(dict):
 
 
 def parse_keys(spec):
-    """'2t=t2m,z=geopot500' -> {'2t': 't2m', 'z': 'geopot500'}; 'auto' -> from the
+    """'2t=t2m,z500=z500' -> {'2t': 't2m', 'z500': 'z500'}; 'auto' -> from the
     variable table (2t -> t2m, msl -> mslp, ...; unknown names stay as they are)."""
     if spec is not None and spec.strip() == "auto":
         return _AutoKeys()
@@ -551,7 +551,7 @@ def main(argv=None):
                              "'auto' (default) takes it from "
                              "climatereconstructionai/variables.py (2t -> t2m, "
                              "msl -> mslp, ...; other names stay as they are), or "
-                             "explicit VAR=KEY pairs, e.g. 2t=t2m,z=geopot500")
+                             "explicit VAR=KEY pairs, e.g. 2t=t2m,z500=z500")
         sp.add_argument("--vars", required=vars_required,
                         help="comma separated MOD_NAME[:REF_NAME]; folder keys of "
                              "climatereconstructionai/variables.py are accepted "
