@@ -287,6 +287,9 @@ TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi",
 
 # ---- shared settings of the new-domain experiments (section 3, "new domains") ----
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
+# dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
+# those files against it instead of regridding them to the 0.1 deg format
+LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mult_file"}
 # Statics of the experiments on NEW_BOXES: the versions without missing values
 # over sea, i.e. the same variables with another processing tag (exp() sets
 # them as per-variable overrides); older runs keep their land-masked files.
@@ -385,6 +388,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         # fusion stream; coarse fusion inputs are not supported with attention
         model.update(n_highres_inputs=len(static), attention=False,
                      fusion_resize="bilinear", time_encoding_entry=len(static))
+        if box in LOWRES_DATASET:
+            model["lowres_dataset_name"] = LOWRES_DATASET[box]
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
@@ -1144,10 +1149,12 @@ def check_dataset_names(run_configs):
     else:
         return
     for key, cfg in run_configs.items():
-        ds = model_params(cfg)["dataset_name"]
-        if ds not in known:
-            print(f"WARNING [{key}]: dataset_name '{ds}' is not defined in {f} "
-                  f"-- add its grid there before training")
+        m = model_params(cfg)
+        for flag in ("dataset_name", "lowres_dataset_name"):
+            ds = m.get(flag)
+            if ds is not None and ds not in known:
+                print(f"WARNING [{key}]: {flag} '{ds}' is not defined in {f} "
+                      f"-- add its grid there before training")
  
  
 # ---- JSON file lists ----

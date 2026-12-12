@@ -32,6 +32,29 @@ def reformat_dataset(ds1, ds2, data_type, format_name=None):
     return ds2
 
 
+def _file_format(ds, data_type):
+    """Format a file is checked against: --lowres-dataset-name if the file's
+    grid spacing matches it (and not the main format's), else --dataset-name.
+    Lets coarse native inputs keep their grid in mixed-resolution runs."""
+    low = getattr(cfg, "lowres_dataset_format", None)
+    main = cfg.dataset_format
+    if not low:
+        return main
+    try:
+        steps = []
+        for i in range(2):
+            coord = low["axes"][i + 1]
+            vals = ds[data_type][coord].values
+            if vals.size < 2:
+                return main
+            steps.append(abs(float(vals[1] - vals[0])))
+    except (KeyError, IndexError, TypeError):
+        return main
+    def same(fmt):
+        return all(abs(steps[i] - abs(float(fmt["step"][i]))) < 1e-6 for i in range(2))
+    return low if same(low) and not same(main) else main
+
+
 def dataset_formatter(ds, data_type, basename):
     # Check and format dataset to match the targeted dataset format. Squeeze first in case of empty dimensions
     ds[data_type] = ds[data_type].squeeze()
@@ -41,9 +64,10 @@ def dataset_formatter(ds, data_type, basename):
         )
 
     if cfg.dataset_name is not None:
+        fmt = _file_format(ds, data_type)
 
         ds_dims = list(ds[data_type].dims)
-        ndims = len(cfg.dataset_format["dimensions"])
+        ndims = len(fmt["dimensions"])
 
         if ndims != len(ds_dims):
             raise ValueError(
@@ -53,23 +77,23 @@ def dataset_formatter(ds, data_type, basename):
             )
 
         for i in range(ndims):
-            if cfg.dataset_format["dimensions"][i] != ds_dims[i]:
+            if fmt["dimensions"][i] != ds_dims[i]:
                 raise ValueError(
                     "Inconsistent dimensions in {}."
                     "\nThe input file should contain: {}. {} is not {}".format(
                         basename,
-                        cfg.dataset_format["dimensions"],
+                        fmt["dimensions"],
                         ds_dims[i],
-                        cfg.dataset_format["dimensions"][i],
+                        fmt["dimensions"][i],
                     )
                 )
 
-        ds[data_type] = ds[data_type].transpose(*cfg.dataset_format["axes"])
+        ds[data_type] = ds[data_type].transpose(*fmt["axes"])
 
         step = []
         regrid = False
         for i in range(2):
-            coordinate = cfg.dataset_format["axes"][i + 1]
+            coordinate = fmt["axes"][i + 1]
 
             step.append(np.unique(np.round(np.gradient(ds[data_type][coordinate].values),10)))
             if len(step[i]) != 1:
@@ -77,7 +101,7 @@ def dataset_formatter(ds, data_type, basename):
                     "The {} grid is not uniform in {}.".format(coordinate, basename)
                 )
 
-            extent = cfg.dataset_format["grid"][i][1] - cfg.dataset_format["grid"][i][0]
+            extent = fmt["grid"][i][1] - fmt["grid"][i][0]
             diff = abs(
                 ds[data_type][coordinate].values[-1]
                 - ds[data_type][coordinate].values[0]
@@ -98,8 +122,8 @@ def dataset_formatter(ds, data_type, basename):
                     )
                 )
 
-            if step[i] != cfg.dataset_format["step"][i]:
-                step[i] = cfg.dataset_format["step"][i]
+            if step[i] != fmt["step"][i]:
+                step[i] = fmt["step"][i]
                 logging.warning(
                     "The {} step does not match the targeted dataset in {}.".format(
                         coordinate, basename
@@ -115,15 +139,15 @@ def dataset_formatter(ds, data_type, basename):
             )
             grid = xr.Dataset(
                 {
-                    cfg.dataset_format["axes"][1]: (
-                        [cfg.dataset_format["axes"][1]],
-                        xe.util._grid_1d(*cfg.dataset_format["grid"][0][:2], step[0])[
+                    fmt["axes"][1]: (
+                        [fmt["axes"][1]],
+                        xe.util._grid_1d(*fmt["grid"][0][:2], step[0])[
                             0
                         ],
                     ),
-                    cfg.dataset_format["axes"][2]: (
-                        [cfg.dataset_format["axes"][2]],
-                        xe.util._grid_1d(*cfg.dataset_format["grid"][1][:2], step[1])[
+                    fmt["axes"][2]: (
+                        [fmt["axes"][2]],
+                        xe.util._grid_1d(*fmt["grid"][1][:2], step[1])[
                             0
                         ],
                     ),

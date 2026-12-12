@@ -463,5 +463,75 @@
             ],
             "RdBu_r"
         ]
+    },
+    "cerra_ger16_2_mult_file": {
+        "dimensions": [
+            "time",
+            "lat",
+            "lon"
+        ],
+        "axes": [
+            "time",
+            "lat",
+            "lon"
+        ],
+        "grid": [
+            [
+                43.0,
+                59.0,
+                2.0
+            ],
+            [
+                2.0,
+                18.0,
+                2.0
+            ]
+        ],
+        "step": [
+            2.0,
+            2.0
+        ],
+        "scale": [
+            [
+                -3,
+                3
+            ],
+            "RdBu_r"
+        ]
+    },
+    "cerra_ger32_2_mult_file": {
+        "dimensions": [
+            "time",
+            "lat",
+            "lon"
+        ],
+        "axes": [
+            "time",
+            "lat",
+            "lon"
+        ],
+        "grid": [
+            [
+                35.0,
+                67.0,
+                2.0
+            ],
+            [
+                -6.0,
+                26.0,
+                2.0
+            ]
+        ],
+        "step": [
+            2.0,
+            2.0
+        ],
+        "scale": [
+            [
+                -3,
+                3
+            ],
+            "RdBu_r"
+        ]
     }
 }
