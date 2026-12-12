@@ -299,6 +299,12 @@ STATIC_OTHER_NEW_BOXES = {"orography": "remapcon", "vwp": "remapcon_nnfill",
                           "vtso": "remapcon_nnfill",
                           **{k: "remapcon" for k in ("dz", "slope", "aspect_sin",
                                                      "aspect_cos", "tpi", "coast_dist")}}
+# Time-varying fields with missing values over sea, as inputs or targets on
+# NEW_BOXES: the nearest-filled products (--fill-missing-nn). CRAI turns NaN
+# into 0 before normalising, which an input with all-ones masks would read as
+# data (rzwc 0 = bone-dry soil along every coast); targets lose the sea to the
+# land-based steady mask anyway, so both use the same filled product.
+DYNAMIC_OTHER_NEW_BOXES = {"rzwc": "remapcon_s1bil_nnfill"}
 # asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
@@ -402,6 +408,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     if box in NEW_BOXES:
         other_vars.update({v: STATIC_OTHER_NEW_BOXES[v] for v in static
                            if v in STATIC_OTHER_NEW_BOXES})
+        other_vars.update({v: DYNAMIC_OTHER_NEW_BOXES[v] for v in [*inputs, *targets]
+                           if v in DYNAMIC_OTHER_NEW_BOXES})
     if other_vars:
         cfg["other_vars"] = other_vars
     if replicas and int(replicas) > 1:

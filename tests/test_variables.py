@@ -60,7 +60,7 @@ def test_soil_column_expr():
         V.soil_column_expr("m", "x", 0.0)
     rz = V.mpi_daily()["rzwc"]
     assert rz["mpi"] == "mrsol" and rz["table"] == "Eday" and rz["reduce_dim"]
-    assert rz["ops"] == ["-expr," + V.soil_column_expr("mrsol", "vsw", 1.0)]
+    assert rz["ops"] == ["-setmisstonn", "-expr," + V.soil_column_expr("mrsol", "vsw", 1.0)]
     assert rz["renamed_by_ops"] and rz["units"] == "m3 m-3"
     assert V.VARIABLES["rzwc"]["qdm"] == "add"
 
@@ -171,3 +171,16 @@ def test_statics_of_the_new_boxes():
     assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
     old = E["tp-ger-daily-hurdle-asym"]
     assert "orography" not in old.get("other_vars", {}) and "dz" not in old.get("other_vars", {})
+
+
+def test_rzwc_filled_on_the_new_boxes():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    g = runpy.run_path(os.path.join(root, "notebooks", "cerra_experiment_config.py"),
+                       run_name="cfg")
+    E = g["EXPERIMENTS"]
+    assert E["rzwc-ger16-daily-agg-boxland"]["other_vars"]["rzwc"] == "remapcon_s1bil_nnfill"
+    assert g["d01_other"]("remapcon_s1bil_nnfill") == "remapcon_s1bil_d01_nnfill"
+    old = [c for k, c in E.items() if "rzwc" in c["input_vars"] + c["target"]
+           and c.get("box") not in g["NEW_BOXES"]]
+    assert old and all(c.get("other_vars", {}).get("rzwc") == "remapcon_s1bil_land_thr0.5"
+                       for c in old)
