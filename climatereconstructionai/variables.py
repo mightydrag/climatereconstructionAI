@@ -165,6 +165,14 @@ VARIABLES = {
                  mpi=dict(var="ua", table="day", level=70000)),
     "t700": dict(short="t700", other="remapcon_d01", qdm="add",
                  mpi=dict(var="ta", table="day", level=70000)),
+    "rh500": dict(short="rh500", other="remapcon_d01", qdm="add",
+                  mpi=dict(var="hur", table="day", level=50000)),
+    "v500": dict(short="v500", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="va", table="day", level=50000)),
+    "u500": dict(short="u500", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="ua", table="day", level=50000)),
+    "t500": dict(short="t500", other="remapcon_d01", qdm="add",
+                 mpi=dict(var="ta", table="day", level=50000)),
     # specific humidity [kg kg-1]: CERRA has no q on pressure levels, so the
     # training predictor comes from ERA5 (pre_process_era5.py q --level 850);
     # positive and skewed -> multiplicative QDM against MPI hus
@@ -189,10 +197,13 @@ VARIABLES = {
     "q850_lead1": dict(short="q850_lead1", qdm="mul", lag=dict(base="q850", days=-1),
                        era5=dict(var="q_lead1", level=850)),
     # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
-    "geopot700": dict(short="z700", qdm="add",
+    "z850": dict(short="z850", qdm="add",
+                      mpi=dict(var="zg", table="day", level=85000,
+                    ops=["-mulc,{}".format(G)], units="m2 s-2")),
+    "z700": dict(short="z700", qdm="add",
                       mpi=dict(var="zg", table="day", level=70000,
                                ops=["-mulc,{}".format(G)], units="m2 s-2")),
-    "geopot500": dict(short="z", qdm="add",
+    "z500": dict(short="z500", qdm="add",
                       mpi=dict(var="zg", table="day", level=50000,
                                ops=["-mulc,{}".format(G)], units="m2 s-2")),
     # ---- residual targets (2a_grid_change_cerra_ger.py, RESIDUAL_VARS) ----------
@@ -248,12 +259,14 @@ ERA5_TWINS = {
     "v":        dict(var="10v", **_S),                   # 10v
     "tp":       dict(var="tp", prefix="day", **_S),      # tp --stat sum  (mm/day, as CERRA)
     # pressure levels
-    "t850": dict(var="t", level=850), "t700": dict(var="t", level=700),    # t --level 850|700
-    "rh850": dict(var="r", level=850), "rh700": dict(var="r", level=700),  # r --level ...
-    "u850": dict(var="u", level=850), "u700": dict(var="u", level=700),    # u --level ...
-    "v850": dict(var="v", level=850), "v700": dict(var="v", level=700),    # v --level ...
-    "geopot700": dict(var="z", level=700),               # z --level 700  (m2 s-2, as CERRA)
-    "geopot500": dict(var="z", level=500),               # z --level 500
+    "t850": dict(var="t", level=850), "t700": dict(var="t", level=700), "t500": dict(var="t", level=500),   # t --level 850|700
+    "rh850": dict(var="r", level=850), "rh700": dict(var="r", level=700), "rh500": dict(var="r", level=500), # r --level ...
+    "q850": dict(var="q", level=850), "q700": dict(var="q", level=700), "q500": dict(var="q", level=500), # r --level ...
+    "u850": dict(var="u", level=850), "u700": dict(var="u", level=700),  "u500": dict(var="u", level=500),  # u --level ...
+    "v850": dict(var="v", level=850), "v700": dict(var="v", level=700), "v500": dict(var="v", level=500),   # v --level ...
+    "z850": dict(var="z", level=850),
+    "z700": dict(var="z", level=700),               # z --level 700  (m2 s-2, as CERRA)
+    "z500": dict(var="z", level=500),               # z --level 500
     # next-day predictors: shift_daily.py --days -1 on the products above
     "rh850_lead1": dict(var="r_lead1", level=850),
     "u850_lead1": dict(var="u_lead1", level=850),
