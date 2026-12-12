@@ -202,10 +202,16 @@ ERA5_VARS = [
     "u850_era5", "u700_era5", "u500_era5",
     "v850_era5", "v700_era5", "v500_era5",
     "z850_era5", "z700_era5", "z500_era5",
+    # root-zone soil water (rzwc-*-aggtd-*-era5): coarse ERA5 rzwc and the
+    # rolling windows of input/slurm-scripts/roll_daily.py
+    "rzwc_era5",
+    "tp_7dsum_era5",
     "tp_10dsum_era5",
     "tp_30dsum_era5",
     "tp_90dsum_era5",
-    #"t2m_10dmean",
+    "t2max_10dmean_era5", "t2max_30dmean_era5",
+    "dewpoint_10dmean_era5", "dewpoint_30dmean_era5",
+    #"t2m_10dmean_era5",
 ]
 # BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
 

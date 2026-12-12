@@ -109,6 +109,17 @@ VARIABLES = {
                       rolling=dict(base="tp", stat="sum", days=90)),
     "t2m_30dmean": dict(short="2t_30dmean", qdm="add",
                         rolling=dict(base="t2m", stat="mean", days=30)),
+    # evaporative demand of the root zone: Tmax and dew point means (the two
+    # ingredients of VPD; each has a single daily MPI source, VPD itself has none)
+    # (CERRA: t2max / dewpoint --ndays 10,30; ERA5: input/slurm-scripts/roll_daily.py)
+    "t2max_10dmean": dict(short="2tmax_10dmean", qdm="add",
+                          rolling=dict(base="t2max", stat="mean", days=10)),
+    "t2max_30dmean": dict(short="2tmax_30dmean", qdm="add",
+                          rolling=dict(base="t2max", stat="mean", days=30)),
+    "dewpoint_10dmean": dict(short="dewpoint_10dmean", qdm="add",
+                             rolling=dict(base="dewpoint", stat="mean", days=10)),
+    "dewpoint_30dmean": dict(short="dewpoint_30dmean", qdm="add",
+                             rolling=dict(base="dewpoint", stat="mean", days=30)),
     # CERRA tp relabeled to the START of its accumulation window: CERRA stamps the
     # 24 h total 06 UTC d-1 -> 06 UTC d with its END (d); tp_startday(d) is the total
     # 06 UTC d -> 06 UTC d+1, i.e. 18 h of calendar day d (the 1-day shift /
@@ -272,18 +283,36 @@ ERA5_TWINS = {
     "u850_lead1": dict(var="u_lead1", level=850),
     "v850_lead1": dict(var="v_lead1", level=850),
     "mslp_lead1": dict(var="msl_lead1", **_S),
-    # rolling means/sums: pre_process_era5.py --roll N (trailing N-day
-    # runmean/runsum, product id gets _rNd: era5_dm_r10d_2t_... / era5_day_r30d_tp_...)
-    "t2m_10dmean":   dict(var="2t", prefix="dm_r10d", **_S),
-    "t2m_30dmean":   dict(var="2t", prefix="dm_r30d", **_S),
-    "tp_7dsum":      dict(var="tp", prefix="day_r7d", **_S),
-    "tp_30dsum":     dict(var="tp", prefix="day_r30d", **_S),
-    "tp_90dsum":     dict(var="tp", prefix="day_r90d", **_S),
+    # root-zone (0-1 m) soil water: pre_process_era5.py rzwc --land-only
+    # (0.07 swvl1 + 0.21 swvl2 + 0.72 swvl3, m3 m-3; cells without land stay
+    # missing, as in the CERRA and MPI-GE rzwc)
+    "rzwc":     dict(var="rzwc", tag="remapcon_land"),
+    # rolling means/sums: input/slurm-scripts/roll_daily.py on the daily products
+    # above (trailing N-day window across year boundaries, 365 steps per year,
+    # field <field>_<N>d<op>), e.g.
+    #   roll_daily.py --op sum --windows 7,30,90 --src $E/tp/era5_day_tp_{year}_<sfx>.nc
+    #       --dst $E/tp_{lab}/era5_day_tp_{lab}_{year}_<sfx>.nc
+    # (not pre_process_era5.py --roll: per year only, the first N-1 days are missing)
+    "t2m_10dmean":      dict(var="2t_10dmean", **_S),
+    "t2m_30dmean":      dict(var="2t_30dmean", **_S),
+    "t2max_10dmean":    dict(var="t2max_10dmean", prefix="day", **_S),
+    "t2max_30dmean":    dict(var="t2max_30dmean", prefix="day", **_S),
+    "dewpoint_10dmean": dict(var="2d_10dmean", **_S),
+    "dewpoint_30dmean": dict(var="2d_30dmean", **_S),
+    "tp_7dsum":         dict(var="tp_7dsum", prefix="day", **_S),
+    "tp_10dsum":        dict(var="tp_10dsum", prefix="day", **_S),
+    "tp_30dsum":        dict(var="tp_30dsum", prefix="day", **_S),
+    "tp_90dsum":        dict(var="tp_90dsum", prefix="day", **_S),
 }
 for _k, _e in ERA5_TWINS.items():
     _v = VARIABLES[_k]
+    _m = _v.get("mpi")
+    if _m and _m.get("renamed_by_ops"):
+        # the ops name the field after the CERRA short name (e.g. rzwc: expr
+        # "vsw=..."); the twin is renamed to <short>_era5 after the ops instead
+        _m = {f: x for f, x in _m.items() if f != "renamed_by_ops"}
     VARIABLES[_k + "_era5"] = dict(short=_v["short"] + "_era5", qdm=_v["qdm"],
-                                   mpi=_v.get("mpi"), era5=_e,
+                                   mpi=_m, era5=_e,
                                    **({"lag": _v["lag"]} if _v.get("lag") else {}),
                                    **({"rolling": _v["rolling"]} if _v.get("rolling") else {}))
 

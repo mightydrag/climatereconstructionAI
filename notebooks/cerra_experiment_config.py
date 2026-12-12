@@ -319,6 +319,11 @@ UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700"
 # "rolling" entries in variables.py)
 RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
+# the same memory with the evaporative demand as Tmax and dew point means (the
+# ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
+# (ERA5: input/slurm-scripts/roll_daily.py, CERRA: t2max / dewpoint --ndays 10,30)
+RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
+               "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
 # d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
 # the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
@@ -529,6 +534,24 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
+    # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD); run with ERA5
+    # predictors as the -era5 versions below (ERA5_OF). Ablations: without the
+    # coarse rzwc, and the coarse rzwc as a monthly local anomaly (--local-norm
+    # on that channel only), which transfers better between land models (ERA5
+    # HTESSEL in training, JSBACH in MPI-GE) than absolute soil water
+    **{f"rzwc-{bx}-daily-aggtd-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    **{f"rzwc-{bx}-daily-aggtd-norzwc-boxland":
+        exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    **{f"rzwc-{bx}-daily-aggtd-rzwclocal-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland",
+            local_norm="monthly", local_norm_types=["vsw"])
+       for bx in NEW_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
     # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
     # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
@@ -725,10 +748,18 @@ EXPERIMENTS = {
 # ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
 # The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
 # variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
-# rzwc has no ERA5 version: its rolling inputs have no ERA5 twins yet.
+# rzwc: the RZWC_AGG_TD runs (every input has an ERA5 twin; the RH mean of
+# RZWC_AGG has none, so the older rzwc runs stay CERRA-only).
 def era5_version(cfg):
-    """Copy of an experiment whose inputs are their ERA5 twins."""
-    return dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+    """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
+    (input short names) follow the twins' short names (vsw -> vsw_era5)."""
+    out = dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+    lnt = cfg.get("model", {}).get("local_norm_types")
+    if lnt:
+        keys = [_VARTAB.key_of(s) for s in lnt]
+        out["model"] = dict(cfg["model"], local_norm_types=[
+            _VARTAB.short_of(k) for k in era5_twin(keys)])
+    return out
 
 
 ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
@@ -741,6 +772,10 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    # root-zone soil water: coarse ERA5 rzwc (0-1 m) + ERA5 rolling windows
+    "rzwc-{bx}-daily-aggtd-boxland",
+    "rzwc-{bx}-daily-aggtd-norzwc-boxland",
+    "rzwc-{bx}-daily-aggtd-rzwclocal-boxland",
 )]
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
 

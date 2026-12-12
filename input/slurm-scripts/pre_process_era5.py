@@ -208,7 +208,12 @@ OPTIONS
                            N-day window: -runmean,N for --stat mean, -runsum,N for
                            --stat sum (CERRA rolling style, e.g. tp_10dsum).
                            Product files get a _rNd suffix (era5_dm_r10d_*) and hold
-                           365-N+1 timesteps (Feb 29 removed as usual).
+                           365-N+1 timesteps (Feb 29 removed as usual): the window
+                           does NOT reach into the previous year, the first N-1
+                           days of every year are missing. For model inputs use
+                           input/slurm-scripts/roll_daily.py on the daily products
+                           instead (365 steps, windows across Jan 1; these are the
+                           files of the rolling <key>_era5 twins in variables.py).
     --stat mean (default): channel 'pr' in kg m-2 s-1 = daily MEAN total
     precipitation flux over the 00-00 UTC calendar day (MPI-ESM / CMIP pr).
     --stat sum: channel 'tp' in mm (= kg m-2) = daily TOTAL, 00-00 UTC,
@@ -1689,7 +1694,8 @@ def parse_args() -> tuple:
     ap.add_argument("--roll", type=int, default=0, metavar="N",
                     help="also aggregate the daily product over a trailing N-day "
                          "window (runmean/runsum, CERRA rolling style, e.g. tp_10dsum); "
-                         "only with --stat mean|sum; product id gets a _rNd suffix")
+                         "only with --stat mean|sum; product id gets a _rNd suffix. Per "
+                         "year only (365-N+1 steps); model inputs: roll_daily.py")
     ap.add_argument("--stat", choices=STATS, default="mean",
                     help="daily statistic (default mean); max|min|sum read hourly "
                          "data; channel name e.g. 2t + max -> t2max")
@@ -1769,6 +1775,10 @@ def parse_args() -> tuple:
         die(f"invalid --roll {a.roll} (days; >= 2, or 0 = off)")
     if a.roll and a.stat not in ("mean", "sum"):
         die(f"--roll {a.roll} needs --stat mean|sum (got {a.stat})")
+    if a.roll:
+        log(f"WARN: --roll {a.roll} windows stay inside each year (365-{a.roll}+1 steps, "
+            "the first days of every year missing); for model inputs use "
+            "input/slurm-scripts/roll_daily.py on the daily products")
     if a.interval and (a.interval < MIN_RES_H or a.interval > 24 or 24 % a.interval):
         die(f"invalid --interval {a.interval} (hours; minimum {MIN_RES_H} "
              "(minimum output resolution), must divide 24)")
