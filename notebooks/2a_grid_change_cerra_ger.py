@@ -123,11 +123,19 @@ STATIC_VARS = {}
 REG = "_ger"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
-# steady (loss) masks written per variable, {suffix: use Germany polygon}:
+# steady (loss) masks written per variable, {suffix: region}; region is
+#   True                     land inside / touching the Germany border polygon
+#   False                    all land of the box
+#   (lon0, lon1, lat0, lat1) land inside this sub-box only (cell centres within
+#                            the bounds), e.g. a 12.8 x 12.8 deg core = 128 x 128
+#                            cells at 0.1 deg
 #   ""         cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc          land in Germany
 #   "_boxland" cerra_dm_{var}{REG}_boxland_steady_mask{HIGH_RES}.nc  all land of the box
-# (cerra_experiment_config: steady_region="" / "boxland"); both apply orog <= OROG_MAX_M
-STEADY_REGIONS = {"": True, "_boxland": False}
+#   "_land128" cerra_dm_{var}{REG}_land128_steady_mask{HIGH_RES}.nc  land of the 12.8 deg core
+# (cerra_experiment_config: steady_region="" / "boxland" / "land128"); all apply
+# land (land-sea mask >= THRESHOLD) and orog <= OROG_MAX_M
+# 12.8 x 12.8 deg around the centre of ger16 / ger32 (10E, 51N): 3.6-16.4E, 44.6-57.4N
+STEADY_REGIONS = {"": True, "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.4)}
 ADD_SFX = "_remapcon_land_thr0.5"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     "rzwc": "_remapcon_s1bil_land_thr0.5",
@@ -156,6 +164,16 @@ STATIC_ADD_SFX = "_remapcon_land_thr0.5"
 D01 = None
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
 OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
+# Land of the steady (loss) masks: from the land-sea mask (land fraction >=
+# THRESHOLD), independent of how the target was processed -- targets without a
+# land mask (tp, tp_startday) or with filled sea have no missing values to tell
+# land from sea. False: old behaviour (cells where the target has data).
+STEADY_LAND_FROM_LSM = True
+STEADY_LSM_SFX = "_remapcon"            # land_sea_mask: processed without --land-only
+# elevation of the cut: the unmasked orography (processed without --land-only,
+# tag remapcon) if it exists, else the land-masked one
+STEADY_OROG = (("orog", "orography", "_remapcon"),
+               ("orog", "orography", STATIC_ADD_SFX))
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
 
 GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (first use downloads)
@@ -431,15 +449,43 @@ def ensure_filled_steady(var, var_file, year, original_data=None):
         return _FILLED_STEADY[var]
     if original_data is None:
         original_data = open_filled_hr(var, var_file, year)
-    land2d = original_data.notnull().any(dim="time").astype("int8")
-    orog = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
+    has_data = original_data.notnull().any(dim="time").astype("int8")
+    if STEADY_LAND_FROM_LSM:
+        lsm = load_static("lsm", "land_sea_mask",
+                          sfx=f"{sfx_d01(STEADY_LSM_SFX)}{REG}{HIGH_RES}")
+        check_same_grid(lsm, has_data, "HR land-sea mask vs HR data")
+        # land by the mask, and only where the target exists (a land-masked target
+        # with a slightly different coast must not put missing cells in the loss)
+        land2d = ((lsm >= THRESHOLD) & (has_data == 1)).astype("int8")
+    else:
+        land2d = has_data
+    orog = None
+    for ovar, oname, osfx in STEADY_OROG:
+        try:
+            orog = load_static(ovar, oname, sfx=f"{sfx_d01(osfx)}{REG}{HIGH_RES}")
+            break
+        except (FileNotFoundError, OSError):
+            continue
+    if orog is None:
+        raise FileNotFoundError("no orography for the elevation cut of the steady mask "
+                                f"(tried {[o[1] for o in STEADY_OROG]})")
     check_same_grid(orog, land2d, "HR orography vs HR data")
+    # NaN orography (sea of a land-masked file) compares False -> 0
     land2d = land2d.where(orog <= OROG_MAX_M, 0)
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
     default = None
-    for sfx, use_polygon in STEADY_REGIONS.items():
+    for sfx, region in STEADY_REGIONS.items():
         steady2d = land2d
-        if use_polygon:
+        if isinstance(region, (tuple, list)):
+            lon0, lon1, lat0, lat1 = region
+            inside = ((land2d.lon >= lon0) & (land2d.lon <= lon1)
+                      & (land2d.lat >= lat0) & (land2d.lat <= lat1))
+            if not bool(inside.any()):
+                print(f"WARNING: steady region {sfx} {region} lies outside the {REG} box "
+                      "-- skipped")
+                continue
+            steady2d = steady2d.where(inside, 0)
+        elif region:
             steady2d = steady2d.where(germany_polygon_mask(land2d.lat.values,
                                                            land2d.lon.values), 0)
         steady2d = steady2d.astype("int8").load()

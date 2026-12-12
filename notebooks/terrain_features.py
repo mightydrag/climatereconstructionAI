@@ -66,10 +66,10 @@ def coarse_on_fine(coarse, lat_f, lon_f):
         c = c.isel(time=0, drop=True)
     vals = nearest_fill(c.transpose(lat_n, lon_n).values.astype("f8"))
     clat, clon = c[lat_n].values, c[lon_n].values
-    clon = np.where(clon > 180, clon - 360, clon)
-    lon_f = np.where(lon_f > 180, lon_f - 360, lon_f)
     iy = np.abs(clat[:, None] - lat_f[None, :]).argmin(axis=0)
-    ix = np.abs(clon[:, None] - lon_f[None, :]).argmin(axis=0)
+    # longitude difference wrapped to [-180, 180): correct across the dateline
+    dlon = (clon[:, None] - np.asarray(lon_f)[None, :] + 180.0) % 360.0 - 180.0
+    ix = np.abs(dlon).argmin(axis=0)
     return vals[iy[:, None], ix[None, :]]
 
 
@@ -92,10 +92,14 @@ def main():
     ap.add_argument("--tpi-radius-km", type=float, default=50.0)
     ap.add_argument("--coast-cap-km", type=float, default=500.0)
     ap.add_argument("--keys", default="dz,slope,aspect_sin,aspect_cos,tpi,coast_dist")
+    ap.add_argument("--name-suffix", default="",
+                    help="appended to every field, folder and file name, e.g. _full -> "
+                         "{base}/dz_full/cerra_dm_dz_full_..., field dz_full (the keys of the "
+                         "unmasked statics of the ger16/ger32 experiments)")
     a = ap.parse_args()
 
-    ds = xr.open_dataset(a.orog)
-    orog = ds[a.orog_var]
+    with xr.open_dataset(a.orog) as ds:
+        orog = ds[a.orog_var].load()
     lat_n, lon_n = spatial_names(orog)
     o2d = orog.isel(time=0, drop=True) if "time" in orog.dims else orog
     o2d = o2d.squeeze().transpose(lat_n, lon_n)
@@ -121,42 +125,54 @@ def main():
     feats["aspect_sin"] = np.sin(azimuth)
     feats["aspect_cos"] = np.cos(azimuth)
 
-    coarse = xr.open_dataset(a.coarse)[a.coarse_var or a.orog_var]
+    with xr.open_dataset(a.coarse) as cds:
+        coarse = cds[a.coarse_var or a.orog_var].load()
     feats["dz"] = z - coarse_on_fine(coarse, lat, lon)
 
-    r = max(1, int(round(a.tpi_radius_km / dy_km)))
-    win = 2 * r + 1
+    # TPI window ~ (2 R) x (2 R) km: radius in cells per axis, from the absolute
+    # spacings (dy_km is negative for a descending latitude axis); east-west from
+    # the domain-mean spacing
+    dx_mean = float(np.mean(dx_km))
+    ry = max(1, int(round(a.tpi_radius_km / abs(dy_km))))
+    rx = max(1, int(round(a.tpi_radius_km / dx_mean)))
+    win = (2 * ry + 1, 2 * rx + 1)
     num = ndimage.uniform_filter(np.where(land, z, 0.0), win, mode="nearest")
     den = ndimage.uniform_filter(land.astype("f8"), win, mode="nearest")
     feats["tpi"] = z - num / np.maximum(den, 1e-6)
 
     if a.lsm:
-        lsm = xr.open_dataset(a.lsm)[a.lsm_var]
+        with xr.open_dataset(a.lsm) as lds:
+            lsm = lds[a.lsm_var].load()
         lsm = (lsm.isel(time=0, drop=True) if "time" in lsm.dims else lsm).squeeze()
         sea = lsm.transpose(lat_n, lon_n).values < 0.5
     else:
         sea = ~land
     if sea.any():
-        dist = ndimage.distance_transform_edt(~sea, sampling=(abs(dy_km), float(np.mean(dx_km))))
+        # distance of every non-sea cell (non-zero input) to the nearest sea cell
+        # (zero); the east-west spacing is the domain mean (edt takes one spacing
+        # per axis), a few % off at the box edges in latitude
+        dist = ndimage.distance_transform_edt(~sea, sampling=(abs(dy_km), dx_mean))
         feats["coast_dist"] = np.minimum(dist, a.coast_cap_km)
     else:
         feats["coast_dist"] = np.full_like(z, a.coast_cap_km)
 
     units = {"dz": "m", "slope": "degree", "aspect_sin": "1", "aspect_cos": "1",
              "tpi": "m", "coast_dist": "km"}
-    for key in a.keys.split(","):
-        f = np.where(land, feats[key], np.nan).astype("f4")
+    for feat in a.keys.split(","):
+        key = feat + a.name_suffix
+        f = np.where(land, feats[feat], np.nan).astype("f4")
         da2d = xr.DataArray(f, dims=(lat_n, lon_n), coords={lat_n: o2d[lat_n], lon_n: o2d[lon_n]})
         da = da2d.broadcast_like(orog).transpose(*orog.dims).rename(key)
-        da.attrs = {"long_name": key, "units": units[key],
+        da.attrs = {"long_name": key, "units": units[feat],
                     "source": f"terrain_features.py from {os.path.basename(a.orog)}"}
         out_dir = os.path.join(a.base, key)
         os.makedirs(out_dir, exist_ok=True)
         out = os.path.join(out_dir, f"cerra_dm_{key}_{a.year}_{a.sfx}_{a.reg}_{a.res}.nc")
         da.to_dataset().to_netcdf(out)
-        print(f"written: {out}  (land mean {np.nanmean(f):.3g} {units[key]})")
+        print(f"written: {out}  (land mean {np.nanmean(f):.3g} {units[feat]})")
         if a.mask:
-            mds = xr.open_dataset(a.mask)
+            with xr.open_dataset(a.mask) as mf:
+                mds = mf.load()
             mvar = [v for v in mds.data_vars][0]
             mout = os.path.join(a.base, "mask", f"cerra_dm_{key}_{a.year}_{a.reg}_filled_mask_{a.res}.nc")
             os.makedirs(os.path.dirname(mout), exist_ok=True)

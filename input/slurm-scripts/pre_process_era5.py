@@ -631,10 +631,38 @@ def run_tool(cmd: list) -> bool:
     return subprocess.run(list(map(str, cmd)), capture_output=True, text=True, env=ENV).returncode == 0
  
  
+def drop_bounds(path: Path, pre: str = "") -> None:
+    """Remove bounds variables (dims bnds/nv/vertices, names *_bnds/*_bounds) and
+    the 'bounds' attributes pointing to them; unused dimensions go with them.
+    CRAI's loader cannot read files with a bnds dimension."""
+    import netCDF4
+    path = Path(path)
+    tmp = path.with_name(path.name + ".bn.nc")
+    with netCDF4.Dataset(path) as ds:
+        bvars = [n for n, v in ds.variables.items()
+                 if set(v.dimensions) & {"bnds", "nv", "vertices", "bounds", "nb2"}
+                 or re.search(r"_(bnds|bounds)$", n)]
+        battr = [n for n, v in ds.variables.items() if "bounds" in v.ncattrs()
+                 and n not in bvars]
+    # -C: NCO keeps CF-associated variables (time:bounds) unless told not to
+    if bvars and run_tool(["ncks", "-O", "-C", "-x", "-v", ",".join(bvars), path, tmp]):
+        os.replace(tmp, path)
+        log(f"      removed bounds variable(s): {' '.join(bvars)}", pre)
+    elif bvars:
+        tmp.unlink(missing_ok=True)
+        log("      WARNING: ncks failed removing the bounds variables", pre)
+    for v in battr:
+        if run_tool(["ncatted", "-O", "-a", f"bounds,{v},d,,", path, tmp]):
+            os.replace(tmp, path)
+        else:
+            tmp.unlink(missing_ok=True)
+
+
 def clean_axes(path: Path, pre: str = "") -> None:
     """Keep only time/lat/lon + the data variable(s): drop singleton dims
-    (height, level...), scalar ghost coordinates and dangling 'coordinates'
-    attributes (replaces the bash version's drop_height_dim)."""
+    (height, level...), scalar ghost coordinates, dangling 'coordinates'
+    attributes and the bounds variables with their bnds dimension (CRAI cannot
+    read those; replaces the bash version's drop_height_dim)."""
     if dry():
         return
     try:
@@ -642,6 +670,7 @@ def clean_axes(path: Path, pre: str = "") -> None:
     except ImportError:
         log("      axis cleanup skipped (netCDF4 not available)", pre)
         return
+    drop_bounds(path, pre)
     keep = re.compile(r"^(time|lat|lon|latitude|longitude|rlat|rlon|x|y|bnds|bounds|nv|vertices)")
     path = Path(path)
     tmp = path.with_name(path.name + ".ax.nc")
@@ -674,7 +703,7 @@ def clean_axes(path: Path, pre: str = "") -> None:
                 tmp.unlink(missing_ok=True); stuck = True
                 log("      WARNING: ncks failed", pre)
         for v in dangling:
-            if run_tool(["ncatted", "-O", "-a", f"coordinates,{v},d", path, tmp]):
+            if run_tool(["ncatted", "-O", "-a", f"coordinates,{v},d,,", path, tmp]):
                 os.replace(tmp, path); changed = True
             else:
                 tmp.unlink(missing_ok=True)

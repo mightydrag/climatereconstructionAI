@@ -117,7 +117,9 @@ VARIABLES = {
     # CERRA: pre_process_cerra_indv_years_with_sub.py tp --relabel-start (needs the
     # first day of the year after the last one). Target only; its steady mask is
     # the tp one (copy mask/cerra_dm_tp_<reg>..._steady_mask_* to *_tp_startday_*).
-    "tp_startday": dict(short="tp_startday",
+    # other="remapcon": tp is processed without --land-only (cerra_dm_tp_*_remapcon_d01_*),
+    # the relabeled product inherits that tag
+    "tp_startday": dict(short="tp_startday", other="remapcon",
                         as_target=dict(lr=5e-5, conv_factor=512, min_bounds=[0]),
                         qdm=None, mpi=None,
                         note="target only: CERRA tp relabeled to the start day"),

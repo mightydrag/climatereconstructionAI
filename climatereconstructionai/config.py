@@ -234,6 +234,11 @@ def global_args(parser, arg_file=None, prog_func=None):
     globals()[device] = torch.device(device)
 
     globals()["dataset_format"] = get_format(args.dataset_name)
+    # format of the coarse (fusion-stream) inputs of mixed-resolution runs, e.g.
+    # native 2 deg predictors next to 0.1 deg statics; files on its grid spacing
+    # are checked against it instead of being regridded to dataset_format
+    lowres_name = getattr(args, "lowres_dataset_name", None)
+    globals()["lowres_dataset_format"] = get_format(lowres_name) if lowres_name else None
 
     global skip_layers
 
@@ -808,6 +813,15 @@ def set_common_args():
         type=str,
         default=None,
         help="Name of the dataset for format checking",
+    )
+    arg_parser.add_argument(
+        "--lowres-dataset-name",
+        type=str,
+        default=None,
+        help="Name of the dataset format of the coarse inputs of a mixed-resolution "
+        "run (e.g. native 2 deg predictors with 0.1 deg statics, input_grid native): "
+        "files whose grid spacing matches it are checked against this format and "
+        "kept on their grid instead of being regridded to --dataset-name",
     )
     arg_parser.add_argument(
         "--min-bounds",
