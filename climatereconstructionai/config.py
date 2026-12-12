@@ -119,11 +119,12 @@ def set_lambdas():
     elif loss_criterion == 10:
         # for precipitation
         # two-stage Bernoulli-Gamma loss on the valid region
-        lambda_dict["valid"] = 1.0
+        # valid and style terms deliberately off (3b2010c)
+        # lambda_dict["valid"] = 1.0
         lambda_dict["bern_gamma_valid"] = 6.0
         lambda_dict["tv_valid"] = 0.1
         lambda_dict["prc"] = 0.05
-        lambda_dict["style"] = 10.0
+        # lambda_dict["style"] = 10.0
 
     elif loss_criterion == 11:
         # gamma loss on the hole region (e.g. wind speed, humidity)

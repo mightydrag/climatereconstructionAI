@@ -199,7 +199,7 @@ def test_set_lambdas_new_presets():
     cfg.lambda_loss = None
     for criterion, keys in [
         (9, {"valid", "bern_gamma", "tv", "prc", "style"}),
-        (10, {"valid", "bern_gamma_valid", "tv_valid", "prc", "style"}),
+        (10, {"bern_gamma_valid", "tv_valid", "prc"}),
         (11, {"valid", "gamma", "tv", "prc", "style"}),
     ]:
         cfg.loss_criterion = criterion
