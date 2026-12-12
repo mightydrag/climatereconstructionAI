@@ -16,6 +16,10 @@
 #   SSP=ssp245 MEMBERS=1-10 sbatch input/slurm-scripts/qdm-mpige.sh preprocess
 #   PRE_VARS=t2m,tp,tp_30dsum sbatch ...   (config keys; names come from the
 #                                           shared table climatereconstructionai/variables.py)
+#   ERA5_VARS=q850,tp_era5 sbatch ...       inputs trained on ERA5, corrected against
+#                                           ERA5 instead of CERRA (default: all keys
+#                                           with an era5 source; ERA5_VARS= for none)
+#   REG=ger16 sbatch ...                    region of the 2deg reference (default ger)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
 # Start it with bash or sbatch, not sh (the script uses bash arrays and shopt).
@@ -39,6 +43,8 @@ STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply}"
 WORK=/work/uo1075/u244085
 REPO="${REPO:-${SLURM_SUBMIT_DIR:-$PWD}}"
 CERRA="${CERRA:-$WORK/cerra_data}"
+ERA5="${ERA5:-$WORK/era5_data}"            # pre_process_era5.py / shift_daily.py products
+REG="${REG:-ger}"                           # region of the 2deg reference files
 MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
 MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields
@@ -53,20 +59,26 @@ MODEL=MPI-ESM1-2-LR
 # (2deg files are named like the 0.1deg ones with _2deg instead of _01deg)
 if [ -z "${GRID_FROM:-}" ]; then
     shopt -s nullglob
-    grid_files=("$CERRA"/t2m/cerra_dm_t2m_"${HIST_START}"_*_ger_2deg.nc)
+    grid_files=("$CERRA"/t2m/cerra_dm_t2m_"${HIST_START}"_*_"${REG}"_2deg.nc)
     shopt -u nullglob
     [ ${#grid_files[@]} -gt 0 ] || { echo "no 2deg CERRA t2m file for $HIST_START" >&2; exit 1; }
     GRID_FROM="${grid_files[0]}"
 fi
 # 2deg CERRA reference; '*' folder because u/v live in uv/, the year pattern
 # keeps t2m from matching t2m_10dmean
-REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_ger_2deg.nc"
+REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
 
 # config keys (folder names) to process. Everything else -- CERRA names, folder
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
 DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
-DEFAULT_VARS+="tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+# root-zone soil moisture (JSBACH mrsol over 0-1 m) and its memory windows,
+# next-day predictors of the start-day precipitation runs (CERRA --leads 1)
+DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
+DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
+# Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1)
+# -> ERA5_VARS: fitted one by one against their ERA5 product (variables.py era5ref)
 PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
 TRACE=0.1                                   # mm (per day / per window)
 
@@ -100,6 +112,11 @@ cd "$REPO"
 echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
 VARTAB=climatereconstructionai/variables.py
 FIT_VARS="$(python3 $VARTAB shorts "$PRE_VARS")"   # e.g. t2m -> 2t, mslp -> msl
+# ERA5-trained inputs: "key short ncname glob" per line (unset = all of them)
+ERA5_VARS="${ERA5_VARS-$(python3 $VARTAB era5keys)}"
+ERA5_REFS="$( [ -n "$ERA5_VARS" ] && python3 $VARTAB era5ref "$ERA5" "$REG" "$ERA5_VARS" )"
+ERA5_SHORTS="$(awk '{print $2}' <<< "$ERA5_REFS" | paste -sd, -)"
+QDM_ERA5="$QDM/era5"                                 # their transfer functions
 
 case "$STAGE" in
 preprocess)
@@ -107,7 +124,7 @@ preprocess)
     python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
         --experiments "historical:${HIST_START}-2014" "${SSP}:2015-2100" \
-        --vars "$PRE_VARS" --members "$MEMBERS" --jobs "$JOBS" \
+        --vars "$PRE_VARS${ERA5_VARS:+,$ERA5_VARS}" --members "$MEMBERS" --jobs "$JOBS" \
         ${DRY_RUN:+--dry-run}
     ;;
 
@@ -123,21 +140,42 @@ fit)
     python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
         --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
         --out "$QDM/qdm_${SSP}.npz"
+    # ERA5-trained inputs: one fit per variable against its ERA5 product; the
+    # dry-day trace only for precipitation (not for humidity, kg/kg)
+    mkdir -p "$QDM_ERA5"
+    while read -r key short name pat; do
+        [ -n "$key" ] || continue
+        echo "--- $key: reference $pat ($name)"
+        tr=()
+        case "$key" in tp*) tr=(--precip-trace "$TRACE") ;; esac
+        e5=(--ref "$pat" --mod "$HIST,$SCEN" --vars "$short:$name" --keys auto
+            --ratio-vars auto --period "$CAL" --group-by-month "${tr[@]}" --time-floor D)
+        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
+            --out "$QDM_ERA5/qdm_hist_${key}.npz"
+        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
+            --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
+            --out "$QDM_ERA5/qdm_${SSP}_${key}.npz"
+    done <<< "$ERA5_REFS"
     ;;
 
 apply)
-    IFS=, read -ra vars <<< "$FIT_VARS"
+    IFS=, read -ra vars <<< "$FIT_VARS${ERA5_SHORTS:+,$ERA5_SHORTS}"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
         key="$(python3 $VARTAB keys "$v")"   # output folder = config key, as for CERRA
         mkdir -p "$MPI_QDM/$key"
+        if [[ ",$ERA5_SHORTS," == *",$v,"* ]]; then     # trained on ERA5
+            qh="$QDM_ERA5/qdm_hist_${key}.npz"; qs="$QDM_ERA5/qdm_${SSP}_${key}_windows.json"
+        else
+            qh="$QDM/qdm_hist.npz"; qs="$QDM/qdm_${SSP}_windows.json"
+        fi
         (
           set -e
           python3 -m climatereconstructionai.quantile_mapping.ensemble apply \
-              --qdm "$QDM/qdm_hist.npz" --mod "$HIST" --vars "$v" \
+              --qdm "$qh" --mod "$HIST" --vars "$v" \
               --keys auto --out-dir "$MPI_QDM/$key"
           python3 -m climatereconstructionai.quantile_mapping.ensemble apply \
-              --qdm "$QDM/qdm_${SSP}_windows.json" --mod "$SCEN" --vars "$v" \
+              --qdm "$qs" --mod "$SCEN" --vars "$v" \
               --keys auto --out-dir "$MPI_QDM/$key"
         ) > "qdm-mpige_apply_${v}_${SLURM_JOB_ID:-local}.log" 2>&1 &
         pids+=("$!:$v")

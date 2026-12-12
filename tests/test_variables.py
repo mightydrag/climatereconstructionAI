@@ -26,18 +26,72 @@ def test_table_consistent():
     V.check()
 
 
+# entries changed on purpose since CONFIG_BEFORE (new run names for experiments
+# using them): land fraction over the whole box, processed without --land-only
+CONFIG_CHANGED = {"land_sea_mask": {"short": "lsm", "other": "remapcon"}}
+
+
 def test_config_entries_unchanged():
     now = _plain(V.cerra_config())
     for key, entry in CONFIG_BEFORE.items():
-        assert now[key] == entry, key
+        assert now[key] == CONFIG_CHANGED.get(key, entry), key
     # the two rolling means used by an experiment but missing before
     assert now["t2m_10dmean"] == {"short": "2t_10dmean"}
     assert now["relative_humidity_10dmean"] == {"short": "relative_humidity_10dmean"}
 
 
 def test_preprocessing_tables_unchanged():
-    assert _plain(V.mpi_daily()) == PREPROCESS_BEFORE["VARIABLES"]
-    assert _plain(V.mpi_rolling()) == PREPROCESS_BEFORE["ROLLING"]
+    """Existing MPI sources keep their definition (new keys may be added)."""
+    daily, rolling = _plain(V.mpi_daily()), _plain(V.mpi_rolling())
+    for key, entry in PREPROCESS_BEFORE["VARIABLES"].items():
+        assert daily[key] == entry, key
+    for key, entry in PREPROCESS_BEFORE["ROLLING"].items():
+        assert rolling[key] == entry, key
+
+
+def test_soil_column_expr():
+    # JSBACH 0-1 m: layers 1-2 in full, (1.0-0.319)/(1.232-0.319) of layer 3
+    assert V.soil_column_expr("mrsol", "vsw", 1.0) == (
+        "vsw=(sellevidx(mrsol,1)+sellevidx(mrsol,2)+0.7459*sellevidx(mrsol,3))/1000")
+    assert V.soil_column_expr("mrsol", "vsw", 0.9).endswith("0.6364*sellevidx(mrsol,3))/900")
+    # a column ending on a layer bound takes whole layers only
+    assert V.soil_column_expr("m", "x", 0.319) == "x=(sellevidx(m,1)+sellevidx(m,2))/319"
+    with pytest.raises(ValueError):
+        V.soil_column_expr("m", "x", 0.0)
+    rz = V.mpi_daily()["rzwc"]
+    assert rz["mpi"] == "mrsol" and rz["table"] == "Eday" and rz["reduce_dim"]
+    assert rz["ops"] == ["-expr," + V.soil_column_expr("mrsol", "vsw", 1.0)]
+    assert rz["renamed_by_ops"] and rz["units"] == "m3 m-3"
+    assert V.VARIABLES["rzwc"]["qdm"] == "add"
+
+
+def test_lagged_and_new_rolling_variables():
+    lag = _plain(V.mpi_lagged())
+    assert lag["tp_era5_lag1"] == {"short": "tp_era5_lag1", "base": "tp", "days": 1}
+    assert lag["tp_era5_lead1"] == {"short": "tp_era5_lead1", "base": "tp", "days": -1}
+    assert lag["mslp_lead1"] == {"short": "msl_lead1", "base": "mslp", "days": -1}
+    assert lag["q850_lead1"]["base"] == "q850"
+    assert V.is_multiplicative("tp_era5_lag1") and not V.is_multiplicative("rh850_lead1")
+    # ERA5-trained lags: files of input/slurm-scripts/shift_daily.py
+    assert V.era5_source("tp_era5_lead1") == {"var": "tp_lead1", "prefix": "day",
+                                              "tag": "remapcon", "name": "tp_lead1"}
+    assert V.era5_source("q850_lead1")["var"] == "q_lead1"
+    assert V.era5_source("q850_lead1")["level"] == 850
+    # start-day precipitation target: target only, same training defaults as tp
+    sd = V.VARIABLES["tp_startday"]
+    assert sd["as_target"] == V.VARIABLES["tp"]["as_target"] and not sd.get("mpi")
+    roll = _plain(V.mpi_rolling())
+    assert roll["tp_90dsum"] == {"short": "tp_90dsum", "base": "tp", "stat": "sum", "days": 90}
+    assert roll["t2m_30dmean"]["short"] == "2t_30dmean"
+    assert V.era5_source("q500")["level"] == 500
+
+
+def test_check_rejects_bad_lag(monkeypatch):
+    bad = dict(V.VARIABLES, tp_lag0=dict(short="tp_lag0", qdm="mul",
+                                         lag=dict(base="tp", days=0)))
+    monkeypatch.setattr(V, "VARIABLES", bad)
+    with pytest.raises(ValueError):
+        V.check()
 
 
 def test_lookups():
@@ -80,3 +134,18 @@ def test_experiment_config_loads_with_shared_table(monkeypatch, capsys):
     for key, cfg in ns["EXPERIMENTS"].items():
         for v in list(cfg["input_vars"]) + list(cfg.get("static_vars", [])):
             assert v in V.VARIABLES, (key, v)
+
+
+def test_era5_qdm_references():
+    keys = V.era5_keys()
+    assert {"q850", "q850_lead1", "tp_era5", "tp_era5_lead1", "mslp_lead1_era5"} <= set(keys)
+    assert "t2m" not in keys and "tp_startday" not in keys
+    name, pat = V.era5_ref("q850_lead1", "/E", "ger16")
+    assert name == "q_lead1"
+    assert pat == "/E/q_lead1/era5_dm_q_lead1_lev85000_[12][0-9][0-9][0-9]_remapcon_ger16_2deg.nc"
+    name, pat = V.era5_ref("tp_era5", "/E", "ger")
+    assert (name, pat) == ("tp", "/E/tp/era5_day_tp_[12][0-9][0-9][0-9]_remapcon_ger_2deg.nc")
+    # lead twins: ERA5 training file, MPI built as a lag of the base variable
+    tw = V.VARIABLES["rh850_lead1_era5"]
+    assert tw["lag"] == {"base": "rh850", "days": -1} and tw["era5"]["var"] == "r_lead1"
+    assert V.era5_twin(["rh850_lead1", "q850"]) == ["rh850_lead1_era5", "q850"]
