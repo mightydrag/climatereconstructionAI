@@ -156,6 +156,16 @@ STATIC_ADD_SFX = "_remapcon_land_thr0.5"
 D01 = None
 THRESHOLD = 0.5                  # land is a cell with >= 50% land share
 OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevation
+# Land of the steady (loss) masks: from the land-sea mask (land fraction >=
+# THRESHOLD), independent of how the target was processed -- targets without a
+# land mask (tp, tp_startday) or with filled sea have no missing values to tell
+# land from sea. False: old behaviour (cells where the target has data).
+STEADY_LAND_FROM_LSM = True
+STEADY_LSM_SFX = "_remapcon"            # land_sea_mask: processed without --land-only
+# elevation of the cut: the unmasked orography of the new boxes if it exists
+# (orography_full, field orog_full), else the land-masked orography
+STEADY_OROG = (("orog_full", "orography_full", "_remapcon"),
+               ("orog", "orography", STATIC_ADD_SFX))
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
 
 GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (first use downloads)
@@ -431,9 +441,28 @@ def ensure_filled_steady(var, var_file, year, original_data=None):
         return _FILLED_STEADY[var]
     if original_data is None:
         original_data = open_filled_hr(var, var_file, year)
-    land2d = original_data.notnull().any(dim="time").astype("int8")
-    orog = load_static("orog", "orography", sfx=f"{sfx_d01(STATIC_ADD_SFX)}{REG}{HIGH_RES}")
+    has_data = original_data.notnull().any(dim="time").astype("int8")
+    if STEADY_LAND_FROM_LSM:
+        lsm = load_static("lsm", "land_sea_mask",
+                          sfx=f"{sfx_d01(STEADY_LSM_SFX)}{REG}{HIGH_RES}")
+        check_same_grid(lsm, has_data, "HR land-sea mask vs HR data")
+        # land by the mask, and only where the target exists (a land-masked target
+        # with a slightly different coast must not put missing cells in the loss)
+        land2d = ((lsm >= THRESHOLD) & (has_data == 1)).astype("int8")
+    else:
+        land2d = has_data
+    orog = None
+    for ovar, oname, osfx in STEADY_OROG:
+        try:
+            orog = load_static(ovar, oname, sfx=f"{sfx_d01(osfx)}{REG}{HIGH_RES}")
+            break
+        except (FileNotFoundError, OSError):
+            continue
+    if orog is None:
+        raise FileNotFoundError("no orography for the elevation cut of the steady mask "
+                                f"(tried {[o[1] for o in STEADY_OROG]})")
     check_same_grid(orog, land2d, "HR orography vs HR data")
+    # NaN orography (sea of a land-masked file) compares False -> 0
     land2d = land2d.where(orog <= OROG_MAX_M, 0)
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
     default = None
