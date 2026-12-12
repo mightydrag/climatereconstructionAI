@@ -223,33 +223,7 @@ VARIABLES = {
                 note="static: terrain position index (orography minus 50 km mean) [m]"),
     "coast_dist": dict(short="coast_dist", qdm=None, mpi=None,
                        note="static: distance to the nearest sea cell [km]"),
-    # terrain fields from orography_full (notebooks/terrain_features.py --name-suffix _full)
-    "dz_full": dict(short="dz_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
-    "slope_full": dict(short="slope_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
-    "aspect_sin_full": dict(short="aspect_sin_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
-    "aspect_cos_full": dict(short="aspect_cos_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
-    "tpi_full": dict(short="tpi_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
-    "coast_dist_full": dict(short="coast_dist_full", other="remapcon", qdm=None, mpi=None,
-                     note="static, terrain_features.py from orography_full"),
     "vtso": dict(short="voltso", qdm=None, mpi=None, note="static, from CERRA"),
-    # ---- statics WITHOUT missing values for the large boxes (ger16, ger32 contain
-    # much sea); used instead of the keys above by every experiment on those boxes
-    # (cerra_experiment_config.STATIC_NEW_BOXES), so older runs keep their names.
-    # orography over sea from CERRA itself (no --land-only):
-    #   orography_full orography 2005 --static --out-var orog_full --lowres
-    "orography_full": dict(short="orog_full", other="remapcon", qdm=None, mpi=None,
-                           note="static, CERRA orography without land mask"),
-    # soil properties: sea filled from the nearest land cell on the native grid:
-    #   vwp_nnfill vwiltm 2005 --static --depth-average --fill-missing-nn --out-var vwiltm_nnfill
-    "vwp_nnfill": dict(short="vwiltm_nnfill", other="remapcon_nnfill", qdm=None, mpi=None,
-                       note="static, wilting point, sea nearest-filled"),
-    "vtso_nnfill": dict(short="voltso_nnfill", other="remapcon_nnfill", qdm=None, mpi=None,
-                        note="static, sea nearest-filled"),
 }
 
 # ---- ERA5 twins of the CERRA predictors: <key>_era5 ---------------------------------

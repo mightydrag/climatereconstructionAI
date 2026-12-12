@@ -162,9 +162,9 @@ OROG_MAX_M = 1000.0              # steady mask: discard cells above this elevati
 # land from sea. False: old behaviour (cells where the target has data).
 STEADY_LAND_FROM_LSM = True
 STEADY_LSM_SFX = "_remapcon"            # land_sea_mask: processed without --land-only
-# elevation of the cut: the unmasked orography of the new boxes if it exists
-# (orography_full, field orog_full), else the land-masked orography
-STEADY_OROG = (("orog_full", "orography_full", "_remapcon"),
+# elevation of the cut: the unmasked orography (processed without --land-only,
+# tag remapcon) if it exists, else the land-masked one
+STEADY_OROG = (("orog", "orography", "_remapcon"),
                ("orog", "orography", STATIC_ADD_SFX))
 STATIC_YEAR = 2005               # year of the static files (lsm, orography)
 

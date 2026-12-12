@@ -287,12 +287,15 @@ TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi",
 
 # ---- shared settings of the new-domain experiments (section 3, "new domains") ----
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
-# Statics of the experiments on NEW_BOXES: versions without missing values over
-# sea (exp() swaps them in), so the older runs keep their static files and names.
-STATIC_NEW_BOXES = {"orography": "orography_full", "vwp": "vwp_nnfill",
-                    "vtso": "vtso_nnfill",
-                    **{k: k + "_full" for k in ("dz", "slope", "aspect_sin", "aspect_cos",
-                                                "tpi", "coast_dist")}}
+# Statics of the experiments on NEW_BOXES: the versions without missing values
+# over sea, i.e. the same variables with another processing tag (exp() sets
+# them as per-variable overrides); older runs keep their land-masked files.
+#   orography / terrain fields: processed without --land-only  -> remapcon_d01
+#   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
+STATIC_OTHER_NEW_BOXES = {"orography": "remapcon", "vwp": "remapcon_nnfill",
+                          "vtso": "remapcon_nnfill",
+                          **{k: "remapcon" for k in ("dz", "slope", "aspect_sin",
+                                                     "aspect_cos", "tpi", "coast_dist")}}
 # asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
@@ -333,8 +336,6 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         if name not in table:
             raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
     targets = [targets] if isinstance(targets, str) else list(targets)
-    if box in NEW_BOXES:
-        static = [STATIC_NEW_BOXES.get(v, v) for v in static]
     need(box, BOXES, "box")
     need(method, METHODS, "method")
     for v in [*targets, *inputs, *static]:
@@ -393,6 +394,9 @@ def exp(targets, inputs, box="ger", method="default", window=None,
  
     other_vars = {v: VARIABLES[v]["other"]
                   for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
+    if box in NEW_BOXES:
+        other_vars.update({v: STATIC_OTHER_NEW_BOXES[v] for v in static
+                           if v in STATIC_OTHER_NEW_BOXES})
     if other_vars:
         cfg["other_vars"] = other_vars
     if replicas and int(replicas) > 1:

@@ -163,11 +163,11 @@ def test_statics_of_the_new_boxes():
         "remapcon_d01", "remapcon_d01_land_thr0.5", "remapcon_s1bil_d01_land_thr0.5",
         "remapcon_d01_nnfill"]
     E = g["EXPERIMENTS"]
-    assert E["rzwc-ger16-daily-agg-boxland"]["static_vars"] == [
-        "orography_full", "vwp_nnfill", "vtso_nnfill", "land_sea_mask"]
-    assert "dz_full" in E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["static_vars"]
-    assert E["tp-ger-daily-hurdle-asym"]["static_vars"][:2] == ["orography", "dz"]
-    cfg = V.cerra_config()
-    assert cfg["orography_full"] == {"short": "orog_full", "other": "remapcon"}
-    assert cfg["vwp_nnfill"] == {"short": "vwiltm_nnfill", "other": "remapcon_nnfill"}
-    assert cfg["tpi_full"]["short"] == "tpi_full"
+    rz = E["rzwc-ger16-daily-agg-boxland"]
+    assert rz["static_vars"] == ["orography", "vwp", "vtso", "land_sea_mask"]
+    assert {k: rz["other_vars"][k] for k in ("orography", "vwp", "vtso", "land_sea_mask")} == {
+        "orography": "remapcon", "vwp": "remapcon_nnfill", "vtso": "remapcon_nnfill",
+        "land_sea_mask": "remapcon"}
+    assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
+    old = E["tp-ger-daily-hurdle-asym"]
+    assert "orography" not in old.get("other_vars", {}) and "dz" not in old.get("other_vars", {})
