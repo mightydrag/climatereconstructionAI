@@ -40,7 +40,8 @@ in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
   "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
            and mask/era5_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc -- the inputs
            of the native / asymmetric runs (input_grid="native")
-The filled masks are all ones on the grid and time axis of the product; the
+The filled masks are all ones on the grid and time axis of the product (except
+variables in MASK_FROM_DATA: 0 where the product is missing); the
 steady masks carry the land / Germany / elevation selection.
 
 Edit the SETTINGS block below, then run:
@@ -168,6 +169,22 @@ ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
     # "relative_humidity_10dmean": "_remapcon_d01",
 }
 STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
+# Variables whose filled masks come from the data instead of all ones:
+# mask = 1 where the product has data, 0 where it is missing (e.g. the sea of
+# a land-masked product). The partial convolutions then ignore those cells
+# instead of reading the 0 the loader writes for NaN. Keep land_sea_mask OUT
+# of this set (all-ones mask), so the model still knows where sea is.
+MASK_FROM_DATA = {
+    # "vwp", "vtso", "rzwc",
+}
+
+
+def data_mask(data, name):
+    """MASK_FROM_DATA mask of a product: 1 where it has data, 0 where missing,
+    same grid and time axis as the data."""
+    return data.notnull().astype("int8").rename(name)
+
+
 # products of the direct native -> 0.1 deg route (the default of
 # pre_process_cerra_indv_years_with_sub.py) carry _d01 after the remap tag
 # (_remapcon_d01_land_thr0.5); the suffixes above are then used in that form.
@@ -558,7 +575,11 @@ def run_filled(var, var_file, year):
     masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
 
     # ---- filled mask file: 1 everywhere, same time dim as the data ----
-    mask = xr.ones_like(original_data, dtype="float32").rename(var_file)
+    # (MASK_FROM_DATA vars: 0 where the product is missing, e.g. over sea)
+    if var in MASK_FROM_DATA:
+        mask = data_mask(original_data, var_file).astype("float32")
+    else:
+        mask = xr.ones_like(original_data, dtype="float32").rename(var_file)
     assert mask.sizes["time"] == original_data.time.size
     (BASE / "mask").mkdir(parents=True, exist_ok=True)
     mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
@@ -595,9 +616,14 @@ def run_masks(var, var_file, year):
     written = []
     if "high" in MASK_GRIDS:
         original_data = open_filled_hr(var, var_file, year)
-        written.append(write_ones_mask(
-            original_data, var_file,
-            BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"))
+        out = BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"
+        if var in MASK_FROM_DATA:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            data_mask(original_data, var_file).to_netcdf(
+                out, encoding={var_file: MASK_ENC})
+            written.append(out)
+        else:
+            written.append(write_ones_mask(original_data, var_file, out))
         ensure_filled_steady(var, var_file, year, original_data)   # once per var
         del original_data
     if "coarse" in MASK_GRIDS:
@@ -605,9 +631,14 @@ def run_masks(var, var_file, year):
         if coarse_file.exists():
             with xr.open_dataset(coarse_file) as ds:
                 coarse = ds[var_file].load()
-            written.append(write_ones_mask(
-                coarse, var_file,
-                BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"))
+            out = BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"
+            if var in MASK_FROM_DATA:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                data_mask(coarse, var_file).to_netcdf(out, encoding={var_file: MASK_ENC})
+                written.append(out)
+            else:
+                written.append(write_ones_mask(
+                    coarse, var_file, out))
         else:   # static fields have no coarse product: nothing to mask there
             print(f"masks: no coarse file {coarse_file.name}, 2 deg mask skipped")
     print(f"masks: var {var} year {year} done ({', '.join(p.name for p in written)})")
