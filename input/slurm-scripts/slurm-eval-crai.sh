@@ -71,6 +71,27 @@ fi
 
 subst() { echo "$1" | sed "s/{year}/$2/g; s/{var}/$3/g; s/{reg}/$REG/g"; }
 
+# Explicit per-year file list written by notebooks/cerra_experiment_config.py
+# next to the eval config (<config>.files.json): the files of every test year
+# in --data-types order, resolved exactly as for training (per-variable
+# processing suffixes, ERA5 / native 2 deg inputs). Preferred over the generic
+# templates above, which cannot describe those; configs without the list
+# (older runs) keep using the templates.
+FILE_LIST="${CFG%.txt}.files.json"
+# flist <year> <key> -> comma-separated files (key: data, masks, targets, steady_masks)
+flist() {
+    python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+if sys.argv[2] not in d:
+    sys.exit(3)
+print(",".join(d[sys.argv[2]][sys.argv[3]]))' "$FILE_LIST" "$1" "$2"
+}
+# first_missing <comma-separated files> -> first file that does not exist
+first_missing() {
+    local f; local IFS=','
+    for f in $1; do [ -f "$f" ] || { printf '%s' "$f"; return; }; done
+}
+
 echo "================ slurm job ==================="
 echo "job id      : ${SLURM_JOB_ID:-none}"
 echo "node(s)     : ${SLURM_NODELIST:-localhost}"
@@ -82,43 +103,57 @@ echo "TARGET_VAR  : $TARGET_VAR"
 echo "STATIC_VARS : $STATIC_VARS"
 echo "REG         : $REG"
 echo "model-names : $MODEL_NAMES"
+if [ -f "$FILE_LIST" ]; then echo "file list   : $FILE_LIST"
+else echo "file list   : none (file templates of the config)"; fi
 echo "=============================================="
 
 processed=0; failed=0; skipped=0
 for ((year=START_YEAR; year<=END_YEAR; year++)); do
-    DATA_NAMES=""; XRDSS_PATHS=""; skip=0
-    for v in $INPUT_VARS; do
-        if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_TPL" "" "$v")
-        else f=$(subst "$DATA_TPL" "$year" "$v"); fi
-        if [ ! -f "$f" ]; then echo "=== SKIP $year: missing $f ==="; skip=1; break; fi
-        DATA_NAMES+="${f},"
-    done
-    for tv in "${TARGET_VARS[@]}"; do
-        TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$tv")
-        if [ ! -f "$TARGET_FILE" ]; then
-            echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1; break
+    DATA_NAMES=""; XRDSS_PATHS=""; MASK_NAMES=""; STEADY_MASK=""; skip=0
+    if [ -f "$FILE_LIST" ]; then
+        if ! DATA_NAMES=$(flist "$year" data); then
+            echo "=== SKIP $year: not in $FILE_LIST ==="
+            skipped=$((skipped+1)); continue
         fi
-        DATA_NAMES+="${TARGET_FILE},"
-        XRDSS_PATHS+="${TARGET_FILE},"
-    done
-    [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
-    DATA_NAMES="${DATA_NAMES%,}"
-    XRDSS_PATHS="${XRDSS_PATHS%,}"
+        XRDSS_PATHS=$(flist "$year" targets)
+        MASK_NAMES=$(flist "$year" masks)
+        STEADY_MASK=$(flist "$year" steady_masks)
+        miss=$(first_missing "$DATA_NAMES")
+        [ -n "$miss" ] && { echo "=== SKIP $year: missing $miss ==="; skipped=$((skipped+1)); continue; }
+        miss=$(first_missing "$MASK_NAMES,$STEADY_MASK")
+        [ -n "$miss" ] && { echo "=== SKIP $year: missing mask $miss ==="; skipped=$((skipped+1)); continue; }
+    else
+        for v in $INPUT_VARS; do
+            if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_TPL" "" "$v")
+            else f=$(subst "$DATA_TPL" "$year" "$v"); fi
+            if [ ! -f "$f" ]; then echo "=== SKIP $year: missing $f ==="; skip=1; break; fi
+            DATA_NAMES+="${f},"
+        done
+        for tv in "${TARGET_VARS[@]}"; do
+            TARGET_FILE=$(subst "$TARGET_TPL" "$year" "$tv")
+            if [ ! -f "$TARGET_FILE" ]; then
+                echo "=== SKIP $year: missing $TARGET_FILE ==="; skip=1; break
+            fi
+            DATA_NAMES+="${TARGET_FILE},"
+            XRDSS_PATHS+="${TARGET_FILE},"
+        done
+        [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
+        DATA_NAMES="${DATA_NAMES%,}"
+        XRDSS_PATHS="${XRDSS_PATHS%,}"
 
-    MASK_NAMES=""
-    for v in $INPUT_VARS "${TARGET_VARS[@]}"; do
-        if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_MASK_TPL" "" "$v")
-        else f=$(subst "$MASK_TPL" "$year" "$v"); fi
-        if [ ! -f "$f" ]; then echo "=== SKIP $year: missing mask $f ==="; skip=1; break; fi
-        MASK_NAMES+="${f},"
-    done
-    [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
-    MASK_NAMES="${MASK_NAMES%,}"
-    STEADY_MASK=""
-    for tv in "${TARGET_VARS[@]}"; do
-        STEADY_MASK+="$(subst "$STEADY_TPL" "" "$tv"),"
-    done
-    STEADY_MASK="${STEADY_MASK%,}"
+        for v in $INPUT_VARS "${TARGET_VARS[@]}"; do
+            if [[ " $STATIC_VARS " == *" $v "* ]]; then f=$(subst "$STATIC_MASK_TPL" "" "$v")
+            else f=$(subst "$MASK_TPL" "$year" "$v"); fi
+            if [ ! -f "$f" ]; then echo "=== SKIP $year: missing mask $f ==="; skip=1; break; fi
+            MASK_NAMES+="${f},"
+        done
+        [ $skip -eq 1 ] && { skipped=$((skipped+1)); continue; }
+        MASK_NAMES="${MASK_NAMES%,}"
+        for tv in "${TARGET_VARS[@]}"; do
+            STEADY_MASK+="$(subst "$STEADY_TPL" "" "$tv"),"
+        done
+        STEADY_MASK="${STEADY_MASK%,}"
+    fi
     # one eval name per target variable: create_outputs writes target j to
     # eval_path[j], so all targets need their own entry or only the first
     # target is saved
