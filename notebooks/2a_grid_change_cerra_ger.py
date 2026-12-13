@@ -34,7 +34,8 @@ steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
 MODE = "masks" writes ONLY the mask files (no blocky data), for the variables
 in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
   "high"   (0.1 deg, HIGH_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{high_res}.nc,
-           the steady masks mask/cerra_dm_{var}{reg}[_boxland]_steady_mask{high_res}.nc
+           the steady masks mask/cerra_dm_{var}{reg}[_<region>]_steady_mask{high_res}.nc
+           (STEADY_REGIONS)
            and mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc -- targets,
            static fields (orography: YEARS = 2005) and the inputs of the filled runs
   "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
@@ -133,13 +134,19 @@ HIGH_RES = "_01deg"              # high-resolution suffix
 #   (lon0, lon1, lat0, lat1) land inside this sub-box only (cell centres within
 #                            the bounds), e.g. a 12.8 x 12.8 deg core = 128 x 128
 #                            cells at 0.1 deg
-#   ""         cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc          land in Germany
-#   "_boxland" cerra_dm_{var}{REG}_boxland_steady_mask{HIGH_RES}.nc  all land of the box
-#   "_land128" cerra_dm_{var}{REG}_land128_steady_mask{HIGH_RES}.nc  land of the 12.8 deg core
-# (cerra_experiment_config: steady_region="" / "boxland" / "land128"); all apply
-# land (land-sea mask >= THRESHOLD) and orog <= OROG_MAX_M
+#   ""          cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc           land in Germany
+#   "_germany"  cerra_dm_{var}{REG}_germany_steady_mask{HIGH_RES}.nc   the same, by name
+#   "_gerbox"   cerra_dm_{var}{REG}_gerbox_steady_mask{HIGH_RES}.nc    land of the Germany
+#               bounding box (incl. the border strips of NL, BE, LU, FR, CH, AT, CZ, PL, DK)
+#   "_boxland"  cerra_dm_{var}{REG}_boxland_steady_mask{HIGH_RES}.nc   all land of the box
+#   "_land128"  cerra_dm_{var}{REG}_land128_steady_mask{HIGH_RES}.nc   land of the 12.8 deg core
+# (cerra_experiment_config: steady_region="" / "germany" / "gerbox" / "boxland" /
+# "land128"); all apply land (land-sea mask >= THRESHOLD) and orog <= OROG_MAX_M
 # 12.8 x 12.8 deg around the centre of ger16 / ger32 (10E, 51N): 3.6-16.4E, 44.6-57.4N
-STEADY_REGIONS = {"": True, "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.4)}
+# Germany bounding box (5.87-15.04E, 47.27-55.06N) rounded out to the 0.1 deg
+# cell centres: 5.8-15.1E, 47.2-55.1N
+STEADY_REGIONS = {"": True, "_germany": True, "_gerbox": (5.8, 15.1, 47.2, 55.1),
+                  "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.4)}
 
 ADD_SFX = "_remapcon_d01"  # processing suffix of the filled products
 ADD_SFX_VAR = {                  # per-variable override of ADD_SFX

@@ -59,6 +59,10 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    static fields first as the 0.1 deg primary stream, no attention
                    (see NATIVE_NC_TPL)
     steady_region  steady mask region; default = the box's one; "" = plain steady mask
+                   (land in Germany). Masks of 2a_grid_change_cerra_ger.py (STEADY_REGIONS):
+                   "germany" (= "", by name), "gerbox" (land of the Germany bounding box
+                   5.8-15.1E, 47.2-55.1N), "boxland" (all land of the box),
+                   "land128" (land of the 12.8 deg core 3.6-16.4E, 44.6-57.4N)
     replicas       N > 1: N copies of the experiment with different random seeds
                    (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
     **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
