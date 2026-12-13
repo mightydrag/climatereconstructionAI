@@ -2,6 +2,7 @@ import numpy as np
 from torchvision import transforms
 from .. import config as cfg
 
+
 def precip_transform_name():
     # --precip-transform none|log1p|sqrt; --precip-log-transform is log1p
     name = getattr(cfg, "precip_transform", None)
@@ -49,6 +50,7 @@ def precip_log_inverse(img_data, data_type):
     if is_precip_data_type(data_type):
         return precip_inverse(img_data)
     return img_data
+
 
 def img_normalization(img_data, train_stats):
     img_std, img_mean, img_znorm = [], [], []

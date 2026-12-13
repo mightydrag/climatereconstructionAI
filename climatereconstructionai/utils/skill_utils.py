@@ -1,10 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
-import xarray as xr
-from scipy.stats import pearsonr
-
-from .. import config as cfg
+from sklearn.metrics import mean_squared_error, r2_score
 
 
 def timeseries_skill(var, gt, eval_dir, name, start_year=1958, end_year=2020):

@@ -1,10 +1,8 @@
 import copy
 import os
-import xesmf
 
 import numpy as np
 import torch
-import wandb
 import torch.multiprocessing
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data import DataLoader
@@ -173,7 +171,7 @@ def train(arg_file=None):
             enc_dec_layers=cfg.encoding_layers[0],
             pool_layers=cfg.pooling_layers[0],
             in_channels=n_highres * cfg.n_channel_steps
-                + getattr(cfg, "n_time_channels", 0),
+            + getattr(cfg, "n_time_channels", 0),
             out_channels=cfg.out_channels,
             bounds=dataset_train.bounds,
             target_stats=train_stats,
@@ -275,7 +273,7 @@ def train(arg_file=None):
                     model,
                     dataset_val,
                     "{:s}/images/iter_{:d}".format(cfg.snapshot_dir, n_iter),
-                    train_stats, 
+                    train_stats,
                 )
 
             if cfg.lr_scheduler_patience is not None:

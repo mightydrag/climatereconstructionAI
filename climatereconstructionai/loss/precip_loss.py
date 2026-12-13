@@ -37,6 +37,7 @@ class PrecipLoss(nn.Module):
 
         return loss_dict
 
+
 class PrecipLossValid(nn.Module):
     def __init__(self, alpha=1.0):
         super().__init__()

@@ -7,8 +7,6 @@ from .utils.evaluation import (
     infill,
     get_batch_size,
     get_xr_dss,
-    plot_ensemble_correlation_maps,
-    plot_gridwise_correlation,
 )
 from .utils.io import load_ckpt, load_model
 from torch.utils.data import DataLoader
@@ -16,10 +14,7 @@ from .utils.netcdfloader import NetCDFLoader, FiniteSampler, n_highres_inputs
 from .evaluate_pp_skill import evaluate_pp_skill
 from .spei_calculation.spei_calc import compute_spei_from_surplus
 import xarray as xr
-import numpy as np
 from . import config as cfg
-import importlib.util
-import os
 from tqdm import tqdm
 
 
@@ -27,6 +22,7 @@ def store_encoding(ds):
     global encoding
     encoding = ds["time"].encoding
     return ds
+
 
 def resolve_model_name(model_dir, name):
     if name in ("best", "latest", "final") and not os.path.exists(
@@ -39,8 +35,9 @@ def resolve_model_name(model_dir, name):
         ]
         if candidates:
             name = max(candidates, key=int)
-    print(f"Using model:", name)
+    print("Using model:", name)
     return name
+
 
 def evaluate(arg_file=None, prog_func=None):
     cfg.set_evaluate_args(arg_file, prog_func)
@@ -189,7 +186,7 @@ def evaluate(arg_file=None, prog_func=None):
                 enc_dec_layers=cfg.encoding_layers[0],
                 pool_layers=cfg.pooling_layers[0],
                 in_channels=n_highres * cfg.n_channel_steps
-                    + getattr(cfg, "n_time_channels", 0),
+                + getattr(cfg, "n_time_channels", 0),
                 out_channels=cfg.out_channels,
                 bounds=dataset_val.bounds,
                 target_stats=data_stats,
@@ -272,7 +269,7 @@ def evaluate(arg_file=None, prog_func=None):
             out_ds.to_netcdf(f"{name}_spei.nc")
             ds.close()
 
-    if cfg.hindcast_eval == True:
+    if cfg.hindcast_eval:
         evaluate_pp_skill()
 
 
