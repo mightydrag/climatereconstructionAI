@@ -1,345 +1,343 @@
 #!/usr/bin/env python3
-"""2a_grid_change_cerra_ger.py -- script version of 2a_grid_change_cerra_ger.ipynb.
+"""2a_grid_change_cerra_ger.py -- masks (and blocky 0.1 deg inputs) for the
+experiments of notebooks/cerra_experiment_config.py.
 
-Provides the masked data for infilling-based downscaling on the Germany (_ger)
-domain. For every variable/year it reads the high-resolution (HR) CERRA file and
-the coarse (e.g. 2 deg) file and writes:
+Everything comes from the experiment config and climatereconstructionai/variables.py:
+which variables, years, boxes (reg), processing tags, static fields and loss
+regions. For the selected experiments the script writes exactly the mask files
+the config's JSON lists point to, each derived from the data file the model
+reads for it:
 
-  mask/cerra_dm_{var}_{reg}{year}_mask.nc                    1 where coarse values are placed
-  mask/cerra_dm_{var}{year}_{reg}_steady_mask.nc             1 = valid training pixel:
-                                                             land (lsm >= THRESHOLD),
-                                                             inside/touching the Germany
-                                                             border polygon, orog <= OROG_MAX_M
-  {var}/cerra_dm_{var}_{reg}{year}_lowres_values_in_highres_grid{coarse_res}.nc
-                                                             coarse values on the HR grid
-                                                             (0 off the coarse centers)
+  input / target masks   mask/cerra_dm_<var>_<year>_<reg>_filled_mask_01deg.nc
+                         from the 0.1 deg product of <var> (the target template)
+  native input masks     mask/cerra_dm_<var>_<year>_<reg>_filled_mask_2deg.nc
+                         from the 2 deg input the model reads (*_nnfill.nc)
+  ERA5 input masks       mask/era5_dm_<var>_<year>_<reg>_filled_mask_{01deg,2deg}.nc
+                         from the pre_process_era5.py product (block-filled on 0.1 deg)
+  static masks           mask/cerra_dm_<var>_<STATIC_YEAR>_<reg>_filled_mask_01deg.nc
+                         statics exist only for STATIC_YEAR (variables.py, 2005)
+  steady (loss) masks    mask/cerra_dm_<var>_<reg>[_<region>]_steady_mask_01deg.nc
+                         for the box and steady_region of the experiment, built only
+                         from the CERRA fields of variables.py steady_keys() (all
+                         statics, tp, t2m, t2max, t2min, rzwc); a target without
+                         its own (dewpoint, tp_startday, ...) gets the mask of its
+                         steady_from field under its own name
 
-plus the "filled" variants (blocky: every HR cell of a coarse cell gets the coarse
-value), named ..._{year}{add_sfx}{reg}{high_res}.nc, ..._filled_mask{high_res}.nc and
-..._steady_mask{high_res}.nc under mask/ and {var}/.
+Mask values: 1 where the data has a value, 0 where it is NaN (int8). Steady
+masks: 1 = in the loss, 0 = not, where the
+region (variables.py STEADY_REGIONS) is one of
+  ""/"germany"  land inside / touching the German border
+  "boxland"     all land of the box
+  "ger16"       land of the 16 x 16 deg box (2-18E, 43-59N; on ger32 the same
+                cells as boxland on ger16)
+always restricted to cells where the target has values.
 
-ERA5 inputs (ERA5_VARS, variables with an `era5` source in
-climatereconstructionai/variables.py, e.g. q850 / q700): the 2 deg product of
-input/slurm-scripts/pre_process_era5.py is block-filled the same way onto the
-HR grid of the region (taken from the static HR orography) and written as
+MODE "masks" (default) writes only masks. MODE "filled" also writes the blocky
+0.1 deg inputs of the filled (non-native) experiments: every 0.1 deg cell gets
+the value of the 2 deg cell it lies in, NaN where the 0.1 deg product has none
+(CERRA) -- {var}/cerra_dm_<var>_<year>_<reg>_lowres_values_2deg_filled_highres_grid_01deg.nc
+and {var}/era5_dm_... for ERA5 inputs.
 
-  {var}/era5_dm_{var}_{year}{reg}_lowres_values{coarse_res}_filled_highres_grid{high_res}.nc
-  mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc      (all ones)
+Files that exist are skipped; --overwrite (or OVERWRITE = True) rewrites them.
+Files are written to a temporary name and renamed, so an interrupted run never
+leaves a partial file that a rerun would skip.
 
-the names notebooks/cerra_experiment_config.py expects (ERA5_NC_TPL).
+Run (patterns as in cerra_experiment_config.py; the SETTINGS block holds defaults):
 
-Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
-steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
+    python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
+    python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'
+    python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
 
-MODE = "masks" writes ONLY the mask files (no blocky data), for the variables
-in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
-  "high"   (0.1 deg, HIGH_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{high_res}.nc,
-           the steady masks mask/cerra_dm_{var}{reg}[_boxland]_steady_mask{high_res}.nc
-           and mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc -- targets,
-           static fields (orography: YEARS = 2005) and the inputs of the filled runs
-  "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
-           and mask/era5_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc -- the inputs
-           of the native / asymmetric runs (input_grid="native")
-The filled masks are all ones on the grid and time axis of the product (except
-variables in MASK_FROM_DATA: 0 where the product is missing); the
-steady masks carry the land / Germany / elevation selection.
-
-Edit the SETTINGS block below, then run:
-
-    python3 notebooks/2a_grid_change_cerra_ger.py
+Native inputs (*_nnfill.nc) are made by the make_native_inputs_<exp>.sh scripts
+that cerra_experiment_config.py writes; run those first, their masks are taken
+from the filled files.
 """
 
+import argparse
 import ctypes
 import gc
+import importlib.util
 import multiprocessing as mp
+import os
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import xarray as xr
 
 # =========================================================
-# SETTINGS
+# SETTINGS (command-line options override them)
 # =========================================================
-YEAR_MIN = 1985
-YEAR_MAX = 2025
+EXPERIMENTS = ["*-ger16-*", "*-ger32-*"]  # experiment names / wildcards of the config
+MODE = "masks"                  # "masks" or "filled" (masks + blocky 0.1 deg inputs)
+SPLITS = ("train", "val", "test")
+OVERWRITE = False               # False: skip files that exist
+DRY_RUN = False                 # only list what would be written
+ISOLATE = True                  # each file in a forked child (memory back to the OS)
+GER_SHAPEFILE = None            # None: Natural Earth admin-0 via cartopy
 
-# per-variable year override; variables not listed use YEAR_MIN..YEAR_MAX.
-# value: a single year, a list of years, a range, or a (first, last) tuple
-YEARS = {
-    #"orography": 2005,       # static field: one year is enough
-    "orography": 2005, 
-    "land_sea_mask": 2005,
-    "vwp":2005,
-    "vtso":2005
-    #"vtso":2005, 
-    #"vwp": 2005, 
-    # "mslp": [2005, 2010],
-    # "tp":   (1990, 2000),
-    #"v700": (2015, 2025),
-    #"u700": (2015, 2025),
-
-}
-VAR_NAMES = {
-    #"t2m":               "2t",
-    #"orography":         "orog",
-    "vwp":               "vwp",
-    "vtso":              "vtso",
-    "land_sea_mask":     "lsm",
-    "tpi":               "tpi",
-    "slope":             "slope",
-    "dz":                "dz",
-    "aspect_sin":        "aspect_sin",
-    "aspect_cos":        "aspect_cos",
-    "coast_dist":        "coast_dist",
-    #"tp":                "tp",
-    #"relative_humidity": "2r",
-    #"surface_pressure":  "sp",
-    #"wind_speed":        "10si",
-    #"wind_direction":    "10wdir",
-    #"tciwv":             "tciwv",
-    # "v":    "v",
-    # "u":    "u",
-    # "dewpoint": "dewpoint",
-    #"rzwc": "rzwc",
-    # "mslp": "msl",
-    # "rh850": "rh850",
-    # "v850": "v850",
-    # "u850": "u850",
-    # "t850": "t850",
-    #"rh700": "rh700",
-    # "v700": "v700",
-    # "u700": "u700",
-    #"t700": "t700",
-    #"dewpoint850": "dewpoint850",
-    #"geopot500": "z",
-    #"geopot700": "z700"
-    #"t2max": "2tmax",
-    #"t2min": "2tmin",
-    #"vpd": "vpd",
-    # "tp_30dsum": "tp_30dsum",
-    # "tp_10dsum": "tp_10dsum",    
-    #"t2m_10dmean": "2t_10dmean",
-    #"relative_humidity_10dmean": "relative_humidity_10dmean",
-}
-STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
-
-# STATIC_VARS = {}
-# Domain: the products of input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
-# carry the region tag (--regions) and the grid suffix in their names:
-#     REG = "_ger",   HIGH_RES = "_01deg"   Germany 4-16E, 46-56N (original setup)
-#     REG = "_ger16", HIGH_RES = "_01deg"   16 x 16 deg, 2-18E, 43-59N (160 x 160, 2 deg 8 x 8)
-#     REG = "_ger32", HIGH_RES = "_01deg"   32 x 32 deg Central Europe, 6W-26E, 35-67N
-#                                           (320 x 320, 2 deg 16 x 16)
-# (legacy: REG = "_ceu", HIGH_RES = "_0125deg" from the former notebooks/ copy
-# of the preprocessing script, --region ceu --box 0,24,42,58 --fine-grid 0125deg)
-REG = "_ger32"                     # region tag of the products
-COARSE_RES = "_2deg"             # coarse-resolution suffix
-HIGH_RES = "_01deg"              # high-resolution suffix
-# steady (loss) masks written per variable, {suffix: region}; region is
-#   True                     land inside / touching the Germany border polygon
-#   False                    all land of the box
-#   (lon0, lon1, lat0, lat1) land inside this sub-box only (cell centres within
-#                            the bounds), e.g. a 12.8 x 12.8 deg core = 128 x 128
-#                            cells at 0.1 deg
-#   ""         cerra_dm_{var}{REG}_steady_mask{HIGH_RES}.nc          land in Germany
-#   "_boxland" cerra_dm_{var}{REG}_boxland_steady_mask{HIGH_RES}.nc  all land of the box
-#   "_land128" cerra_dm_{var}{REG}_land128_steady_mask{HIGH_RES}.nc  land of the 12.8 deg core
-# (cerra_experiment_config: steady_region="" / "boxland" / "land128"); all apply
-# land (land-sea mask >= THRESHOLD) and orog <= OROG_MAX_M
-# 12.8 x 12.8 deg around the centre of ger16 / ger32 (10E, 51N): 3.6-16.4E, 44.6-57.4N
-STEADY_REGIONS = {"": True, "_boxland": False, "_land128": (3.6, 16.4, 44.6, 57.4)}
-
-ADD_SFX = "_remapcon_d01"  # processing suffix of the filled products
-ADD_SFX_VAR = {                  # per-variable override of ADD_SFX
-    "rzwc": "_remapcon_s1bil_d01",
-    #"orography": "_remapcon_land_d01",
-    #"land_sea_mask": "_remapcon",   # land fraction over the whole box (no land mask)
-    # "rh850": "_remapcon",
-    # "v850": "_remapcon",
-    # "u850": "_remapcon",
-    # "t850": "_remapcon",
-    # "rh700": "_remapcon_d01",
-    # "v700": "_remapcon_d01",
-    # "u700": "_remapcon_d01",
-    # "t700": "_remapcon_d01",
-    # "geopot500": "_remapcon",
-    # "geopot700": "_remapcon",
-    # "dewpoint850": "_remapcon_d01",
-    # "t2m_10dmean": "_remapcon_d01",
-    # "relative_humidity_10dmean": "_remapcon_d01",
-}
-STATIC_ADD_SFX = "_remapcon_land_thr0.5" 
-# Variables whose filled masks come from the data instead of all ones:
-# mask = 1 where the product has data, 0 where it is missing (e.g. the sea of
-# a land-masked product). The partial convolutions then ignore those cells
-# instead of reading the 0 the loader writes for NaN. Keep land_sea_mask OUT
-# of this set (all-ones mask), so the model still knows where sea is.
-MASK_FROM_DATA = {
-    # "vwp", "vtso", "rzwc",
-}
-
-
-def data_mask(data, name):
-    """MASK_FROM_DATA mask of a product: 1 where it has data, 0 where missing,
-    same grid and time axis as the data."""
-    return data.notnull().astype("int8").rename(name)
-
-
-# products of the direct native -> 0.1 deg route (the default of
-# pre_process_cerra_indv_years_with_sub.py) carry _d01 after the remap tag
-# (_remapcon_d01_land_thr0.5); the suffixes above are then used in that form.
-# None = automatic: on for the regions processed with the direct route
-# (ger16, ger32), off for the older 0.05 deg-route products (ger, ceu)
-D01 = None
-THRESHOLD = 0.5                  # land is a cell with >= 50% land share
-OROG_MAX_M = 10000.0              # steady mask: discard cells above this elevation
-# Land of the steady (loss) masks: from the land-sea mask (land fraction >=
-# THRESHOLD), independent of how the target was processed -- targets without a
-# land mask (tp, tp_startday) or with filled sea have no missing values to tell
-# land from sea. False: old behaviour (cells where the target has data).
-STEADY_LAND_FROM_LSM = True
-STEADY_LSM_SFX = "_remapcon"            # land_sea_mask: processed without --land-only
-# elevation of the cut: the unmasked orography (processed without --land-only,
-# tag remapcon) if it exists, else the land-masked one
-STEADY_OROG = (("orog", "orography", "_remapcon"),
-               ("orog", "orography", STATIC_ADD_SFX))
-STATIC_YEAR = 2005               # year of the static files (lsm, orography)
-
-GER_SHAPEFILE = None             # None: Natural Earth admin-0 via cartopy (first use downloads)
-
-BASE = Path("/work/uo1075/u244085/cerra_data")
-# ERA5 inputs: products of input/slurm-scripts/pre_process_era5.py (its ERA5_BASE)
-ERA5_BASE = Path("/work/uo1075/u244085/era5_data")
-# ERA5 inputs to block-fill (MODE filled/both) or to mask (MODE masks): keys
-# with an era5 source in climatereconstructionai/variables.py -- q850/q700 and
-# the ERA5 twins <key>_era5 of the CERRA predictors (ERA5_TWINS there). The
-# variables.py entry names the pre_process_era5.py product each one is read from.
-ERA5_VARS = [
-    #"q850", "q700",
-    # surface
-    #"t2m_era5", "t2max_era5", "t2min_era5", "dewpoint_era5", "mslp_era5",
-    #"u_era5", "v_era5",
-    # "tp_era5",                   # not an input of the current experiments
-    # pressure levels
-    #"t850_era5", "t700_era5", "t500_era5", 
-    #"q850_era5", "q700_era5", "q500_era5",
-    #"u850_era5", "u700_era5", "u500_era5",
-    #"v850_era5", "v700_era5", "v500_era5",
-    #"z850_era5", "z700_era5", "z500_era5",
-    #"tp_10dsum_era5",
-    #"tp_30dsum_era5",
-    #"tp_90dsum_era5",
-    #"t2m_10dmean",
-]
-# BASE = Path("/work/uo1075/u241308/reanalysis/cerra")   # alternative source
-
-MODE = "masks"                    # "single", "filled", "both" or "masks" (masks only)
-MASK_GRIDS = ("high", "coarse")  # MODE "masks": 0.1 deg ("high") and/or 2 deg ("coarse")
-PLOT = False                     # quick-look plots of mask / steady mask
-ISOLATE = True                   # run each (var, year) in a forked child process:
-                                 # all its memory goes back to the OS when it exits
-
-# int8 + compression for the 0/1 mask files
+# int8 1 / 0, compressed
 MASK_ENC = {"dtype": "int8", "_FillValue": None, "zlib": True, "complevel": 4}
+DATA_ENC = {"dtype": "float32", "zlib": True, "complevel": 4}
+
+HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 
 
 # =========================================================
-# Helpers
+# experiment config + variable table
 # =========================================================
-def years_for(var):
-    """years to process for var: YEARS[var] if given, else YEAR_MIN..YEAR_MAX"""
-    y = YEARS.get(var)
-    if y is None:
-        return list(range(YEAR_MIN, YEAR_MAX + 1))
-    if isinstance(y, int):
-        return [y]
-    if isinstance(y, tuple) and len(y) == 2:
-        return list(range(y[0], y[1] + 1))
-    return list(y)
-
-
-def free_memory():
-    """drop unreferenced objects and hand freed heap back to the OS
-    (glibc keeps freed numpy buffers < ~32 MB in its arenas otherwise)"""
-    gc.collect()
+def load_config(path=HERE / "cerra_experiment_config.py"):
+    """cerra_experiment_config.py as a module (its main() does not run)."""
+    argv, sys.argv = sys.argv, [str(path)]       # it reads selections from argv
     try:
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except OSError:
-        pass
+        spec = importlib.util.spec_from_file_location("cerra_experiment_config", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.argv = argv
+    return mod
+
+
+C = None    # the config module (loaded in main)
+V = None    # climatereconstructionai/variables.py (C._VARTAB)
+
+
+# =========================================================
+# tasks
+# =========================================================
+@dataclass
+class Task:
+    out: str                    # file to write
+    kind: str                   # mask | steady | filled
+    short: str                  # variable name in the written file
+    src: str                    # data file the output is derived from
+    grid: str = None            # 0.1 deg file whose grid the output takes (block fill)
+    coarse: str = None          # filled: 2 deg product
+    region: str = None          # steady: STEADY_REGIONS name
+    lsm: str = None             # steady: land-sea mask file
+    keep_nan_of_src: bool = True   # filled: NaN where src (0.1 deg) has none
+    names: tuple = ()           # variable names to look for in the source files
+    origin: list = field(default_factory=list)   # experiments that need it
+
+
+def _file(tpl, ctx, cfg, var, **kw):
+    """C.fmt_tpl with var's own processing tag"""
+    return C.fmt_tpl(tpl, ctx, cfg, var=var, **kw)
+
+
+def src_path(path, var):
+    """Preprocessing products of var live in V.src_folder(var) (u, v: uv/)."""
+    folder = V.src_folder(var)
+    if folder == var:
+        return path
+    return path.replace(f"/{var}/", f"/{folder}/", 1)
+
+
+def cfg_with_tag(cfg, var):
+    """cfg whose other_vars also hold var's own tag (variables.py other, and
+    other_filled for statics on the new boxes) -- for files of variables that
+    are not part of the experiment (land-sea mask of the steady masks)."""
+    ov = dict(cfg.get("other_vars") or {})
+    entry = V.VARIABLES.get(var, {})
+    if var not in ov:
+        if cfg.get("box") in C.NEW_BOXES and entry.get("other_filled"):
+            ov[var] = entry["other_filled"]
+        elif "other" in entry:
+            ov[var] = entry["other"]
+    return dict(cfg, other_vars=ov)
+
+
+def cfg_input_tag(cfg, var):
+    """cfg whose tag of var is its predictor tag (variables.py input_other),
+    unless the experiment overrides it: the products a filled input is built from."""
+    io = V.VARIABLES.get(var, {}).get("input_other")
+    if not io or var in (cfg.get("other_vars") or {}):
+        return cfg
+    return dict(cfg, other_vars={**(cfg.get("other_vars") or {}), var: io})
+
+
+def experiment_tasks(key, cfg, years):
+    ctx = C.cfg_context(cfg)
+    short = C.var_names
+    targets = C.cfg_targets(cfg, key)
+    tasks = []
+
+    def hr_file(var, year):          # 0.1 deg product (target template, var's tag)
+        return src_path(_file(C.NC_TPL["target"], ctx, cfg, var, year=year), var)
+
+    for year in years:
+        grid = hr_file(targets[0], year)     # the 0.1 deg grid of the experiment
+        for t in targets:
+            tasks.append(Task(_file(C.NC_TPL["mask"], ctx, cfg, t, year=year), "mask",
+                              short[t], hr_file(t, year)))
+        for var in cfg["input_vars"]:
+            mask = C.input_mask_file(ctx, cfg, var, year)
+            if C.era5_spec(var):
+                src = C.era5_source_file(ctx, var, year)
+                if C.is_native(cfg):
+                    tasks.append(Task(mask, "mask", short[var],
+                                      C.input_file(ctx, cfg, var, year)))
+                else:
+                    tasks.append(Task(mask, "mask", short[var], src, grid=grid))
+                    tasks.append(Task(C.input_file(ctx, cfg, var, year), "filled",
+                                      short[var], src, grid=grid, coarse=src,
+                                      keep_nan_of_src=False))
+            elif C.is_native(cfg):
+                # the model reads the nearest-filled 2 deg file (make_native_inputs_*.sh)
+                tasks.append(Task(mask, "mask", short[var], C.input_file(ctx, cfg, var, year)))
+            else:
+                ci = cfg_input_tag(cfg, var)
+                hr = src_path(_file(C.NC_TPL["target"], ctx, ci, var, year=year), var)
+                coarse = src_path(_file(C.NC_TPL["target"], ctx, ci, var, year=year,
+                                        high_res_sfx=C.res_sfx), var)
+                tasks.append(Task(mask, "mask", short[var], hr))
+                tasks.append(Task(C.input_file(ctx, cfg, var, year), "filled", short[var],
+                                  hr, grid=hr, coarse=coarse))
+    # statics: one file of STATIC_YEAR
+    for var in cfg.get("static_vars", []):
+        tasks.append(Task(_file(C.NC_TPL["mask_static"], ctx, cfg, var), "mask", short[var],
+                          src_path(_file(C.NC_TPL["static"], ctx, cfg, var), var)))
+    # steady masks: only from the CERRA fields of variables.py (statics, tp, t2m,
+    # t2max, t2min, rzwc: steady_keys()), for the box and region of the experiment;
+    # a target without its own (dewpoint, tp_startday, ...) gets the mask of its
+    # steady_from field under its own name
+    region = cfg.get("steady_region", "")
+    cl = cfg_with_tag(cfg, "land_sea_mask")
+    lsm = _file(C.NC_TPL["static"], ctx, cl, "land_sea_mask")
+
+    def steady_src(var):
+        cv = cfg_with_tag(cfg, var)
+        if V.is_static(var):
+            return src_path(_file(C.NC_TPL["static"], ctx, cv, var), var)
+        return src_path(_file(C.NC_TPL["target"], ctx, cv, var, year=years[0]), var)
+
+    for var in V.steady_keys():
+        tasks.append(Task(C.steady_mask_file(var, ctx, cfg), "steady", short[var],
+                          steady_src(var), region=region, lsm=lsm))
+    for t in targets:
+        base = V.steady_base(t)
+        if base != t:
+            tasks.append(Task(C.steady_mask_file(t, ctx, cfg), "steady", short[t],
+                              steady_src(base), region=region, lsm=lsm))
+    for tk in tasks:
+        tk.origin.append(key)
+        var = V.key_of(tk.short)
+        e = C.era5_spec(var)
+        tk.names = (tk.short,) + ((e["name"],) if e else ())
+    return tasks
+
+
+def collect_tasks(patterns, mode, splits):
+    configs = C.resolve_selection(list(patterns))
+    years = C._years(*splits)
+    merged, conflicts = {}, []
+    for key, cfg in configs.items():
+        for tk in experiment_tasks(key, cfg, years):
+            if tk.kind == "filled" and mode != "filled":
+                continue
+            old = merged.get(tk.out)
+            if old is None:
+                merged[tk.out] = tk
+                continue
+            old.origin.extend(tk.origin)
+            same = (old.src, old.region, old.coarse) == (tk.src, tk.region, tk.coarse)
+            if not same:
+                conflicts.append((tk.out, old, tk))
+    for out, a, b in conflicts:
+        print(f"WARNING: {Path(out).name} is derived from different data in "
+              f"{a.origin[0]} ({Path(a.src).name}) and {b.origin[-1]} ({Path(b.src).name}); "
+              "the first one is used")
+    return list(merged.values()), configs
+
+
+# =========================================================
+# reading / writing
+# =========================================================
+def read_field(path, prefer=()):
+    """(time, lat, lon) data variable of a file: one of the preferred names,
+    else the first variable on lat/lon (bounds, crs ... are skipped)."""
+    with xr.open_dataset(path) as ds:
+        name = next((n for n in prefer if n in ds.data_vars), None)
+        if name is None:
+            name = next((v for v in ds.data_vars
+                         if {"lat", "lon"} <= set(ds[v].dims)), None)
+        if name is None:
+            raise ValueError(f"no (lat, lon) variable in {path}: {list(ds.data_vars)}")
+        da = ds[name].load()
+    da = da.squeeze([d for d in da.dims if d not in ("time", "lat", "lon") and da.sizes[d] == 1])
+    if "time" not in da.dims:
+        da = da.expand_dims(time=1)
+    return da.transpose("time", "lat", "lon")
+
+
+def clean(da, name):
+    """Only time/lat/lon, no bounds references (CRAI cannot read bnds)."""
+    da = da.rename(name).reset_coords(drop=True)
+    for c in da.coords:
+        da[c].attrs.pop("bounds", None)
+    return da
+
+
+def write(da, path, enc):
+    """Atomic write: temporary file, then rename."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    da.to_netcdf(tmp, encoding={da.name: enc})
+    os.replace(tmp, path)
+
+
+def ones_or_zeros(valid):
+    """1 where valid, 0 elsewhere"""
+    return valid.astype("int8")
+
+
+def normalize_lon(da):
+    """lon in [-180, 180), ascending"""
+    lon = np.where(da.lon > 180, da.lon - 360, da.lon)
+    da = da.assign_coords(lon=lon)
+    return da.isel(lon=np.argsort(da.lon.values))
 
 
 def nearest_idx(grid_vals, target_vals):
-    """index into grid_vals nearest to each target value"""
     return np.abs(np.asarray(grid_vals, dtype="f8")[:, None]
                   - np.asarray(target_vals, dtype="f8")[None, :]).argmin(axis=0)
 
 
-def use_d01():
-    return D01 if D01 is not None else REG in ("_ger16", "_ger32")
+def block_fill(coarse, lat_hr, lon_hr):
+    """Every 0.1 deg cell gets the value of the 2 deg cell it lies in (nearest
+    centre within half a coarse cell), NaN outside all coarse cells."""
+    coarse = normalize_lon(coarse)
+    clat, clon = coarse.lat.values, coarse.lon.values
+    dlat, dlon = abs(clat[1] - clat[0]), abs(clon[1] - clon[0])
+    ilat, ilon = nearest_idx(clat, lat_hr), nearest_idx(clon, lon_hr)
+    inside = ((np.abs(clat[ilat] - lat_hr) <= dlat / 2 + 1e-6)[:, None]
+              & (np.abs(clon[ilon] - lon_hr) <= dlon / 2 + 1e-6)[None, :])
+    vals = coarse.values[:, ilat[:, None], ilon[None, :]].astype("float32")
+    return np.where(inside[None], vals, np.float32(np.nan))
 
 
-def sfx_d01(sfx):
-    """processing suffix in its direct-route form when use_d01():
-    _remapcon_land_thr0.5 -> _remapcon_d01_land_thr0.5"""
-    if not use_d01() or not sfx or "_d01" in sfx or not sfx.startswith("_remap"):
-        return sfx
-    head, sep, tail = sfx.partition("_land")
-    return f"{head}_d01{sep}{tail}"
+def check_same_grid(a, b, what):
+    for d in ("lat", "lon"):
+        if a.sizes[d] != b.sizes[d] or not np.allclose(a[d].values, b[d].values, atol=1e-4):
+            raise ValueError(f"grid mismatch {what}: '{d}' differs")
 
 
-def block_fill(coarse_data, lat_hr, lon_hr):
-    """Blocky coarse values on the HR grid: every HR cell gets the value of the
-    coarse cell it lies in (nearest centre), 0 outside all coarse cells.
-    Returns a (time, lat_hr, lon_hr) numpy array."""
-    dlat_c = abs(coarse_data.lat.values[1] - coarse_data.lat.values[0])
-    dlon_c = abs(coarse_data.lon.values[1] - coarse_data.lon.values[0])
-    ic_lat = nearest_idx(coarse_data.lat.values, lat_hr)
-    ic_lon = nearest_idx(coarse_data.lon.values, lon_hr)
-    inside = ((np.abs(coarse_data.lat.values[ic_lat] - lat_hr) <= dlat_c / 2 + 1e-6)[:, None]
-              & (np.abs(coarse_data.lon.values[ic_lon] - lon_hr) <= dlon_c / 2 + 1e-6)[None, :])
-    blocky = coarse_data.values[:, ic_lat[:, None], ic_lon[None, :]]
-    return np.where(inside[None, :, :], blocky, 0)
+# ---- Germany border ----
+_GER = {}
 
 
-def to_time(da, template):
-    """Tile a time-independent (lat, lon) field onto template's time axis
-    (broadcast view, no T-fold copy in memory)."""
-    da = da.squeeze()
-    if "time" in da.dims:                 # static file may still carry a dummy time
-        da = da.isel(time=0, drop=True)
-    return da.expand_dims(time=template.time).transpose("time", "lat", "lon")
-
-
-def check_same_grid(a, b, what=""):
-    """Fail loudly instead of letting xarray broadcast two different grids
-    into a huge (lat, lon, y, x) array (-> out of memory, dead kernel)."""
-    if a.dims != b.dims or a.shape != b.shape:
-        raise ValueError(f"grid mismatch {what}: {dict(a.sizes)} vs {dict(b.sizes)}")
-    for d in a.dims:
-        if not np.allclose(a[d].values, b[d].values, atol=1e-4):
-            raise ValueError(f"grid mismatch {what}: coordinate '{d}' differs")
-
-
-_GER_MASK_CACHE = {}
-
-
-def germany_polygon_mask(lat, lon, shapefile=None):
-    """Cached wrapper: the polygon test is done once per grid."""
-    key = (np.asarray(lat).tobytes(), np.asarray(lon).tobytes(), shapefile)
-    if key not in _GER_MASK_CACHE:
-        _GER_MASK_CACHE[key] = _germany_polygon_mask(lat, lon, shapefile)
-    return _GER_MASK_CACHE[key]
-
-
-def _germany_polygon_mask(lat, lon, shapefile=None):
-    """(lat, lon) boolean DataArray: True for grid cells whose center lies inside
-    the Germany polygon OR whose corners touch it (cells within or containing the
-    border)."""
+def germany_mask(lat, lon):
+    """True for cells whose centre lies inside the German border or whose
+    corners touch it."""
+    key = (lat.tobytes(), lon.tobytes())
+    if key in _GER:
+        return _GER[key]
     import shapely
     import shapely.ops
     from cartopy.io import shapereader
-
-    shp = shapefile or shapereader.natural_earth(
+    shp = GER_SHAPEFILE or shapereader.natural_earth(
         resolution="10m", category="cultural", name="admin_0_countries")
     geoms = [r.geometry for r in shapereader.Reader(shp).records()
              if "Germany" in (r.attributes.get("ADMIN"), r.attributes.get("NAME"),
@@ -347,519 +345,173 @@ def _germany_polygon_mask(lat, lon, shapefile=None):
     if not geoms:
         raise ValueError(f"Germany not found in {shp}")
     geom = shapely.ops.unary_union(geoms)
-    if hasattr(shapely, "contains_xy"):                      # shapely >= 2.0
+    if hasattr(shapely, "contains_xy"):
         contains = shapely.contains_xy
-    else:                                                    # shapely 1.8
+    else:
         from shapely import vectorized
         contains = vectorized.contains
     lon2d, lat2d = np.meshgrid(lon, lat)
     inside = contains(geom, lon2d, lat2d)
-    dlat = abs(lat[1] - lat[0]) if lat.size > 1 else 0.0
-    dlon = abs(lon[1] - lon[0]) if lon.size > 1 else 0.0
+    dlat, dlon = abs(lat[1] - lat[0]), abs(lon[1] - lon[0])
     for dy, dx in ((-dlat / 2, -dlon / 2), (-dlat / 2, dlon / 2),
                    (dlat / 2, -dlon / 2), (dlat / 2, dlon / 2)):
-        inside = inside | contains(geom, lon2d + dx, lat2d + dy)
-    return xr.DataArray(inside, coords={"lat": lat, "lon": lon},
-                        dims=("lat", "lon"))
+        inside |= contains(geom, lon2d + dx, lat2d + dy)
+    _GER[key] = inside
+    return inside
 
 
-def load_static(var_file, name, sfx=""):
-    """Load a static (STATIC_YEAR) field from BASE/<name>/ as a (lat, lon) array.
-    The field is picked by name (STATIC_VARS), else the first data variable on
-    the lat/lon grid -- files may also hold e.g. time_bnds or crs variables."""
-    file = (f"cerra_dm_{name}_{STATIC_YEAR}{sfx}.nc" if sfx
-            else f"cerra_dm_{name}_{STATIC_YEAR}{REG}.nc")
-    with xr.open_dataset(BASE / name / file) as ds:
-        want = STATIC_VARS.get(name)
-        if want in ds.data_vars:
-            da = ds[want]
-        else:
-            grid_vars = [v for v in ds.data_vars
-                         if {"lat", "lon"} <= set(ds[v].dims)]
-            if not grid_vars:
-                raise ValueError(f"no (lat, lon) variable in {file}: {list(ds.data_vars)}")
-            da = ds[grid_vars[0]]
-        if "time" in da.dims:
-            da = da.isel(time=0, drop=True)
-        return da.load().rename(var_file)
-
-def load_orog_hr(var_file="orog"):
-    """HR orography static for the current REG: the land-masked suffix first,
-    then the unmasked one (direct-route ger16/ger32 statics may exist only as
-    ..._remapcon_d01_<reg>_01deg.nc, without _land_thr0.5)."""
-    tried = []
-    for sfx in (STATIC_ADD_SFX, "_remapcon"):
-        path = f"{sfx_d01(sfx)}{REG}{HIGH_RES}"
-        tried.append(f"cerra_dm_orography_{STATIC_YEAR}{path}.nc")
-        try:
-            return load_static(var_file, "orography", sfx=path)
-        except (FileNotFoundError, OSError):
-            continue
-    raise FileNotFoundError("no HR orography static for "
-                            f"REG={REG}: tried {tried}")
-
-
-def build_steady_mask(var_file, lat, lon):
-    """Steady mask (time-independent, lat/lon): 1 where land (lsm >= THRESHOLD),
-    inside/touching the Germany border and orog <= OROG_MAX_M, else 0."""
-    lsm = load_static(var_file, "land_sea_mask")
-    check_same_grid(lsm, xr.DataArray(np.zeros((lat.size, lon.size)),
-                                      coords={"lat": lat, "lon": lon},
-                                      dims=("lat", "lon")), "lsm vs HR data")
-    lsm_binary = lsm.where(lsm >= THRESHOLD, 0)
-    steady = lsm_binary.where(lsm_binary < THRESHOLD, 1)
-    steady = steady.where(germany_polygon_mask(steady.lat.values,
-                                               steady.lon.values), 0)
-    orog = load_static("orog", "orography")
-    check_same_grid(orog, steady, "orography vs lsm")
-    steady = steady.where(orog <= OROG_MAX_M, 0)
-    return steady
-
-
-def open_var(var, var_file, year, suffix=""):
-    """Open a {var}/ product file: cerra_dm_{var}_{REG}{year}{suffix}.nc
-    (suffix e.g. '_2deg' for the coarse file)."""
-    with xr.open_dataset(BASE / var / f"cerra_dm_{var}_{REG}{year}{suffix}.nc") as ds:
-        return ds[var_file].load()
-
-
-def normalize_lon(da):
-    """lon in [-180, 180), ascending lon"""
-    da["lon"] = np.where(da.lon > 180, da.lon - 360, da.lon)
-    return da.isel(lon=np.argsort(da.lon.values))
+def region_cells(region, data2d, lsm2d=None):
+    """Boolean (lat, lon) cells of a steady region (variables.py STEADY_REGIONS)."""
+    r = V.steady_region(region)
+    lat, lon = data2d.lat.values, data2d.lon.values
+    keep = np.ones(data2d.shape, dtype=bool)
+    if r.get("land"):
+        keep &= np.nan_to_num(lsm2d.values, nan=0.0) >= V.LAND_THRESHOLD
+    if r.get("box"):
+        lon0, lon1, lat0, lat1 = r["box"]
+        keep &= (((lat >= lat0) & (lat <= lat1))[:, None]
+                 & ((lon >= lon0) & (lon <= lon1))[None, :])
+    if r.get("germany"):
+        keep &= germany_mask(lat, lon)
+    return keep
 
 
 # =========================================================
-# Pipeline 1: single input (coarse value at the coarse cell centers only)
+# the three kinds of output
 # =========================================================
-def run_single(var, var_file, year):
-    # ---- high resolution data ----
-    original_data = open_var(var, var_file, year)
-    if original_data.time.size > 365:
-        print("Days corrupt", var, year, original_data.time.size)
-
-    # ---- low resolution data ----
-    coarse_data = normalize_lon(open_var(var, var_file, year, suffix=f"_{COARSE_RES}"))
-
-    # ---- coarse cell centers on the HR grid (nearest HR cell per coarse center)
-    lat_hr, lon_hr = original_data.lat.values, original_data.lon.values
-    dlat = abs(lat_hr[1] - lat_hr[0])
-    dlon = abs(lon_hr[1] - lon_hr[0])
-    ilat = nearest_idx(lat_hr, coarse_data.lat.values)
-    ilon = nearest_idx(lon_hr, coarse_data.lon.values)
-    lat_valid = np.abs(lat_hr[ilat] - coarse_data.lat.values) < dlat / 2 + 1e-6
-    lon_valid = np.abs(lon_hr[ilon] - coarse_data.lon.values) < dlon / 2 + 1e-6
-    coarse_valid = coarse_data.isel(lat=np.where(lat_valid)[0],
-                                    lon=np.where(lon_valid)[0])
-
-    # ---- masked data: coarse values at the centers, 0 elsewhere, ocean NaN ----
-    masked_data = original_data.copy()
-    masked_data[:] = 0
-    masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
-    masked_data.values[:, ilat[:, None], ilon[None, :]] = coarse_valid.values
-
-    # ---- mask file: 1 only where coarse values are ----
-    mask = xr.where((masked_data != 0) & (~np.isnan(masked_data)), 1, 0)
-    steady_mask = (~np.isnan(original_data)).astype(int)
-    mask = mask * steady_mask
-    (BASE / "mask").mkdir(parents=True, exist_ok=True)
-    mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{REG}{year}_mask.nc")
-
-    # ---- steady mask file: land + Germany border + elevation ----
-    steady_mask = build_steady_mask(var_file, original_data.lat.values,
-                                    original_data.lon.values)
-    steady_mask = to_time(steady_mask, original_data).rename(var_file)
-    steady_mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}{year}_{REG}_steady_mask.nc")
-
-    # ---- use HR values where not used for infilling; ocean NaN -> 0 ----
-    masked_data = xr.where(masked_data == 0, original_data, masked_data)
-    masked_data = xr.where(np.isnan(original_data), 0, masked_data)
-    masked_data.to_netcdf(
-        BASE / var / f"cerra_dm_{var}_{REG}{year}_lowres_values_in_highres_grid{COARSE_RES}.nc")
-
-    print(f"single: var {var} year {year} done")
-    return original_data, coarse_data, masked_data, mask, steady_mask
+def make_mask(tk):
+    data = read_field(tk.src, prefer=tk.names)
+    if tk.grid:      # 2 deg source, mask on the 0.1 deg grid of the experiment
+        hr = read_field(tk.grid)
+        vals = block_fill(data, hr.lat.values, hr.lon.values)
+        data = xr.DataArray(vals, dims=("time", "lat", "lon"),
+                            coords={"time": data.time, "lat": hr.lat, "lon": hr.lon})
+    return clean(ones_or_zeros(data.notnull()), tk.short)
 
 
-_FILLED_STEADY = {}   # var -> 2-D steady mask (written once per var)
+def make_steady(tk):
+    data = read_field(tk.src)
+    has_data = data.notnull().any("time")
+    lsm2d = None
+    if V.steady_region(tk.region).get("land"):
+        lsm2d = read_field(tk.lsm, prefer=(V.VARIABLES["land_sea_mask"]["short"],)).isel(time=0)
+        check_same_grid(lsm2d, has_data, f"land-sea mask {Path(tk.lsm).name} vs target")
+    keep = has_data.values & region_cells(tk.region, has_data, lsm2d)
+    if not keep.any():
+        raise ValueError(f"steady region {tk.region!r} has no cell with data on "
+                         f"{Path(tk.src).name}")
+    steady = ones_or_zeros(xr.DataArray(keep, dims=("lat", "lon"),
+                                      coords={"lat": has_data.lat, "lon": has_data.lon}))
+    # on the time axis of the target (as the former steady masks)
+    steady = steady.expand_dims(time=data.time).transpose("time", "lat", "lon")
+    return clean(steady, tk.short)
 
 
-def open_filled_hr(var, var_file, year):
-    var_path = "uv" if var in ("u", "v") else var
-    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{HIGH_RES}.nc"
-    with xr.open_dataset(BASE / var_path / file) as ds:
-        return ds[var_file].load()
+def make_filled(tk):
+    coarse = read_field(tk.coarse, prefer=tk.names)
+    hr = read_field(tk.grid)
+    if tk.keep_nan_of_src and coarse.sizes["time"] != hr.sizes["time"]:
+        raise ValueError(f"time mismatch {Path(tk.coarse).name} vs {Path(tk.grid).name}")
+    vals = block_fill(coarse, hr.lat.values, hr.lon.values)
+    if tk.keep_nan_of_src:
+        vals = np.where(np.isnan(hr.values), np.float32(np.nan), vals)
+    out = xr.DataArray(vals, dims=("time", "lat", "lon"),
+                       coords={"time": coarse.time, "lat": hr.lat, "lon": hr.lon},
+                       attrs=dict(coarse.attrs))
+    out.attrs["source"] = f"{Path(tk.coarse).name}, block-filled by 2a_grid_change_cerra_ger.py"
+    return clean(out, tk.short)
 
 
-def ensure_filled_steady(var, var_file, year, original_data=None):
-    """2-D filled steady masks of var (STEADY_REGIONS: land in Germany and/or
-    all land of the box, each with orog <= OROG_MAX_M), built from the HR
-    orography and written once per var. The file names have no year, so they
-    are not rebuilt for every year. Returns the default ("") mask."""
-    if var in _FILLED_STEADY:
-        return _FILLED_STEADY[var]
-    if original_data is None:
-        original_data = open_filled_hr(var, var_file, year)
-    has_data = original_data.notnull().any(dim="time").astype("int8")
-    if STEADY_LAND_FROM_LSM:
-        lsm = load_static("lsm", "land_sea_mask",
-                          sfx=f"{sfx_d01(STEADY_LSM_SFX)}{REG}{HIGH_RES}")
-        check_same_grid(lsm, has_data, "HR land-sea mask vs HR data")
-        # land by the mask, and only where the target exists (a land-masked target
-        # with a slightly different coast must not put missing cells in the loss)
-        land2d = ((lsm >= THRESHOLD) & (has_data == 1)).astype("int8")
-    else:
-        land2d = has_data
-    orog = None
-    for ovar, oname, osfx in STEADY_OROG:
-        try:
-            orog = load_static(ovar, oname, sfx=f"{sfx_d01(osfx)}{REG}{HIGH_RES}")
-            break
-        except (FileNotFoundError, OSError):
-            continue
-    if orog is None:
-        raise FileNotFoundError("no orography for the elevation cut of the steady mask "
-                                f"(tried {[o[1] for o in STEADY_OROG]})")
-    check_same_grid(orog, land2d, "HR orography vs HR data")
-    # NaN orography (sea of a land-masked file) compares False -> 0
-    land2d = land2d.where(orog <= OROG_MAX_M, 0)
-    (BASE / "mask").mkdir(parents=True, exist_ok=True)
-    default = None
-    for sfx, region in STEADY_REGIONS.items():
-        steady2d = land2d
-        if isinstance(region, (tuple, list)):
-            lon0, lon1, lat0, lat1 = region
-            inside = ((land2d.lon >= lon0) & (land2d.lon <= lon1)
-                      & (land2d.lat >= lat0) & (land2d.lat <= lat1))
-            if not bool(inside.any()):
-                print(f"WARNING: steady region {sfx} {region} lies outside the {REG} box "
-                      "-- skipped")
-                continue
-            steady2d = steady2d.where(inside, 0)
-        elif region:
-            steady2d = steady2d.where(germany_polygon_mask(land2d.lat.values,
-                                                           land2d.lon.values), 0)
-        steady2d = steady2d.astype("int8").load()
-        to_time(steady2d, original_data).rename(var_file).to_netcdf(
-            BASE / "mask" / f"cerra_dm_{var}{REG}{sfx}_steady_mask{HIGH_RES}.nc",
-            encoding={var_file: MASK_ENC})
-        if sfx == "" or default is None:
-            default = steady2d
-    _FILLED_STEADY[var] = default
-    return default
+MAKERS = {"mask": (make_mask, MASK_ENC), "steady": (make_steady, MASK_ENC),
+          "filled": (make_filled, DATA_ENC)}
+
+
+def run_task(tk):
+    maker, enc = MAKERS[tk.kind]
+    write(maker(tk), tk.out, enc)
 
 
 # =========================================================
-# Pipeline 2: filled (blocky: all HR cells of a coarse cell get the coarse value)
+# driver
 # =========================================================
-def run_filled(var, var_file, year):
-    var_path = "uv" if var in ("u", "v") else var
-    path = BASE / var_path
-
-    # ---- high resolution data ----
-    original_data = open_filled_hr(var, var_file, year)
-    if original_data.time.size > 2920:
-        print("Days corrupt", var, year, original_data.time.size)
-
-    # ---- low resolution data ----
-    file = f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
-    with xr.open_dataset(path / file) as ds:
-        coarse_data = normalize_lon(ds[var_file].load())
-    assert coarse_data.time.size == original_data.time.size, \
-        f"time mismatch {var} {year}"
-
-    # ---- block fill: every HR cell of a coarse cell gets the coarse value ----
-    masked_data = original_data.copy()
-    masked_data[:] = block_fill(coarse_data, original_data.lat.values,
-                                original_data.lon.values)
-    masked_data = masked_data.where(~np.isnan(original_data), other=np.nan)
-
-    # ---- filled mask file: 1 everywhere, same time dim as the data ----
-    # (MASK_FROM_DATA vars: 0 where the product is missing, e.g. over sea)
-    if var in MASK_FROM_DATA:
-        mask = data_mask(original_data, var_file).astype("float32")
-    else:
-        mask = xr.ones_like(original_data, dtype="float32").rename(var_file)
-    assert mask.sizes["time"] == original_data.time.size
-    (BASE / "mask").mkdir(parents=True, exist_ok=True)
-    mask.to_netcdf(BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
-                   encoding={var_file: MASK_ENC})
-
-    # ---- steady mask (year-independent, written once per var) ----
-    steady = to_time(ensure_filled_steady(var, var_file, year, original_data),
-                     original_data).rename(var_file)
-
-    # ---- ocean NaN -> 0, save blocky lowres-on-highres ----
-    masked_data = xr.where(np.isnan(masked_data), 0, masked_data)
-    masked_data.to_netcdf(
-        BASE / var / (f"cerra_dm_{var}_{year}{REG}_lowres_values{COARSE_RES}"
-                      f"_filled_highres_grid{HIGH_RES}.nc"))
-
-    print(f"filled: var {var} year {year} done")
-    return original_data, coarse_data, masked_data, mask, steady
+def free_memory():
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:
+        pass
 
 
-# =========================================================
-# Masks only (MODE = "masks")
-# =========================================================
-def write_ones_mask(template, name, path):
-    """all-ones int8 mask on the grid and time axis of template"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    xr.ones_like(template, dtype="int8").rename(name).to_netcdf(
-        path, encoding={name: MASK_ENC})
-    return path
-
-
-def run_masks(var, var_file, year):
-    """filled mask (0.1 and/or 2 deg) and steady masks of one CERRA (var, year)"""
-    var_path = "uv" if var in ("u", "v") else var
-    written = []
-    if "high" in MASK_GRIDS:
-        original_data = open_filled_hr(var, var_file, year)
-        out = BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"
-        if var in MASK_FROM_DATA:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            data_mask(original_data, var_file).to_netcdf(
-                out, encoding={var_file: MASK_ENC})
-            written.append(out)
-        else:
-            written.append(write_ones_mask(original_data, var_file, out))
-        ensure_filled_steady(var, var_file, year, original_data)   # once per var
-        del original_data
-    if "coarse" in MASK_GRIDS:
-        coarse_file = BASE / var_path / f"cerra_dm_{var}_{year}{ADD_SFX}{REG}{COARSE_RES}.nc"
-        if coarse_file.exists():
-            with xr.open_dataset(coarse_file) as ds:
-                coarse = ds[var_file].load()
-            out = BASE / "mask" / f"cerra_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"
-            if var in MASK_FROM_DATA:
-                out.parent.mkdir(parents=True, exist_ok=True)
-                data_mask(coarse, var_file).to_netcdf(out, encoding={var_file: MASK_ENC})
-                written.append(out)
-            else:
-                written.append(write_ones_mask(
-                    coarse, var_file, out))
-        else:   # static fields have no coarse product: nothing to mask there
-            print(f"masks: no coarse file {coarse_file.name}, 2 deg mask skipped")
-    print(f"masks: var {var} year {year} done ({', '.join(p.name for p in written)})")
-
-
-def run_masks_era5(var, year):
-    """all-ones masks of one ERA5 input (var, year): on the 0.1 deg grid of the
-    region (filled runs) and/or on its own 2 deg grid (native runs)"""
-    e, short = era5_spec(var)
-    src = era5_source_file(var, year)
-    with xr.open_dataset(src) as ds:
-        want = e.get("name", e["var"])
-        name = want if want in ds.data_vars else next(
-            v for v in ds.data_vars if {"lat", "lon"} <= set(ds[v].dims))
-        coarse = ds[name].load()
-    if "lev" in coarse.dims or "plev" in coarse.dims:
-        coarse = coarse.squeeze(drop=True)
-    written = []
-    if "high" in MASK_GRIDS:
-        hr = load_orog_hr()
-        written.append(write_ones_mask(
-            to_time(hr, coarse), short,
-            BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc"))
-    if "coarse" in MASK_GRIDS:
-        written.append(write_ones_mask(
-            coarse, short,
-            BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{COARSE_RES}.nc"))
-    print(f"masks ERA5: var {var} year {year} done ({', '.join(p.name for p in written)})")
-
-
-# =========================================================
-# Pipeline 3: ERA5 inputs (ERA5_VARS), filled like pipeline 2
-# =========================================================
-_ERA5_SPECS = None
-
-
-def era5_spec(var):
-    """era5 source of var from climatereconstructionai/variables.py (loaded by
-    path, no torch import): dict(var, level, tag)."""
-    global _ERA5_SPECS
-    if _ERA5_SPECS is None:
-        import importlib.util
-        try:
-            root = Path(__file__).resolve().parents[1]
-        except NameError:                  # notebook: run from notebooks/
-            root = Path.cwd().parent
-        spec = importlib.util.spec_from_file_location(
-            "crai_variables", root / "climatereconstructionai" / "variables.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _ERA5_SPECS = {k: mod.era5_source(k) for k in mod.VARIABLES}
-        _ERA5_SPECS["_short"] = {k: v["short"] for k, v in mod.VARIABLES.items()}
-    e = _ERA5_SPECS.get(var)
-    if not e:
-        raise ValueError(f"{var} has no era5 source in climatereconstructionai/variables.py")
-    return e, _ERA5_SPECS["_short"][var]
-
-
-def era5_source_file(var, year):
-    e, _ = era5_spec(var)
-    # level in hPa in variables.py, in Pa in the pre_process_era5.py file names
-    lev = f"_lev{int(e['level']) * 100}" if e.get("level") else ""
-    return (ERA5_BASE / e["var"]
-            / f"era5_{e.get('prefix', 'dm')}_{e['var']}{lev}_{year}_{e['tag']}{REG}{COARSE_RES}.nc")
-
-
-def run_filled_era5(var, year):
-    """ERA5 2 deg product -> blocky values on the HR grid of the region (the
-    grid of the static HR orography), variable renamed to the short name;
-    all-ones filled mask. No land masking: ERA5 inputs are upper-air fields."""
-    e, short = era5_spec(var)
-    src = era5_source_file(var, year)
-    with xr.open_dataset(src) as ds:
-        want = e.get("name", e["var"])
-        name = want if want in ds.data_vars else next(
-            v for v in ds.data_vars if {"lat", "lon"} <= set(ds[v].dims))
-        coarse_data = normalize_lon(ds[name].load())
-    if "lev" in coarse_data.dims or "plev" in coarse_data.dims:
-        coarse_data = coarse_data.squeeze(drop=True)
-    if coarse_data.time.size != 365:
-        print(f"WARNING: {src.name} has {coarse_data.time.size} days "
-              "(CERRA products: 365, Feb 29 removed)")
-
-    hr = load_orog_hr()
-    lat_hr, lon_hr = hr.lat.values, hr.lon.values
-    filled = block_fill(coarse_data, lat_hr, lon_hr)
-    filled = np.where(np.isnan(filled), 0, filled).astype("float32")
-    out = xr.DataArray(filled, dims=("time", "lat", "lon"),
-                       coords={"time": coarse_data.time, "lat": hr.lat, "lon": hr.lon},
-                       name=short, attrs=dict(coarse_data.attrs))
-    out.attrs["source"] = f"ERA5 {src.name}, block-filled by 2a_grid_change_cerra_ger.py"
-
-    (BASE / var).mkdir(parents=True, exist_ok=True)
-    (BASE / "mask").mkdir(parents=True, exist_ok=True)
-    xr.ones_like(out, dtype="float32").rename(short).to_netcdf(
-        BASE / "mask" / f"era5_dm_{var}_{year}{REG}_filled_mask{HIGH_RES}.nc",
-        encoding={short: MASK_ENC})
-    out.to_netcdf(BASE / var / (f"era5_dm_{var}_{year}{REG}_lowres_values{COARSE_RES}"
-                                f"_filled_highres_grid{HIGH_RES}.nc"))
-    print(f"filled ERA5: var {var} year {year} done ({src.name})")
-
-
-def _run_era5_in_child(var, year):
-    target = run_masks_era5 if MODE == "masks" else run_filled_era5
-    p = mp.get_context("fork").Process(target=target, args=(var, year))
-    p.start()
-    p.join()
-    if p.exitcode != 0:
-        raise RuntimeError(f"ERA5 {var} {year} failed (exit code {p.exitcode})")
-
-
-def run_all_era5():
-    """filled ERA5 inputs of every variable in ERA5_VARS for its years"""
-    if MODE not in ("filled", "both", "masks"):
-        return
-    for var in ERA5_VARS:
-        era5_spec(var)                        # fail early on an unknown variable
-        for year in years_for(var):
-            if ISOLATE:
-                _run_era5_in_child(var, year)
-            elif MODE == "masks":
-                run_masks_era5(var, year)
-            else:
-                run_filled_era5(var, year)
-            free_memory()
-
-
-# =========================================================
-# Optional quick-look plots
-# =========================================================
-def plot_quicklook(original_data, masked_data, mask, steady_mask, var, year):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(1, 4, figsize=(25, 6))
-    plt.rcParams.update({"font.size": 12})
-    original_data.isel(time=0).plot(ax=axes[0]); axes[0].set_title("HR original")
-    masked_data.isel(time=0).plot(ax=axes[1]); axes[1].set_title("masked (coarse on HR grid)")
-    mask.isel(time=0).plot(ax=axes[2]); axes[2].set_title("mask")
-    steady_mask.isel(time=0).plot(ax=axes[3]); axes[3].set_title("steady mask")
-    fig.suptitle(f"{var} {year}")
-    out = Path("2a_quicklook") / f"{var}_{year}.png"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=120)
-    print(f"plot written to {out}")
-
-
-# =========================================================
-# Driver
-# =========================================================
-def run_year(var, var_file, year):
-    """single and/or filled pipeline for one (var, year); returns the results
-    of the last pipeline run (for the quick-look plots)"""
-    results = None
-    if MODE in ("single", "both"):
-        results = run_single(var, var_file, year)
-    if MODE in ("filled", "both"):
-        results = run_filled(var, var_file, year)
-    if MODE == "masks":
-        run_masks(var, var_file, year)
-    return results
-
-
-def _run_in_child(var, var_file, year):
-    """run one (var, year) in a forked process; raises if it failed.
-    fork (not spawn): the child sees the settings changed in the notebook."""
-    p = mp.get_context("fork").Process(target=run_year, args=(var, var_file, year))
+def _in_child(tk):
+    p = mp.get_context("fork").Process(target=run_task, args=(tk,))
     p.start()
     p.join()
     if p.exitcode != 0:
         why = ("killed by SIGKILL -- most likely out of memory"
                if p.exitcode == -9 else f"exit code {p.exitcode}")
-        raise RuntimeError(f"{var} {year} failed: {why}")
+        raise RuntimeError(f"{Path(tk.out).name}: {why}")
 
 
-def run_all(keep_last=True):
-    """process every variable in VAR_NAMES for its years (years_for).
-    keep_last=True: the very last (var, year) runs in this process and its
-    results are returned for plotting; everything else follows ISOLATE."""
-    global ADD_SFX
-    default_sfx = ADD_SFX
-    tasks = [(v, vf, y) for v, vf in VAR_NAMES.items() for y in years_for(v)]
-    last = None
-    try:
-        for i, task in enumerate(tasks):
-            last = _run_task(i, task, len(tasks), keep_last, default_sfx) or last
-    finally:
-        ADD_SFX = default_sfx
-    return last
+def needed_inputs(tk):
+    return [f for f in (tk.src, tk.grid, tk.coarse, tk.lsm) if f]
 
 
-def _run_task(i, task, n_tasks, keep_last, default_sfx):
-    global ADD_SFX
-    var, var_file, year = task
-    ADD_SFX = sfx_d01(ADD_SFX_VAR.get(var, default_sfx))
-    is_last = i == n_tasks - 1
-    if MODE in ("filled", "both") or (MODE == "masks" and "high" in MASK_GRIDS):
-        # built in the parent so forked children inherit it (written once)
-        ensure_filled_steady(var, var_file, year)
-    last = None
-    if ISOLATE and not (keep_last and is_last):
-        _run_in_child(var, var_file, year)
-    else:
-        res = run_year(var, var_file, year)
-        if keep_last and is_last:
-            last = (var, year, res)
-        del res
-    free_memory()
-    return last
+def run(patterns, mode=MODE, splits=SPLITS, overwrite=OVERWRITE, dry_run=DRY_RUN,
+        isolate=ISOLATE):
+    global C, V
+    if C is None:
+        C = load_config()
+        V = C._VARTAB
+    if mode not in ("masks", "filled"):
+        raise ValueError(f"mode must be 'masks' or 'filled', got {mode!r}")
+    tasks, configs = collect_tasks(patterns, mode, splits)
+    order = {"filled": 0, "mask": 1, "steady": 2}
+    tasks.sort(key=lambda t: (order[t.kind], t.out))
+    todo = [t for t in tasks if overwrite or not os.path.isfile(t.out)]
+    missing = {t.out: [f for f in needed_inputs(t) if not os.path.isfile(f)] for t in todo}
+    runnable = [t for t in todo if not missing[t.out]]
+    print(f"{len(configs)} experiment(s), {len(tasks)} file(s): "
+          f"{len(tasks) - len(todo)} exist (skipped{'' if not overwrite else ', overwrite on'}), "
+          f"{len(runnable)} to write, {len(todo) - len(runnable)} with missing input data")
+    for t in todo:
+        if missing[t.out]:
+            print(f"  MISSING input for {Path(t.out).name}: "
+                  + ", ".join(missing[t.out][:2]) + (" ..." if len(missing[t.out]) > 2 else ""))
+    if dry_run:
+        for t in runnable:
+            print(f"  would write [{t.kind}] {t.out}")
+        return runnable
+    failed = []
+    for i, t in enumerate(runnable, 1):
+        try:
+            _in_child(t) if isolate else run_task(t)
+            print(f"[{i}/{len(runnable)}] {t.kind:6s} {t.out}")
+        except Exception as exc:          # keep going, report at the end
+            failed.append((t.out, exc))
+            print(f"[{i}/{len(runnable)}] FAILED {t.out}: {exc}")
+        free_memory()
+    if failed:
+        print(f"{len(failed)} file(s) failed")
+        sys.exit(1)
+    return runnable
 
 
-# =========================================================
-# Main
-# =========================================================
-def main():
-    run_all_era5()
-    last = run_all(keep_last=PLOT)
-    if PLOT and last is not None and last[2] is not None:
-        var, year, (original_data, _, masked_data, mask, steady_mask) = last
-        plot_quicklook(original_data, masked_data, mask, steady_mask, var, year)
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("experiments", nargs="*", default=None,
+                    help="experiment names / wildcards (default: EXPERIMENTS)")
+    ap.add_argument("--mode", choices=("masks", "filled"), default=MODE)
+    ap.add_argument("--splits", default=",".join(SPLITS),
+                    help="splits whose years are processed (default: train,val,test)")
+    ap.add_argument("--overwrite", action="store_true", default=OVERWRITE,
+                    help="rewrite files that exist (default: skip them)")
+    ap.add_argument("--dry-run", action="store_true", default=DRY_RUN)
+    ap.add_argument("--no-isolate", action="store_true", default=not ISOLATE,
+                    help="run in this process instead of one forked child per file")
+    a = ap.parse_args(argv)
+    run(a.experiments or EXPERIMENTS, mode=a.mode, splits=a.splits.split(","),
+        overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate)
 
 
 if __name__ == "__main__":

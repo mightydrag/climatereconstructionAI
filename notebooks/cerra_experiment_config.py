@@ -101,7 +101,7 @@ era5_root = "/work/uo1075/u244085/era5_data"
 res = "2deg"                  # coarse input resolution (part of the file names)
 high_res = "01deg"            # target grid
 other = "remapcon_land_thr0.5"   # default processing suffix of the target/static files
-static_year = 2005            # year of the static files (orography, lsm, ...)
+# year of the static files (orography, lsm, ...): STATIC_YEAR in variables.py
  
 mask_folder = f"{data_root}/mask"
 mask_folder_test = f"{data_root}/test/mask"
@@ -142,6 +142,8 @@ def _load_variables_table():
 # key -> dict(short, [other], [as_target]); edit climatereconstructionai/variables.py
 _VARTAB = _load_variables_table()
 VARIABLES = _VARTAB.cerra_config()
+static_year = _VARTAB.STATIC_YEAR          # year of every static file
+STEADY_REGIONS = _VARTAB.STEADY_REGIONS    # steady_region names (loss areas)
 # CERRA input keys -> their ERA5 twins (<key>_era5, variables.py ERA5_TWINS)
 era5_twin = _VARTAB.era5_twin
  
@@ -295,10 +297,9 @@ LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mu
 # them as per-variable overrides); older runs keep their land-masked files.
 #   orography / terrain fields: processed without --land-only  -> remapcon_d01
 #   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
-STATIC_OTHER_NEW_BOXES = {"orography": "remapcon", "vwp": "remapcon_nnfill",
-                          "vtso": "remapcon_nnfill",
-                          **{k: "remapcon" for k in ("dz", "slope", "aspect_sin",
-                                                     "aspect_cos", "tpi", "coast_dist")}}
+# (other_filled of the static entries in variables.py)
+STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
+                          if v.get("other_filled")}
 # asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
@@ -319,6 +320,11 @@ UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700"
 # "rolling" entries in variables.py)
 RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
+# the same with a dew point mean instead of the RH mean: every window has an ERA5
+# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
+# (CERRA: dewpoint --ndays 10; ERA5: pre_process_era5.py 2d --roll 10)
+RZWC_AGG_TD = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
+               for v in RZWC_AGG]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
 # d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
 # the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
@@ -346,6 +352,14 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     bad = [v for v in [*targets, *static] if VARIABLES[v].get("era5")]
     if bad:
         raise ValueError(f"{bad}: variables with an ERA5 source can only be inputs")
+    bad = [v for v in static if not _VARTAB.is_static(v)]
+    if bad:
+        raise ValueError(f"{bad}: not static in variables.py (static=True), use them as inputs")
+    for t in targets:
+        _VARTAB.steady_base(t)   # KeyError: no steady mask source in variables.py
+    bad = [v for v in [*targets, *inputs] if _VARTAB.is_static(v)]
+    if bad:
+        raise ValueError(f"{bad}: static fields go into static=[...]")
  
     b = dict(BOXES[box])
     cfg = {
@@ -363,6 +377,7 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
     box_steady = b.pop("steady_region", None)
     sr = box_steady if steady_region is None else steady_region
+    _VARTAB.steady_region(sr)                  # KeyError for an unknown region
     if sr:
         cfg["steady_region"] = sr
  
@@ -527,6 +542,15 @@ EXPERIMENTS = {
        for bx in NEW_BOXES},
     **{f"rzwc-{bx}-daily-agg-norzwc-boxland":
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    # the same two with the dew point mean instead of the RH mean (ERA5-ready)
+    **{f"rzwc-{bx}-daily-agg-td-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    **{f"rzwc-{bx}-daily-agg-td-norzwc-boxland":
+        exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
@@ -725,7 +749,9 @@ EXPERIMENTS = {
 # ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
 # The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
 # variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
-# rzwc has no ERA5 version: its rolling inputs have no ERA5 twins yet.
+# rzwc: only the -agg-td- runs (relative_humidity_10dmean has no ERA5 twin). The
+# coarse rzwc input of rzwc-{bx}-daily-agg-td-boxland stays CERRA (no ERA5 twin;
+# MPI-GE: JSBACH mrsol), the -norzwc- run is ERA5 only.
 def era5_version(cfg):
     """Copy of an experiment whose inputs are their ERA5 twins."""
     return dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
@@ -741,6 +767,9 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    # root-zone soil moisture with the dew point window
+    "rzwc-{bx}-daily-agg-td-boxland",
+    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
 )]
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
 
@@ -755,7 +784,17 @@ SMOKE_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",  # Tmax, Tmin, Td (asymmetric)
     "t2m-td-{bx}-daily-gauss-asym-q-boxland",       # T, Td
     "tp-{bx}-daily-hurdle-asym-localnorm-boxland",  # tp
-    "rzwc-{bx}-daily-sums-boxland",                 # rzwc
+    "rzwc-{bx}-daily-sums-boxland",                 # rzwc (LSTM window, legacy)
+    # start-day tp (no LSTM): baseline, next-day predictors, ERA5 tp lags (+ q)
+    "tp-{bx}-startday-hurdle-asym-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
+    "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    # rzwc without an LSTM (rolling windows), with / without the coarse rzwc
+    "rzwc-{bx}-daily-agg-boxland",
+    "rzwc-{bx}-daily-agg-norzwc-boxland",
+    "rzwc-{bx}-daily-agg-td-boxland",
+    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
 )]
 SMOKE_OF += [f"{k}-era5" for k in ERA5_OF]          # the ERA5-predictor versions
 
@@ -854,8 +893,9 @@ NATIVE_JSON_TPL = {
 # processing suffix of the 2 deg products per variable (as ADD_SFX_VAR in
 # 2a_grid_change_cerra_ger.py: upper-air fields are not land-masked); all
 # other variables use `other`
-NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
-                                        "u700", "t700", "z500", "z700")}
+# (input_other in variables.py)
+NATIVE_OTHER = {k: v["input_other"] for k, v in _VARTAB.VARIABLES.items()
+                if v.get("input_other")}
 
 # ---- ERA5 inputs (variables with an `era5` source in variables.py) ----
 # CERRA has no specific humidity on pressure levels, so q850/q700 are trained
@@ -1029,6 +1069,9 @@ def native_prep_commands(key, cfg):
                 prep = f"-chname,{e['name']},{var_names[var]} -setmisstonn"
             else:
                 src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
+                folder = _VARTAB.src_folder(var)          # u, v: products in uv/
+                if folder != var:
+                    src = src.replace(f"/{var}/", f"/{folder}/", 1)
                 prep = "setmisstonn"
             dst = input_file(ctx, cfg, var, year)
             msk = input_mask_file(ctx, cfg, var, year)
@@ -1048,9 +1091,8 @@ def era5_filled_hint(key, cfg):
     reg_ = cfg_reg(cfg)
     srcs = "\n".join(f"      {era5_source_file(ctx, v, '<year>')}" for v in ev)
     return (f"  [{key}] filled ERA5 inputs ({', '.join(ev)}): make them with "
-            f"notebooks/2a_grid_change_cerra_ger.py, REG = \"_{reg_}\", VAR_NAMES = {{}} and\n"
-            f"      ERA5_VARS = [{', '.join(repr(v) for v in ev)}] (sources: pre_process_era5.py\n"
-            f"{srcs})")
+            f"python3 notebooks/2a_grid_change_cerra_ger.py --mode filled {key}\n"
+            f"      (sources: pre_process_era5.py\n{srcs})")
 
 
 def fmt_tpl(tpl, ctx, cfg, **kw):

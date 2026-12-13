@@ -1327,7 +1327,8 @@ def build_keep_mask(args, mask_file, ref_file):
     if args.mask_mode == "keep":
         keep = m == args.mask_value   # keep ONLY mask == value
     else:
-        keep = m != args.mask_value   # NaN the cells with mask == value
+        # NaN the cells with mask == value; NaN mask cells are dropped too
+        keep = (m != args.mask_value) & m.notnull()
 
     # Collapse any remaining non-spatial dimension (e.g. a time axis in
     # the mask file): a cell is kept only if the condition holds for ALL

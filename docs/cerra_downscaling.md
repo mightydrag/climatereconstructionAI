@@ -433,8 +433,13 @@ only enter the hash of native experiments.
 
 ## 5. Known data issue: zeros over sea in the filled inputs
 
-Not changed in this PR, but relevant for every filled (blocky 0.1°) experiment.
-`run_filled` in `notebooks/2a_grid_change_cerra_ger.py` cuts the blocky coarse
+**Fixed for files written by the reworked 2a script (section 12):** the blocky
+inputs keep NaN where the 0.1° product has no value, and the masks are 0
+there, so the loader treats those cells as missing instead of as valid zeros. Files made by
+the old script, and runs trained on them, still have the problem below; rewrite
+them with `--overwrite` (new runs need no new names: the file names are the same).
+
+The old `run_filled` in `notebooks/2a_grid_change_cerra_ger.py` cut the blocky coarse
 values to the land cells of the 0.1° file and writes the rest as **0 in raw
 units**. For the land-only surface variables (t2m, t2max, t2min, dewpoint, msl,
 u, v, tp) that means 0 K / 0 Pa over the sea. The loader treats these zeros as
@@ -661,11 +666,10 @@ Recipe (all steps are opt-in; the defaults still produce the old Germany/0.1° f
    `--margin` sets the coarse-remap source margin in `--region-only` mode. Statics
    (orography, land-sea mask) and the upper-air variables (without `--land-only`)
    go through the same call.
-3. **Masks and blocky inputs** (`2a_grid_change_cerra_ger.py`): set
-   `REG = "_ceu"`, `HIGH_RES = "_0125deg"`. The script now writes two steady masks
-   per variable: `..._ceu_steady_mask_0125deg.nc` (land in Germany) and
-   `..._ceu_boxland_steady_mask_0125deg.nc` (all land of the box, `STEADY_REGIONS`).
-   Run it before `--residual`, which copies both masks for the `_res` keys.
+3. **Masks and blocky inputs** (`2a_grid_change_cerra_ger.py`, section 12): run
+   it for the `ceu0125` experiments; it writes the masks those experiments point
+   to (land in Germany, or all land of the box with `steady_region="boxland"`).
+   Run it before `--residual`, which copies the masks for the `_res` keys.
 4. **Terrain fields:** `terrain_features.py ... --reg ceu --res 0125deg` with the
    0.125° orography and the `_ceu_2deg` orography.
 5. **Generator:** a box entry with its own fine grid,
@@ -810,7 +814,7 @@ Unit tests: `tests/test_local_norm.py`.
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
         │   0.1° targets, 2° products, (residual targets <var>_res)
         ▼
-2a_grid_change_cerra_ger.py               blocky 0.1° inputs + filled/steady masks
+2a_grid_change_cerra_ger.py <experiments> masks (1/0) + steady masks [--mode filled: blocky 0.1° inputs]
         │                                 (run before --residual for the mask copies)
         ▼
 cerra_experiment_config.py                JSON lists + train/eval configs
@@ -834,6 +838,63 @@ add_coarse_back.py (residual runs)  →  4a_analysis_script.py (4a_submit_evalua
         pass 3: CRPS, Brier / reliability (hurdle runs), dry/wet spells ≥ 10 days
         → <run>/analysis/ (stats file, maps, <tag>_prob_spell_maps.nc)
 ```
+
+## 12. Masks: `notebooks/2a_grid_change_cerra_ger.py`
+
+The script takes its whole setup from the experiment config and
+`climatereconstructionai/variables.py`; there are no variable lists, tags or
+regions to edit in it any more.
+
+```
+python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
+python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'     # list only
+python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
+```
+
+- **Selection:** experiment names or wildcards as in `cerra_experiment_config.py`
+  (default `EXPERIMENTS` in its settings block: all ger16 / ger32 experiments).
+  For each one it writes exactly the mask files the config's JSON lists refer to,
+  for the years of `--splits` (default train, val, test).
+- **Mode:** `masks` (default) writes only masks; `filled` also the blocky 0.1°
+  inputs of the filled (non-native) experiments.
+- **Mask values:** 1 where the data the model reads has a value, 0 where it is
+  NaN (int8); steady masks 1 = in the loss, 0 = not. (A NaN in a mask file,
+  e.g. from another tool, is read as 0 by the loader.)
+  Sources: the 0.1° product of the variable (inputs, targets), the static file
+  (statics), the 2° file the native runs read (`*_nnfill.nc`, made by
+  `make_native_inputs_<exp>.sh` -- run that first), the ERA5 product block-filled
+  on the 0.1° grid (filled ERA5 inputs).
+- **Statics** (`static=True` in variables.py) exist only for `STATIC_YEAR` (2005):
+  one data file and one mask file each.
+- **Steady masks:** built only from the CERRA fields marked in `variables.py`
+  (`steady_keys()`: all statics plus `steady=True` on tp, t2m, t2max, t2min,
+  rzwc), for the box and `steady_region` of each selected experiment. A target
+  without its own (`steady_from`: dewpoint and relative_humidity -> t2m,
+  tp_startday -> tp, `*_res` -> their base) gets that field's mask under its own
+  name, because the loader needs one steady mask per target. A new target needs
+  `steady=True` or `steady_from` (the config refuses it otherwise). The region
+  comes from `STEADY_REGIONS`, always limited to cells where the field has values:
+
+  | `steady_region` | cells | file infix |
+  |---|---|---|
+  | `""` (default), `"germany"` | land inside / touching the German border | none / `_germany` |
+  | `"boxland"` | all land of the box | `_boxland` |
+  | `"ger16"` | land of the 16 x 16° box 2–18E, 43–59N | `_ger16` |
+
+  `ger16` on the ger32 box covers the same cells as `boxland` on ger16, so the two
+  boxes can be compared with the same loss area. Land = land-sea fraction ≥ 0.5.
+  The elevation cut of the old script (`OROG_MAX_M`, 10000 m = off) is gone.
+- **Rerun:** files that exist are skipped; `--overwrite` rewrites them. Output is
+  written to a temporary file and renamed, so an interrupted run leaves no partial
+  file behind. Missing source files are listed (nothing is written for them).
+- **Tags from variables.py:** `other` (target/product tag), `other_filled`
+  (statics without missing values on ger16 / ger32), `input_other` (products read
+  as predictors, e.g. the not land-masked upper-air fields), `src_folder` (u, v:
+  products in `uv/`).
+
+The legacy pipelines of the old script (`single`, coarse values at the cell
+centres only, old 0.05° Germany setup) are not part of it any more; the
+notebooks `2a_grid_change_cerra_*.ipynb` still have them.
 
 ### Testing status
 
