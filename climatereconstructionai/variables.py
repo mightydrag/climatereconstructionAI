@@ -277,6 +277,7 @@ ERA5_TWINS = {
     "t2m_10dmean":   dict(var="2t", prefix="dm_r10d", **_S),
     "t2m_30dmean":   dict(var="2t", prefix="dm_r30d", **_S),
     "tp_7dsum":      dict(var="tp", prefix="day_r7d", **_S),
+    "tp_10dsum":      dict(var="tp", prefix="day_r10d", **_S),
     "tp_30dsum":     dict(var="tp", prefix="day_r30d", **_S),
     "tp_90dsum":     dict(var="tp", prefix="day_r90d", **_S),
 }
