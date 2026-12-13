@@ -179,3 +179,31 @@ def test_vars_only_the_listed_variables(grid_change):
     assert rest and not {mod.task_var(t) for t in rest} & {"t2max", "q850", "q850_era5"}
     with pytest.raises(ValueError):
         mod.collect_tasks([VPD], "masks", mod.SPLITS, ["no_such_var"])
+
+
+def test_steady_regions_all_writes_every_region(grid_change):
+    mod = grid_change
+    tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS, steady_regions=["all"])
+    steady = {os.path.basename(t.out) for t in tasks if t.kind == "steady"}
+    for region in mod.V.STEADY_REGIONS:
+        infix = f"_{region}" if region else ""
+        for v in mod.V.steady_keys() + ["dewpoint"]:
+            assert f"cerra_dm_{v}_ger16{infix}_steady_mask_01deg.nc" in steady, (region, v)
+    # default: only the experiment's own region (boxland)
+    tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS)
+    steady = {os.path.basename(t.out) for t in tasks if t.kind == "steady"}
+    assert steady and all("_boxland_steady_mask" in n for n in steady)
+    # a list; unknown names fail
+    tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS, steady_regions=["gerbox", "ger16"])
+    steady = {os.path.basename(t.out) for t in tasks if t.kind == "steady"}
+    assert any("_gerbox_steady_mask" in n for n in steady)
+    assert any("_ger16_ger16_steady_mask" in n for n in steady)
+    assert not any("_boxland_steady_mask" in n for n in steady)
+    with pytest.raises(KeyError):
+        mod.collect_tasks([VPD], "masks", mod.SPLITS, steady_regions=["nowhere"])
+    # written and readable: the gerbox masks hold only land inside the box
+    written = run(mod, [VPD], steady_regions=["gerbox"])
+    out = next(t.out for t in written
+               if t.out.endswith("cerra_dm_t2max_ger16_gerbox_steady_mask_01deg.nc"))
+    v = _vals(out)
+    assert set(np.unique(v)) <= {0, 1} and 0 < v.sum() < v.size
