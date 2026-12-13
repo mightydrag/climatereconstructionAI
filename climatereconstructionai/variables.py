@@ -77,6 +77,7 @@ def soil_column_expr(var, name, bottom, top=0.0, bounds=JSBACH_SOIL_BOUNDS):
         terms.append(lev if w >= 1.0 - 1e-9 else "{:.4f}*{}".format(w, lev))
     return "{}=({})/{:g}".format(name, "+".join(terms), 1000.0 * (bottom - top))
 
+
 VARIABLES = {
     # ---- temperature / humidity ------------------------------------------------
     "t2m": dict(short="2t", qdm="add", mpi=dict(var="tas", table="day")),
@@ -198,14 +199,14 @@ VARIABLES = {
                        era5=dict(var="q_lead1", level=850)),
     # geopotential height [m] -> geopotential [m2 s-2] as in CERRA
     "z850": dict(short="z850", qdm="add",
-                      mpi=dict(var="zg", table="day", level=85000,
-                    ops=["-mulc,{}".format(G)], units="m2 s-2")),
+                 mpi=dict(var="zg", table="day", level=85000,
+                          ops=["-mulc,{}".format(G)], units="m2 s-2")),
     "z700": dict(short="z700", qdm="add",
-                      mpi=dict(var="zg", table="day", level=70000,
-                               ops=["-mulc,{}".format(G)], units="m2 s-2")),
+                 mpi=dict(var="zg", table="day", level=70000,
+                          ops=["-mulc,{}".format(G)], units="m2 s-2")),
     "z500": dict(short="z500", qdm="add",
-                      mpi=dict(var="zg", table="day", level=50000,
-                               ops=["-mulc,{}".format(G)], units="m2 s-2")),
+                 mpi=dict(var="zg", table="day", level=50000,
+                          ops=["-mulc,{}".format(G)], units="m2 s-2")),
     # ---- residual targets (2a_grid_change_cerra_ger.py, RESIDUAL_VARS) ----------
     # HR field minus its blocky 2 deg value; targets only. After the evaluation
     # add the coarse input back with notebooks/add_coarse_back.py.
@@ -250,20 +251,25 @@ ERA5_SURFACE_TAG = "remapcon"
 _S = dict(tag=ERA5_SURFACE_TAG)
 ERA5_TWINS = {
     # surface
-    "t2m":      dict(var="2t", **_S),                    # 2t
-    "t2max":    dict(var="t2max", prefix="day", **_S),   # 2t --stat max
-    "t2min":    dict(var="t2min", prefix="day", **_S),   # 2t --stat min
+    "t2m": dict(var="2t", **_S),                    # 2t
+    "t2max": dict(var="t2max", prefix="day", **_S),   # 2t --stat max
+    "t2min": dict(var="t2min", prefix="day", **_S),   # 2t --stat min
     "dewpoint": dict(var="2d", **_S),                    # 2d
-    "mslp":     dict(var="msl", **_S),                   # msl
-    "u":        dict(var="10u", **_S),                   # 10u
-    "v":        dict(var="10v", **_S),                   # 10v
-    "tp":       dict(var="tp", prefix="day", **_S),      # tp --stat sum  (mm/day, as CERRA)
+    "mslp": dict(var="msl", **_S),                   # msl
+    "u": dict(var="10u", **_S),                   # 10u
+    "v": dict(var="10v", **_S),                   # 10v
+    "tp": dict(var="tp", prefix="day", **_S),      # tp --stat sum  (mm/day, as CERRA)
     # pressure levels
-    "t850": dict(var="t", level=850), "t700": dict(var="t", level=700), "t500": dict(var="t", level=500),   # t --level 850|700
-    "rh850": dict(var="r", level=850), "rh700": dict(var="r", level=700), "rh500": dict(var="r", level=500), # r --level ...
-    "q850": dict(var="q", level=850), "q700": dict(var="q", level=700), "q500": dict(var="q", level=500), # r --level ...
-    "u850": dict(var="u", level=850), "u700": dict(var="u", level=700),  "u500": dict(var="u", level=500),  # u --level ...
-    "v850": dict(var="v", level=850), "v700": dict(var="v", level=700), "v500": dict(var="v", level=500),   # v --level ...
+    "t850": dict(var="t", level=850), "t700": dict(var="t", level=700),  # t --level 850|700|500
+    "t500": dict(var="t", level=500),
+    "rh850": dict(var="r", level=850), "rh700": dict(var="r", level=700),
+    "rh500": dict(var="r", level=500),
+    "q850": dict(var="q", level=850), "q700": dict(var="q", level=700),
+    "q500": dict(var="q", level=500),
+    "u850": dict(var="u", level=850), "u700": dict(var="u", level=700),
+    "u500": dict(var="u", level=500),
+    "v850": dict(var="v", level=850), "v700": dict(var="v", level=700),
+    "v500": dict(var="v", level=500),
     "z850": dict(var="z", level=850),
     "z700": dict(var="z", level=700),               # z --level 700  (m2 s-2, as CERRA)
     "z500": dict(var="z", level=500),               # z --level 500
@@ -274,11 +280,11 @@ ERA5_TWINS = {
     "mslp_lead1": dict(var="msl_lead1", **_S),
     # rolling means/sums: pre_process_era5.py --roll N (trailing N-day
     # runmean/runsum, product id gets _rNd: era5_dm_r10d_2t_... / era5_day_r30d_tp_...)
-    "t2m_10dmean":   dict(var="2t", prefix="dm_r10d", **_S),
-    "t2m_30dmean":   dict(var="2t", prefix="dm_r30d", **_S),
-    "tp_7dsum":      dict(var="tp", prefix="day_r7d", **_S),
-    "tp_30dsum":     dict(var="tp", prefix="day_r30d", **_S),
-    "tp_90dsum":     dict(var="tp", prefix="day_r90d", **_S),
+    "t2m_10dmean": dict(var="2t", prefix="dm_r10d", **_S),
+    "t2m_30dmean": dict(var="2t", prefix="dm_r30d", **_S),
+    "tp_7dsum": dict(var="tp", prefix="day_r7d", **_S),
+    "tp_30dsum": dict(var="tp", prefix="day_r30d", **_S),
+    "tp_90dsum": dict(var="tp", prefix="day_r90d", **_S),
 }
 for _k, _e in ERA5_TWINS.items():
     _v = VARIABLES[_k]
@@ -297,8 +303,8 @@ del _k, _e, _v, _S, _d, _lab
 
 
 def era5_twin(keys):
-    """CERRA keys -> their ERA5 twins where one exists (q850/q700 and static
-    fields stay as they are): era5_twin(["t2m", "q850"]) -> ["t2m_era5", "q850"]."""
+    """CERRA keys -> their ERA5 twins where one exists (static fields stay as
+    they are): era5_twin(["t2m", "q850"]) -> ["t2m_era5", "q850_era5"]."""
     return [k + "_era5" if k in ERA5_TWINS else k for k in keys]
 
 
@@ -457,7 +463,7 @@ def _table():
             src += "   [training: ERA5 {}{}]".format(
                 e["var"], " @{} hPa".format(e["level"]) if e.get("level") else "")
         rows.append("{:<26s} {:<26s} {:<5s} {}".format(key, v["short"], v.get("qdm") or "-",
-                                                         src))
+                                                       src))
     return "\n".join(rows)
 
 

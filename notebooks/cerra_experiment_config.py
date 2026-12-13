@@ -313,7 +313,7 @@ VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
 VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
                 vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
 UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                "geopot700", "geopot500", "mslp"]
+                "z700", "z500", "mslp"]
 # root-zone memory as plain input channels (no LSTM): precipitation sums of one
 # week to three months, temperature / humidity means (CERRA: --ndays, MPI-GE:
 # "rolling" entries in variables.py)
@@ -584,13 +584,13 @@ EXPERIMENTS = {
     "tp-ger-daily-hurdle":      
         exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-with-tp-upper-atmo":      
-        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["z700","z500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     "tp-ger-daily-hurdle-upper-atmo":      
-        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["geopot700","geopot500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
+        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["z700","z500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
     # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
     "tp-ger-daily-hurdle-native":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "geopot700", "geopot500", "mslp"],
+                   "z700", "z500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             hurdle_head="features"),
     # asymmetric U-Net (model/asymmetric_net.py): encoder on the 2 deg grid, decoder
@@ -598,7 +598,7 @@ EXPERIMENTS = {
     # notebooks/terrain_features.py) as its skip pyramid
     "tp-ger-daily-hurdle-asym":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "geopot700", "geopot500", "mslp"],
+                   "z700", "z500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, hurdle_head="features",
             asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
@@ -608,7 +608,7 @@ EXPERIMENTS = {
     # of its grid cell in the training period (statics stay as they are)
     "tp-ger-daily-hurdle-asym-localnorm":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "geopot700", "geopot500", "mslp"],
+                   "z700", "z500", "mslp"],
             box="ger", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, hurdle_head="features",
             asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
@@ -618,7 +618,7 @@ EXPERIMENTS = {
     # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
     "tp-ceu0125-daily-hurdle-asym":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "geopot700", "geopot500", "mslp"],
+                   "z700", "z500", "mslp"],
             box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
             static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
             asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
@@ -628,7 +628,7 @@ EXPERIMENTS = {
     # same inputs; predictors only (paper_unet_statics=True adds the statics)
     "tp-ceu0125-daily-hurdle-paper":
         exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "geopot700", "geopot500", "mslp"],
+                   "z700", "z500", "mslp"],
             box="ceu0125", method="hurdle", window=None, input_grid="native",
             static=["orography"], steady_region="boxland", hurdle_head="features",
             paper_unet=True),
@@ -636,7 +636,7 @@ EXPERIMENTS = {
     # 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
     **{f"tp-ceu0125-daily-{m}-paper": exp(
         "tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-               "geopot700", "geopot500", "mslp"],
+               "z700", "z500", "mslp"],
         box="ceu0125", method=m, window=None, input_grid="native", static=["orography"],
         steady_region="boxland", paper_unet=True, replicas=3,
         **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"} if m == "asym" else {}))
@@ -855,7 +855,7 @@ NATIVE_JSON_TPL = {
 # 2a_grid_change_cerra_ger.py: upper-air fields are not land-masked); all
 # other variables use `other`
 NATIVE_OTHER = {v: "remapcon" for v in ("rh850", "v850", "u850", "t850", "rh700", "v700",
-                                        "u700", "t700", "geopot500", "geopot700")}
+                                        "u700", "t700", "z500", "z700")}
 
 # ---- ERA5 inputs (variables with an `era5` source in variables.py) ----
 # CERRA has no specific humidity on pressure levels, so q850/q700 are trained

@@ -202,6 +202,8 @@ VAR_FILE_DEFAULTS = {
     "mslp":              "msl",
     "geopot700":         "z700",
     "geopot500":         "z",
+    "z700":              "z700",
+    "z500":              "z500",
     "rh850":             "rh850",
     "t850":              "t850",
     "u850":              "u850",

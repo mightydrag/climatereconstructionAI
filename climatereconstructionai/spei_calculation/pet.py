@@ -1,6 +1,4 @@
 import pyet
-import pandas as pd
-import xarray as xr
 
 
 def pet(

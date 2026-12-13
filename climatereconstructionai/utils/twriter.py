@@ -39,7 +39,7 @@ class writer():
         for key, value in parameters_dict.items():
             if isinstance(value, list):
                 value = value[0]
-            if type(value) in (int, float) or ((type(value) == bool) and ('plot' not in key)):
+            if type(value) in (int, float) or ((type(value) is bool) and ('plot' not in key)):
                 hparams_dict[key] = value
         return hparams_dict
 
