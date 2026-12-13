@@ -478,7 +478,7 @@ def era5_version(cfg):
 # that files, masks, inputs and the loss run end to end (train -> best.pth ->
 # eval) before the full run. Own key -> own run name, the full runs are untouched.
 # Early stopping (25 checks x log_interval) cannot fire before max_iter.
-SMOKE_FLAGS = dict(max_iter=2000, log_interval=100, save_model_interval=500, n_iters_val=5)
+SMOKE_FLAGS = dict(max_iter=500, log_interval=50, save_model_interval=100, n_iters_val=5)
 
 
 def smoke(cfg, **flags):
@@ -552,8 +552,8 @@ VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
 # loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
 VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
                 vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", window=(1, 1),
-                   steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1",
+                   steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
@@ -581,11 +581,11 @@ TP_BOX = "ger32"
 TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=True,
                asym_static_features=32)
 # next-day dynamics for the 00-06 UTC part of the target window
-PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
-TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
-             window=None, steady_region="boxland", local_norm="monthly",
+#PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
+TP_CFG = exp("tp_startday", UPPER_AIR_PR, box=TP_BOX, method="hurdle",
+             window=None, steady_region="gerbox", local_norm="grid",
              **TP_HEAD, **ASYM)
-add(f"tp-{TP_BOX}-startday-hurdle-asym-leads-localnorm-boxland", TP_CFG, era5="only")
+add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-boxland", TP_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------
@@ -598,15 +598,17 @@ add(f"tp-{TP_BOX}-startday-hurdle-asym-leads-localnorm-boxland", TP_CFG, era5="o
 # the decoder builds the 0.1 deg field from the terrain and soil statics (wilting
 # point, stress onset), which shape CERRA-Land soil water.
 RZWC_BOX = "ger16"
-RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
-               "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
+RZWC_AGG_TD = ["tp_10dsum", "tp_30dsum", "tp_90dsum",
+               "t2m","t2m_10dmean",
+               "dewpoint","dewpoint_10dmean",
+               "ssrd","ssrd_10dmean"]
 RZWC_STATIC = SOIL_STATIC + LSM          # (orography, vwp, vtso, land-sea fraction)
 # asymmetric decoder statics: terrain fields + soil fields + land-sea fraction
 RZWC_ASYM_STATIC = TERRAIN_STATIC + ["vwp", "vtso"] + LSM
-RZWC_ASYM_CFG = exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, method="l1_style",
-                    window=None, steady_region="boxland",
+RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1_style",
+                    window=None, steady_region="gerbox",
                     **{**ASYM, "static": RZWC_ASYM_STATIC})
-add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-boxland", RZWC_ASYM_CFG, era5="only")
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-gerbox", RZWC_ASYM_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------
