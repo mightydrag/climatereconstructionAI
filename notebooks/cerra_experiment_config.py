@@ -1391,6 +1391,10 @@ def main(sel):
         list_path = eval_file_list_path(config_name, run_name)
         os.makedirs(os.path.dirname(list_path), exist_ok=True)
         texts[list_path] = json.dumps(eval_file_lists(key, cfg), indent=2) + "\n"
+        # copies of the train / eval configs next to it (the submit scripts
+        # keep reading the ones in input/levante)
+        for fname in (train_file, eval_file):
+            texts[os.path.join(os.path.dirname(list_path), fname)] = texts[fname]
         for fname, text in texts.items():
             path = os.path.join(config_out_dir, fname)   # absolute fname wins
             if not force_rewrite and os.path.isfile(path) and open(path).read() == text:
