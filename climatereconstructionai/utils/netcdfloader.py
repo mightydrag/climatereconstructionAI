@@ -86,7 +86,7 @@ def input_month_mask(time_coord, input_months, basename):
         months = np.asarray(time_coord.dt.month)
     except (AttributeError, TypeError, ValueError):
         try:
-            decoded = xr.decode_cf(time_coord.to_dataset(name="time"))["time"]
+            decoded = xr.decode_cf(time_coord.to_dataset(name="__time__"))["__time__"]
             months = np.asarray(decoded.dt.month)
         except Exception:
             raise ValueError(
@@ -108,7 +108,7 @@ def time_of_year(time_coord, basename):
         values = time_coord.values
     except (AttributeError, TypeError, ValueError):
         try:
-            decoded = xr.decode_cf(time_coord.to_dataset(name="time"))["time"]
+            decoded = xr.decode_cf(time_coord.to_dataset(name="__time__"))["__time__"]
             doy = np.asarray(decoded.dt.dayofyear, dtype=float)
             year = np.asarray(decoded.dt.year)
             values = decoded.values
