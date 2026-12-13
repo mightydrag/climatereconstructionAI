@@ -322,6 +322,7 @@ RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
 # the same memory with the evaporative demand as Tmax and dew point means (the
 # ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
 # (ERA5: pre_process_era5.py --roll, CERRA: t2max / dewpoint --ndays 10,30)
+RZWC_BOXES = ("ger16",)           # rzwc-*-aggtd runs (see EXPERIMENTS)
 RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
                "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
@@ -534,24 +535,27 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
-    # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD); run with ERA5
-    # predictors as the -era5 versions below (ERA5_OF). Ablations: without the
+    # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD). ERA5 predictors
+    # only: these entries are templates, only their -era5 versions are kept
+    # (RZWC_ERA5_ONLY below). ger16 only: soil water is local (no lateral flow in
+    # the land model) and its memory comes in through the rolling windows, so
+    # the larger ger32 context adds cost, not information. Ablations: without the
     # coarse rzwc, and the coarse rzwc as a monthly local anomaly (--local-norm
     # on that channel only), which transfers better between land models (ERA5
     # HTESSEL in training, JSBACH in MPI-GE) than absolute soil water
     **{f"rzwc-{bx}-daily-aggtd-boxland":
         exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
+       for bx in RZWC_BOXES},
     **{f"rzwc-{bx}-daily-aggtd-norzwc-boxland":
         exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
+       for bx in RZWC_BOXES},
     **{f"rzwc-{bx}-daily-aggtd-rzwclocal-boxland":
         exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland",
             local_norm="monthly", local_norm_types=["vsw"])
-       for bx in NEW_BOXES},
+       for bx in RZWC_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
     # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
     # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
@@ -772,12 +776,18 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
     "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
-    # root-zone soil water: coarse ERA5 rzwc (0-1 m) + ERA5 rolling windows
+)]
+# root-zone soil water: coarse ERA5 rzwc (0-1 m) + ERA5 rolling windows; ERA5
+# versions only (the CERRA-predictor templates are removed below)
+RZWC_ERA5_ONLY = [name.format(bx=bx) for bx in RZWC_BOXES for name in (
     "rzwc-{bx}-daily-aggtd-boxland",
     "rzwc-{bx}-daily-aggtd-norzwc-boxland",
     "rzwc-{bx}-daily-aggtd-rzwclocal-boxland",
 )]
+ERA5_OF += RZWC_ERA5_ONLY
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
+for _k in RZWC_ERA5_ONLY:
+    del EXPERIMENTS[_k]
 
 
 # ---- short smoke tests: same data/model/loss, only a few thousand iterations ----
