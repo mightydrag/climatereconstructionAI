@@ -1,52 +1,85 @@
 #!/usr/bin/env python3
-"""2a_grid_change_cerra_ger.py -- script version of 2a_grid_change_cerra_ger.ipynb.
+"""2a_grid_change_cerra_ger.py -- masks, steady (loss) masks and filled 0.1 deg inputs.
 
-Provides the masked data for infilling-based downscaling on the Germany (_ger)
-domain. For every variable/year it reads the high-resolution (HR) CERRA file and
-the coarse (e.g. 2 deg) file and writes:
+Writes, for the experiments of notebooks/cerra_experiment_config.py, every mask
+and input file the model reads that the preprocessing scripts do not write
+themselves. The file list comes from the experiments (their targets, inputs,
+statics, box and steady_region), so there is nothing to configure per variable.
 
-  mask/cerra_dm_{var}_{reg}{year}_mask.nc                    1 where coarse values are placed
-  mask/cerra_dm_{var}{year}_{reg}_steady_mask.nc             1 = valid training pixel:
-                                                             land (lsm >= THRESHOLD),
-                                                             inside/touching the Germany
-                                                             border polygon, orog <= OROG_MAX_M
-  {var}/cerra_dm_{var}_{reg}{year}_lowres_values_in_highres_grid{coarse_res}.nc
-                                                             coarse values on the HR grid
-                                                             (0 off the coarse centers)
+=============================================================================
+ HOW TO RUN
+=============================================================================
+ 0. Prerequisites (on Levante)
+      - CERRA products (targets on 0.1 deg, coarse 2 deg inputs, statics):
+        input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
+      - ERA5 inputs of the -era5 experiments (2 deg, rolling windows via --roll):
+        input/slurm-scripts/pre_process_era5.py
+      - Python with numpy, xarray, netCDF4 and cartopy (the Germany border of the
+        steady masks comes from Natural Earth via cartopy; or set GER_SHAPEFILE)
+      - the experiment must exist: python3 notebooks/cerra_experiment_config.py list
 
-plus the "filled" variants (blocky: every HR cell of a coarse cell gets the coarse
-value), named ..._{year}{add_sfx}{reg}{high_res}.nc, ..._filled_mask{high_res}.nc and
-..._steady_mask{high_res}.nc under mask/ and {var}/.
+ 1. See what would be written (nothing is written; missing input data is listed):
+      python3 notebooks/2a_grid_change_cerra_ger.py "rzwc-ger16-*" --mode filled --dry-run
 
-ERA5 inputs (ERA5_VARS, variables with an `era5` source in
-climatereconstructionai/variables.py, e.g. q850 / q700): the 2 deg product of
-input/slurm-scripts/pre_process_era5.py is block-filled the same way onto the
-HR grid of the region (taken from the static HR orography) and written as
+ 2. Write the files:
+      python3 notebooks/2a_grid_change_cerra_ger.py "rzwc-ger16-*" --mode filled
 
-  {var}/era5_dm_{var}_{year}{reg}_lowres_values{coarse_res}_filled_highres_grid{high_res}.nc
-  mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc      (all ones)
+    Several experiments / wildcards are fine; files shared by experiments are
+    written once. Without experiment arguments: EXPERIMENTS below (all ger16 / ger32).
 
-the names notebooks/cerra_experiment_config.py expects (ERA5_NC_TPL).
+ 3. Then write the training / evaluation configs (checks that every file exists):
+      python3 notebooks/cerra_experiment_config.py "rzwc-ger16-*"
 
-Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
-steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
+ Long runs on a compute node, e.g.
+      sbatch --account=uo1075 --partition=shared --time=08:00:00 --mem=64G \
+        --wrap 'python3 notebooks/2a_grid_change_cerra_ger.py "rzwc-ger16-*" --mode filled'
 
-MODE = "masks" writes ONLY the mask files (no blocky data), for the variables
-in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
-  "high"   (0.1 deg, HIGH_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{high_res}.nc,
-           the steady masks mask/cerra_dm_{var}{reg}[_<region>]_steady_mask{high_res}.nc
-           (STEADY_REGIONS)
-           and mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc -- targets,
-           static fields (orography: YEARS = 2005) and the inputs of the filled runs
-  "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
-           and mask/era5_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc -- the inputs
-           of the native / asymmetric runs (input_grid="native")
-The filled masks are all ones on the grid and time axis of the product; the
-steady masks carry the land / Germany / elevation selection.
+=============================================================================
+ OPTIONS (defaults in SETTINGS below)
+=============================================================================
+ experiments      names or wildcards of cerra_experiment_config.py ("*-ger16-*",
+                  "vpd-ger16-daily-joint-upper-atmo-q-boxland", "tp-*-era5")
+ --mode masks     only mask files: input / target masks and steady masks
+ --mode filled    masks + the filled (blocky) 0.1 deg inputs -- needed for every
+                  run with input_grid="filled" (all symmetric CRAINet runs); the
+                  native / asymmetric runs (input_grid="native") need only masks
+ --vars a,b       only the files of these variables (keys of variables.py); a
+                  CERRA key also selects its ERA5 twin (--vars rzwc -> rzwc_era5)
+ --splits         train,val,test (default: all); the years of each split come from
+                  cerra_experiment_config.py
+ --overwrite      rewrite existing files (default: skip them). Use it after an input
+                  product changed, e.g. after re-running pre_process_era5.py --roll
+ --dry-run        list only
+ --no-isolate     run in this process (default: one forked child per file, so the
+                  memory of each file goes back to the OS)
 
-Edit the SETTINGS block below, then run:
+ Typical cases
+   new experiment, all its files        "<name>" --mode filled
+   one input product was re-made        "<name>" --mode filled --vars tp_30dsum --overwrite
+   new steady region of an experiment   "<name>" --mode masks   (steady masks only change)
+   test years only                      "<name>" --mode filled --splits test
 
-    python3 notebooks/2a_grid_change_cerra_ger.py
+=============================================================================
+ WHAT IS WRITTEN (data_root of cerra_experiment_config.py, e.g. cerra_data/)
+=============================================================================
+ filled inputs  {var}/..._{year}_{reg}_lowres_values_2deg_filled_highres_grid_01deg.nc
+                every 0.1 deg cell of a 2 deg cell gets the coarse value; ERA5
+                inputs are read from the pre_process_era5.py products, e.g.
+                  era5_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_remapcon_ger16_2deg.nc
+                  -> cerra_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc
+ masks          mask/..._{year}_{reg}_filled_mask_01deg.nc: 1 where the product has
+                a value, 0 where it is missing (e.g. sea of a land-only product)
+ steady masks   mask/cerra_dm_{target}_{reg}[_{region}]_steady_mask_01deg.nc, no year:
+                1 = cell in the loss. region = steady_region of the experiment,
+                defined in variables.py STEADY_REGIONS:
+                  ""/germany  land in Germany      gerbox   land of the Germany box
+                  boxland     all land of the box  ger16    land of the ger16 box
+                  land128     land of the 12.8 deg core
+                land = CERRA land-sea fraction >= LAND_THRESHOLD, and only cells
+                where the target has values
+
+ Mask convention: mask 1 = value used, 0 = gridpoint to infill;
+ steady mask 1 = gridpoint contributing to the loss, 0 = ignored.
 """
 
 import argparse
