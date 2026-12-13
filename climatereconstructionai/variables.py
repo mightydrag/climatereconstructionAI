@@ -213,6 +213,19 @@ VARIABLES = {
     "q700": dict(short="q700", qdm="mul",
                  mpi=dict(var="hus", table="day", level=70000),
                  era5=dict(var="q", level=700)),
+    # surface solar radiation downwards, daily mean flux [W m-2] (ERA5 only:
+    # pre_process_era5.py ssrd = accumulations / 3600 s; MPI-GE rsds, day table).
+    # Multiplicative QDM: positive, near zero in winter. rzwc inputs: the trailing
+    # means (pre_process_era5.py ssrd --roll 10,30), energy for evapotranspiration
+    "ssrd": dict(short="ssrd", qdm="mul",
+                 mpi=dict(var="rsds", table="day"),
+                 era5=dict(var="ssrd")),
+    "ssrd_10dmean": dict(short="ssrd_10dmean", qdm="mul",
+                         rolling=dict(base="ssrd", stat="mean", days=10),
+                         era5=dict(var="ssrd_10dmean")),
+    "ssrd_30dmean": dict(short="ssrd_30dmean", qdm="mul",
+                         rolling=dict(base="ssrd", stat="mean", days=30),
+                         era5=dict(var="ssrd_30dmean")),
     # mid-troposphere moisture (ablation; MPI-ESM1-2-LR has no daily prw, so the
     # column water vapour is approximated by the q profile 850/700/500)
     "q500": dict(short="q500", qdm="mul",
@@ -289,6 +302,9 @@ STEADY_REGIONS = {
     "germany": dict(land=True, germany=True),             # the same, infix _germany (ceu box)
     "boxland": dict(land=True),                           # all land of the box
     "ger16":   dict(land=True, box=(2.0, 18.0, 43.0, 59.0)),
+    # Germany bounding box (5.87-15.04E, 47.27-55.06N) rounded out to 0.1 deg
+    # cell centres; includes the border strips of the neighbouring countries
+    "gerbox":  dict(land=True, box=(5.8, 15.1, 47.2, 55.1)),
     "land128": dict(land=True, box=(3.6, 16.4, 44.6, 57.4)),   # 12.8 deg core (legacy)
 }
 LAND_THRESHOLD = 0.5

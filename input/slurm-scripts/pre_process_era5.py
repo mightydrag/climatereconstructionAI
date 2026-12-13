@@ -212,6 +212,13 @@ OPTIONS
     Other codes: pass the number; a folder found only in the other (an/fc)
     tree is picked up automatically, ERA5_TYPE=an|fc forces one.
  
+  surface solar radiation downwards (ssrd, 169; also strd 175, ssr 176, str 177)
+    --stat mean (default): daily MEAN flux in W m-2 over the 00-00 UTC day (MPI-GE
+    rsds), from the accumulations [J m-2]: / 3600 for the daily mean of hourly
+    accumulations (DKRZ 1D tree, hourly input), / 86400 for daily totals
+    (ERA5_RAD_1D=sum; auto-detected from one 1D file). A domain/annual-mean check
+    flags a factor-24 error. rzwc input: ssrd --roll 10,30 (ssrd_10dmean, ...).
+
   total precipitation (tp, 228)
     --roll N[,N...]        after all years: trailing N-day windows of the daily
                            product on the coarse grids (1deg/2deg), across year
@@ -422,6 +429,13 @@ FC_CODES = {34, 44, 45, 49, 50, 57, 59, 66, 67, 78, 79, 137, 142, 143, 144,
             182, 195, 196, 197, 201, 202, 205, 208, 209, 210, 211, 212, 228,
             239, 240, 243, 244, 245, 259, 277, 278, 279, 285, 345, 346, 385,
             386, 474, 475, 476, 477, 507}
+# accumulated radiation fluxes [J m-2]: --stat mean -> daily MEAN flux [W m-2]
+# (00-00 UTC, the MPI-GE / CMIP rsds, rlds, ... definition). DKRZ 1D files hold
+# the daily mean of the hourly accumulations (J m-2 per hour -> / 3600);
+# ERA5_RAD_1D=sum if they are daily totals (-> / 86400), auto-detected like tp.
+RAD_CODES = {169: "ssrd", 175: "strd", 176: "ssr", 177: "str"}
+# plausible domain/annual mean of the daily mean flux [W m-2] (factor 24 guard)
+RAD_RANGE = {169: (40.0, 300.0), 176: (20.0, 260.0)}
 # channel (netCDF variable) name stem for --stat max|min|sum: <stem><stat>
 CHANNEL_STEM = {"2t": "t2", "2d": "d2", "10u": "u10", "10v": "v10",
                 "mx2t": "t2", "mn2t": "t2"}
@@ -440,6 +454,9 @@ def channel_attrs(c) -> str:
                 f"{ch}@long_name=Precipitation")
     if c.code == 228:
         return f"{ch}@units=mm,{ch}@long_name=Total precipitation (daily total 00-00 UTC)"
+    if c.code in RAD_CODES and c.stat == "mean":
+        return (f"{ch}@units=W m-2,{ch}@long_name={RAD_CODES[c.code]} "
+                "(daily mean flux 00-00 UTC)")
     if c.var == "rzwc":
         return (f"{ch}@units=m3 m-3,"
                 f"{ch}@long_name=Root-zone (0-1 m) volumetric soil water content")
@@ -1152,6 +1169,14 @@ class YearJob:
                 fac = 1000 if (hourly or tp1d == "sum") else 24000
                 conv = (f"mulc,{fac:g}",)
                 self.log(f"   tp daily total: tp {src} x {fac:g} -> mm")
+        elif c.code in RAD_CODES and c.stat == "mean":
+            # accumulated radiation [J m-2] -> daily mean flux [W m-2]: the mean
+            # hourly accumulation / 3600 s; a 1D daily total / 86400 s
+            rad1d = os.environ.get("ERA5_RAD_1D", "mean")
+            div = 86400 if (not hourly and rad1d == "sum") else 3600
+            conv = (f"divc,{div:g}",)
+            src = "hourly accumulations" if hourly else f"1D daily {rad1d}"
+            self.log(f"   {RAD_CODES[c.code]} daily mean flux: {src} / {div:g} -> W m-2")
  
         def chain(op: str) -> tuple:
             return (*conv, f"-{op}") if conv else (op,)
@@ -1483,6 +1508,19 @@ class YearJob:
                     self.issue(f"{c.channel} mean {mmd:.3g} mm/day is implausible (expected ~1-4) -- "
                                "the 1D tp files are probably daily "
                                f"{'totals: rerun with ERA5_TP_1D=sum' if not hourly and os.environ.get('ERA5_TP_1D', 'mean') == 'mean' else 'means: rerun with ERA5_TP_1D=mean' if not hourly else 'accumulations since forecast start (hourly fc tree), which need de-accumulation'} --force")
+                    bad = True
+        if c.code in RAD_RANGE and c.stat == "mean" and not bad:
+            f = self.prod_file(day_pid, f"025{c.regions[0]}" if c.ger_only else "025")
+            v = cdo_float(["output", "-timmean", "-fldmean", f])
+            lo, hi = RAD_RANGE[c.code]
+            if v is None:
+                self.log("   WARNING: radiation plausibility check failed to run")
+            else:
+                self.log(f"   {c.channel} plausibility: domain/annual mean {v:.1f} W m-2")
+                if not lo <= v <= hi:
+                    other = "mean" if os.environ.get("ERA5_RAD_1D", "mean") == "sum" else "sum"
+                    self.issue(f"{c.channel} mean {v:.3g} W m-2 is implausible (expected "
+                               f"{lo:g}-{hi:g}) -- rerun with ERA5_RAD_1D={other} --force")
                     bad = True
         if not bad:
             if not c.keep_tmp:
@@ -1952,6 +1990,19 @@ def parse_args() -> tuple:
                 os.environ["ERA5_TP_1D"] = "sum" if v > 0.02 else "mean"
                 log(f"   tp 1D convention auto-detected: ERA5_TP_1D={os.environ['ERA5_TP_1D']} "
                     f"(max cell {v:.3g} m in {sample[0].name}); set ERA5_TP_1D to override")
+    # the same for accumulated radiation: a daily mean of hourly accumulations
+    # stays below ~1.5e6 J m-2 (~400 W m-2 x 3600 s), a daily total of ssrd
+    # reaches ~3e7 J m-2 in summer. Explicit ERA5_RAD_1D wins.
+    if code in RAD_CODES and stat == "mean" and not os.environ.get("ERA5_RAD_1D") and not s1:
+        d = in_main_1d / code3
+        sample = sorted(d.glob("*_1D_*.grb"))[:1] if d.is_dir() else []
+        if sample:
+            v = cdo_float(["output", "-timmax", "-fldmax", "-abs", sample[0]])
+            if v is not None:
+                os.environ["ERA5_RAD_1D"] = "sum" if v > 5e6 else "mean"
+                log(f"   radiation 1D convention auto-detected: ERA5_RAD_1D="
+                    f"{os.environ['ERA5_RAD_1D']} (max |cell| {v:.3g} J m-2 in "
+                    f"{sample[0].name}); set ERA5_RAD_1D to override")
     switched = [d for d, s in ((in_main, s1), (in_alt, s2), (era5t_dir, s3)) if s]
     why = "--subdaily/--interval/--stat needs subdaily data" if need_hourly \
         else f"no daily 1D files for code {code3}"
