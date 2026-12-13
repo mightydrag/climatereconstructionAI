@@ -17,6 +17,7 @@ statics, box and steady_region), so there is nothing to configure per variable.
       - Python with numpy, xarray, netCDF4 and cartopy (the Germany border of the
         steady masks comes from Natural Earth via cartopy; or set GER_SHAPEFILE)
       - the experiment must exist: python3 notebooks/cerra_experiment_config.py list
+        (ablations / older experiments: CERRA_OLD_EXPERIMENTS=1 for both scripts)
 
  1. See what would be written (nothing is written; missing input data is listed):
       python3 notebooks/2a_grid_change_cerra_ger.py "rzwc-ger16-*" --mode filled --dry-run

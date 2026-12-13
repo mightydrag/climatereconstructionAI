@@ -818,6 +818,7 @@ pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residua
         │                                 (run before --residual for the mask copies)
         ▼
 cerra_experiment_config.py                JSON lists + train/eval configs
+cerra_experiments_old.py                  ablations / older experiments (CERRA_OLD_EXPERIMENTS=1)
         │   input_grid="native" → make_native_inputs_<exp>.sh if files are missing
         ▼
 terrain_features.py (once)                dz, slope, aspect, tpi, coast_dist statics
@@ -846,13 +847,16 @@ The script takes its whole setup from the experiment config and
 regions to edit in it any more.
 
 ```
-python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
+python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger32-startday-*'
 python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'     # list only
 python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
 ```
 
 - **Selection:** experiment names or wildcards as in `cerra_experiment_config.py`
   (default `EXPERIMENTS` in its settings block: all ger16 / ger32 experiments).
+  The config holds the three working-set experiments; for the ablations and
+  older ones (`cerra_experiments_old.py`) set `CERRA_OLD_EXPERIMENTS=1` for 2a
+  as well.
   For each one it writes exactly the mask files the config's JSON lists refer to,
   for the years of `--splits` (default train, val, test).
 - **Mode:** `masks` (default) writes only masks; `filled` also the blocky 0.1°

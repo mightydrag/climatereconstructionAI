@@ -135,8 +135,7 @@ VARIABLES = {
                           rolling=dict(base="t2max", stat="mean", days=10)),
     "t2max_30dmean": dict(short="2tmax_30dmean", qdm="add",
                           rolling=dict(base="t2max", stat="mean", days=30)),
-    "dewpoint_10dmean": dict(short="dewpoint_10dmean", qdm="add",
-                             rolling=dict(base="dewpoint", stat="mean", days=10)),
+    # (dewpoint_10dmean: above, with the other humidity entries)
     "dewpoint_30dmean": dict(short="dewpoint_30dmean", qdm="add",
                              rolling=dict(base="dewpoint", stat="mean", days=30)),
     # CERRA tp relabeled to the START of its accumulation window: CERRA stamps the
