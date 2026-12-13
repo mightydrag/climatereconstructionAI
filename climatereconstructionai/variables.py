@@ -111,7 +111,7 @@ VARIABLES = {
                         rolling=dict(base="t2m", stat="mean", days=30)),
     # evaporative demand of the root zone: Tmax and dew point means (the two
     # ingredients of VPD; each has a single daily MPI source, VPD itself has none)
-    # (CERRA: t2max / dewpoint --ndays 10,30; ERA5: input/slurm-scripts/roll_daily.py)
+    # (CERRA: t2max / dewpoint --ndays 10,30; ERA5: pre_process_era5.py --roll 10,30)
     "t2max_10dmean": dict(short="2tmax_10dmean", qdm="add",
                           rolling=dict(base="t2max", stat="mean", days=10)),
     "t2max_30dmean": dict(short="2tmax_30dmean", qdm="add",
@@ -287,12 +287,10 @@ ERA5_TWINS = {
     # (0.07 swvl1 + 0.21 swvl2 + 0.72 swvl3, m3 m-3; cells without land stay
     # missing, as in the CERRA and MPI-GE rzwc)
     "rzwc":     dict(var="rzwc", tag="remapcon_land"),
-    # rolling means/sums: input/slurm-scripts/roll_daily.py on the daily products
-    # above (trailing N-day window across year boundaries, 365 steps per year,
-    # field <field>_<N>d<op>), e.g.
-    #   roll_daily.py --op sum --windows 7,30,90 --src $E/tp/era5_day_tp_{year}_<sfx>.nc
-    #       --dst $E/tp_{lab}/era5_day_tp_{lab}_{year}_<sfx>.nc
-    # (not pre_process_era5.py --roll: per year only, the first N-1 days are missing)
+    # rolling means/sums: pre_process_era5.py --roll N[,N...] (or roll_daily.py
+    # directly on the daily products): trailing N-day window across year
+    # boundaries, 365 steps per year, field <field>_<N>d<op>, e.g.
+    #   tp --stat sum --roll 7,10,30,90 / 2t --stat max --roll 10,30 / 2d --roll 10,30
     "t2m_10dmean":      dict(var="2t_10dmean", **_S),
     "t2m_30dmean":      dict(var="2t_30dmean", **_S),
     "t2max_10dmean":    dict(var="t2max_10dmean", prefix="day", **_S),

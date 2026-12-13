@@ -203,7 +203,7 @@ ERA5_VARS = [
     "v850_era5", "v700_era5", "v500_era5",
     "z850_era5", "z700_era5", "z500_era5",
     # root-zone soil water (rzwc-*-aggtd-*-era5): coarse ERA5 rzwc and the
-    # rolling windows of input/slurm-scripts/roll_daily.py
+    # rolling windows of pre_process_era5.py --roll (roll_daily.py)
     "rzwc_era5",
     "tp_7dsum_era5",
     "tp_10dsum_era5",

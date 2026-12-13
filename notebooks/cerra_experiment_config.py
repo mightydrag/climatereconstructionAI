@@ -321,7 +321,7 @@ RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
 # the same memory with the evaporative demand as Tmax and dew point means (the
 # ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
-# (ERA5: input/slurm-scripts/roll_daily.py, CERRA: t2max / dewpoint --ndays 10,30)
+# (ERA5: pre_process_era5.py --roll, CERRA: t2max / dewpoint --ndays 10,30)
 RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
                "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC

@@ -12,10 +12,10 @@ Same definition as the CERRA preprocessing's --ndays / --ndays-op
 (notebooks/mpige_preprocess.py, trailing window): cdo runmean/runsum with each
 value stamped with the LAST day of its window. The last N-1 days of the
 previous year's file are prepended, so every year keeps its own step count
-(365 with Feb 29 removed) and Jan 1 has a full window. Unlike
-pre_process_era5.py --roll (per-year only: 365-N+1 steps, the first N-1 days
-of every year missing), the outputs line up with the daily products and the
-CERRA targets.
+(365 with Feb 29 removed) and Jan 1 has a full window, so the outputs line up
+with the daily products and the CERRA targets. pre_process_era5.py --roll
+N[,N...] calls this after its yearly products are done; run it by hand for
+daily products that already exist.
 
 The previous year is used only if its file ends on Dec 31 directly before
 YEAR's first day (Jan 1) and holds at least N-1 days. Without it (first year
