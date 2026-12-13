@@ -73,7 +73,7 @@ def synthesize(mod, tasks):
 
 
 VPD = "vpd-ger16-daily-joint-upper-atmo-q-boxland"      # filled, CERRA + ERA5 q
-TP = "tp-ger16-startday-hurdle-asym-localnorm-boxland"   # native, terrain statics
+NATIVE = "vpd-ger16-daily-joint-asym-q-vpdloss-boxland"  # native, terrain statics
 
 
 def run(mod, exps, **kw):
@@ -89,7 +89,7 @@ def _vals(path):
 
 def test_masks_one_or_zero_and_statics_only_static_year(grid_change):
     mod = grid_change
-    written = run(mod, [VPD, TP])
+    written = run(mod, [VPD, NATIVE])
     outs = [t.out for t in written]
     assert outs and all(os.path.isfile(o) for o in outs)
     for t in written:
