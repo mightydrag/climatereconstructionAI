@@ -7,9 +7,10 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
 =============================================================================
  QUICK START
 =============================================================================
- The working set (section 3): one experiment per model, ERA5 predictors,
+ The working set (section 3): one experiment per model (two VPD modes), ERA5 predictors,
  CERRA targets, each with a -smoke test:
     vpd-ger16-daily-joint-upper-atmo-q-boxland-era5          Tmax, Tmin, Td (VPD)
+    t2m-td-ger16-daily-joint-upper-atmo-q-boxland-era5       T, Td (VPD from T mean)
     tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5  precipitation
     rzwc-ger16-daily-aggtd-boxland-era5                      root-zone soil water
 
@@ -473,9 +474,9 @@ def smoke(cfg, **flags):
 #    The key is part of the run name -- renaming an existing experiment gives
 #    it a new run name (= a new experiment).
 #
-#    The working set: one experiment per model, ERA5 predictors (the inputs MPI-GE
+#    The working set: one experiment per model (two VPD modes), ERA5 predictors (the inputs MPI-GE
 #    is corrected against) and CERRA targets, each with its smoke test:
-#      3.1 Tmax / Tmin / Td (VPD)   VPD_BOX  = ger16
+#      3.1 VPD: Tmax / Tmin / Td, and T / Td   VPD_BOX = ger16
 #      3.2 precipitation            TP_BOX   = ger32
 #      3.3 root-zone soil water     RZWC_BOX = ger16
 #    3.4: ablations and all older experiments are in cerra_experiments_old.py,
@@ -514,7 +515,7 @@ def add(key, cfg, era5=False, smoke=False):
 
 
 # -----------------------------------------------------------------------------
-# 3.1 Tmax / Tmin / Td (VPD)
+# 3.1 VPD: Tmax / Tmin / Td, and T / Td
 # -----------------------------------------------------------------------------
 # One model for the three targets: VPD (FAO-56) follows from them and is >= 0 by
 # construction (Tmin <= Tmax, Td <= mean(Tmax, Tmin)); symmetric CRAINet, loss on
@@ -534,6 +535,17 @@ VPD_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
               steady_region="boxland", static=["orography"] + LSM,
               **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", VPD_CFG, era5="only")
+
+# Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
+# (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
+# this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no
+# diurnal-range term without Tmax/Tmin); same box, predictors and statics.
+TTD_INPUTS_Q = ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
+TTD_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
+              steady_region="boxland", static=["orography"] + LSM,
+              dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_loss=None,
+              vpd_data_types="2t,dewpoint", temperature_unit="K")
+add(f"t2m-td-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", TTD_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------

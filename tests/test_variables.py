@@ -184,7 +184,7 @@ def test_experiment_config_loads_with_shared_table(monkeypatch, capsys):
 
 
 def test_experiment_config_default_is_the_working_set(monkeypatch):
-    """Without CERRA_OLD_EXPERIMENTS the config holds the three working-set
+    """Without CERRA_OLD_EXPERIMENTS the config holds the working-set
     experiments (ERA5 predictors) and their smoke tests only."""
     monkeypatch.setattr(sys, "argv", ["cerra_experiment_config.py", "all"])
     monkeypatch.delenv("CERRA_SELECTED", raising=False)
@@ -193,7 +193,8 @@ def test_experiment_config_default_is_the_working_set(monkeypatch):
                         run_name="cerra_experiment_config")
     main = {"vpd-ger16-daily-joint-upper-atmo-q-boxland-era5",
             "tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5",
-            "rzwc-ger16-daily-aggtd-boxland-era5"}
+            "rzwc-ger16-daily-aggtd-boxland-era5",
+            "t2m-td-ger16-daily-joint-upper-atmo-q-boxland-era5"}
     assert set(ns["EXPERIMENTS"]) == main | {f"{k}-smoke" for k in main}
 
 

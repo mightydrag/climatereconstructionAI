@@ -27,7 +27,6 @@ ASYM_GER = dict(input_grid="native", static=TERRAIN_STATIC, asymmetric=True,
 # predictors with relative humidity aloft (the working set uses q: VPD_INPUTS_Q)
 VPD_INPUTS = ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
 TTD_INPUTS = ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
-TTD_INPUTS_Q = ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
 
 # ---- VPD_BOX, loss on all land of the box: ablations of the working set ----
 # joint Tmax, Tmin, Td, symmetric CRAINet, relative humidity aloft
