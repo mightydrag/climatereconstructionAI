@@ -48,7 +48,7 @@ def time_months(time_coord):
         return np.asarray(time_coord.dt.month)
     except (AttributeError, TypeError, ValueError):
         try:
-            decoded = xr.decode_cf(time_coord.to_dataset(name="time"))["time"]
+            decoded = xr.decode_cf(time_coord.to_dataset(name="__time__"))["__time__"]
             return np.asarray(decoded.dt.month)
         except Exception:
             return None

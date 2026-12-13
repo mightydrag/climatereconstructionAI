@@ -228,6 +228,34 @@ def test_time_encoding_undecodable_time_raises(tmp_path):
         )
 
 
+def test_time_of_year_decodes_numeric_time_coordinate_named_time():
+    # regression: a numeric 'time' coordinate carrying CF units has no .dt
+    # accessor, and the decode fallback must not collide with the DataArray's
+    # own 'time' coordinate (to_dataset(name="time") raises ValueError)
+    from climatereconstructionai.utils.local_norm import time_months
+    from climatereconstructionai.utils.netcdfloader import (
+        input_month_mask,
+        time_of_year,
+    )
+
+    vals = np.arange(400, dtype="float64")
+    time_coord = xr.DataArray(
+        vals,
+        dims=["time"],
+        name="time",
+        coords={"time": vals},
+        attrs={"units": "days since 1985-01-01", "calendar": "proleptic_gregorian"},
+    )
+
+    doy, days_in_year = time_of_year(time_coord, "x.nc")
+    assert doy[0] == 1.0 and doy[59] == 60.0
+    assert days_in_year[0] == 365.0  # 1985 is not a leap year
+
+    mask = input_month_mask(time_coord, [1, 2], "x.nc")
+    assert mask[:59].all() and not mask[59:90].any()
+    assert time_months(time_coord)[0] == 1
+
+
 def test_time_encoding_not_added_to_targets(tmp_path):
     from climatereconstructionai.utils.netcdfloader import NetCDFLoader
 
