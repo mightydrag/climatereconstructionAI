@@ -217,3 +217,33 @@ def test_statics_of_the_new_boxes():
     assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
     old = E["tp-ger-daily-hurdle-asym"]
     assert "orography" not in old.get("other_vars", {}) and "dz" not in old.get("other_vars", {})
+
+
+def test_statics_steady_regions_and_tags_from_the_table(monkeypatch):
+    """Statics, steady regions and file tags live in variables.py; the experiment
+    config derives its tables from there (same values as before)."""
+    assert V.STATIC_YEAR == 2005
+    assert {"orography", "land_sea_mask", "vwp", "vtso", "dz", "tpi"} <= set(V.static_keys())
+    assert not V.is_static("t2m") and V.src_folder("u") == "uv" and V.src_folder("tp") == "tp"
+    assert V.steady_region("") == V.steady_region(None)
+    assert V.steady_region("ger16")["box"] == (2.0, 18.0, 43.0, 59.0)
+    with pytest.raises(KeyError):
+        V.steady_region("nowhere")
+    monkeypatch.setattr(sys, "argv", ["cerra_experiment_config.py"])
+    ns = runpy.run_path(os.path.join(ROOT, "notebooks", "cerra_experiment_config.py"),
+                        run_name="cerra_experiment_config")
+    assert ns["static_year"] == V.STATIC_YEAR
+    assert ns["STATIC_OTHER_NEW_BOXES"] == {
+        "orography": "remapcon", "vwp": "remapcon_nnfill", "vtso": "remapcon_nnfill",
+        **{k: "remapcon" for k in ("dz", "slope", "aspect_sin", "aspect_cos", "tpi",
+                                   "coast_dist")}}
+    assert ns["NATIVE_OTHER"] == {v: "remapcon" for v in (
+        "rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700", "z500", "z700")}
+    exp = ns["exp"]
+    with pytest.raises(ValueError):
+        exp("t2m", ["t2m"], static=["t2m"])            # not a static field
+    with pytest.raises(ValueError):
+        exp("t2m", ["orography"])                      # static as an input
+    with pytest.raises(KeyError):
+        exp("t2m", ["t2m"], steady_region="nowhere")
+    assert exp("t2m", ["t2m"], box="ger32", steady_region="ger16")["steady_region"] == "ger16"
