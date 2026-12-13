@@ -1,6 +1,14 @@
+import os
+
 import pytest
 
 testdir = "tests/"
+
+# data/ is gitignored (DKRZ only); skip the evaluation runs where it is absent
+pytestmark = pytest.mark.skipif(
+    not os.path.exists("data/train/20cr-1ens.nc"),
+    reason="training data data/train/20cr-1ens.nc not available",
+)
 
 
 @pytest.mark.evaluation

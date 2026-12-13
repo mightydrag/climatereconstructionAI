@@ -7,7 +7,6 @@ import torch
 from tensorboardX import SummaryWriter
 import xarray as xr
 import cartopy.crs as ccrs
-import cartopy.feature as cfeature
 import properscoring as ps
 
 from .netcdfchecker import reformat_dataset
@@ -45,11 +44,11 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
         data_dict["output"] = data_dict["output"].mean(dim=1, keepdim=True)
     else:
         data_dict["output"] = data_dict["output"][
-            :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
+            :, cfg.recurrent_steps: cfg.recurrent_steps + 1, :, :, :
         ]
     for key in ("image", "mask", "gt"):
         data_dict[key] = data_dict[key][
-            :, cfg.recurrent_steps : cfg.recurrent_steps + 1, :, :, :
+            :, cfg.recurrent_steps: cfg.recurrent_steps + 1, :, :, :
         ]
     n_gauss = len(getattr(model, "gauss_channels", None) or [])
     if n_gauss:   # Gaussian head: the trailing sigma channels are not plotted
@@ -166,7 +165,7 @@ def get_xr_dss(xr_dss_paths, data_types):
         ds = xr.load_dataset(path, decode_times=True)
 
         # Adjust the depth dimension for both ds and ds1
-        if type(cfg.depth) == int:
+        if type(cfg.depth) is int:
             print("depth: ", cfg.depth)
             ds = ds.isel(depth=slice(cfg.depth, cfg.depth + 1))
         elif 'depth' in ds.dims:
@@ -356,7 +355,7 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     data_dict[key][:, c, channel_masks[c]] = np.nan
 
         if steady_mask is not None:
-            
+
             for key in ("image", "gt", "output"):
                 # Identify and drop the time dimension (size 365)
                 if steady_mask.dim() == 3:
@@ -636,7 +635,7 @@ def create_outputs(
             ds["sigma"] = xr.DataArray(
                 gparams[j].numpy(), dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
                 attrs={"long_name": f"predictive standard deviation of {data_type} "
-                                    "(Gaussian head); the mean is the output file",
+                       "(Gaussian head); the mean is the output file",
                        "units": units},
             )
             ds["time"] = xr_dss[i_data][0]["time"].values[index]
@@ -905,7 +904,7 @@ def plot_gridwise_correlation(
     corr_grid = corr.reshape(nlat, nlon)
 
     # Plot
-    if plot == True:
+    if plot:
         plt.figure(figsize=(8, 6))
         im = plt.imshow(corr_grid, origin="lower", cmap="RdBu_r", vmin=-1, vmax=1)
 
@@ -980,7 +979,7 @@ def plot_gridwise_rmse(
     rmse_grid = np.sqrt(np.nanmean(squared_diff, axis=0))  # shape: (nlat, nlon)
 
     # Plot
-    if plot == True:
+    if plot:
         plt.figure(figsize=(8, 6))
         im = plt.imshow(rmse_grid, origin="lower", cmap="YlOrRd")
 
@@ -1083,7 +1082,7 @@ def plot_ensemble_correlation_maps(
                 )
 
             # Set title - use "Ensemble Mean" for last member
-            member_label = "Ensemble Mean" if i == n_ens - 1 else f"Member {i+1}"
+            member_label = "Ensemble Mean" if i == n_ens - 1 else f"Member {i + 1}"
             ax.set_title(f"{member_label}: {map_titles[j]}")
 
             # Add colorbar
@@ -1187,7 +1186,7 @@ def plot_ensemble_rmse_maps(
                 )
 
             # Set title - use "Ensemble Mean" for last member
-            member_label = "Ensemble Mean" if i == n_ens - 1 else f"Member {i+1}"
+            member_label = "Ensemble Mean" if i == n_ens - 1 else f"Member {i + 1}"
             ax.set_title(f"{member_label}: {map_titles[j]}")
 
             # Add colorbar

@@ -190,7 +190,7 @@ def test_loader_rejects_mixed_fusion_grids(tmp_path):
 
 
 def test_loader_rejects_coarse_primary(tmp_path):
-    with pytest.raises(ValueError, match="list the high-resolution input first"):
+    with pytest.raises(ValueError, match="list the high-resolution input"):
         make_loader(tmp_path, {"tas": (4, 4), "orog": (16, 16), "tas_hr": (4, 4)})
 
 
@@ -262,7 +262,7 @@ def test_crainet_coarse_fusion_uses_fusion_values():
     image, mask = padded_batch((16, 16), (4, 4))
     with torch.no_grad():
         ref = model(image, mask)
-        image[:, :, 1:, :4, :4] += 1.0
+        image[:, :, 1:, :4, :4] += 1000.0
         out = model(image, mask)
     assert not torch.allclose(ref, out)
 

@@ -1,8 +1,6 @@
 import torch
 from torch import nn
 
-from .. import config as cfg
-
 
 class GaussianNLLLoss(nn.Module):
     # Gaussian negative log-likelihood for the targets named by

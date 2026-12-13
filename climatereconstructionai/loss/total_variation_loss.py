@@ -22,6 +22,7 @@ class TotalVariationLoss(nn.Module):
             loss_dict['tv'] += total_variation_loss(output_comp_ch)
         return loss_dict
 
+
 class TotalVariationLossValid(nn.Module):
     def __init__(self):
         super().__init__()

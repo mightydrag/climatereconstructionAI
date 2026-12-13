@@ -422,21 +422,29 @@ def main(argv=None):
 
     fitp = sub.add_parser("fit", help="Fit QDM from NetCDF files and save a .npz")
     fitp.add_argument("--ref", required=True, help="Reference NetCDF file(s), comma separated (e.g. CERRA)")
-    fitp.add_argument("--mod", required=True, help="Model/driving NetCDF file(s) to correct, comma separated (e.g. MPI-GE historical)")
-    fitp.add_argument("--mod-fut", default=None, help="Driving NetCDF file(s) of the application period for the QDM delta (default: --mod, i.e. EQM). Apply the result only to data of --fut-period")
+    fitp.add_argument("--mod", required=True,
+                      help="Model/driving NetCDF file(s) to correct, comma separated (e.g. MPI-GE historical)")
+    fitp.add_argument("--mod-fut", default=None,
+                      help="Driving NetCDF file(s) of the application period for the QDM delta "
+                      "(default: --mod, i.e. EQM). Apply the result only to data of --fut-period")
     fitp.add_argument("--vars", required=True, type=_str_list, help="Comma separated variable names")
     fitp.add_argument("--hist-period", default=None, help="Calibration period YYYY or YYYY-YYYY")
-    fitp.add_argument("--fut-period", default=None, help="Application period YYYY or YYYY-YYYY (default: --hist-period)")
+    fitp.add_argument("--fut-period", default=None,
+                      help="Application period YYYY or YYYY-YYYY (default: --hist-period)")
     fitp.add_argument("--n-quantiles", type=int, default=DEFAULT_N_QUANTILES)
-    fitp.add_argument("--group-by-month", action="store_true", help="Fit separate transfer functions per calendar month")
-    fitp.add_argument("--precip-trace", type=float, default=None, help="Dry-day threshold for ratio (precipitation) variables in data units, e.g. 0.05 for mm/day (recommended)")
+    fitp.add_argument("--group-by-month", action="store_true",
+                      help="Fit separate transfer functions per calendar month")
+    fitp.add_argument("--precip-trace", type=float, default=None,
+                      help="Dry-day threshold for ratio (precipitation) variables in data units, "
+                      "e.g. 0.05 for mm/day (recommended)")
     fitp.add_argument("--out", required=True, help="Output .npz file with the fitted transfer functions")
 
     app = sub.add_parser("apply", help="Apply a fitted QDM to a NetCDF file")
     app.add_argument("--in", dest="in_path", required=True, help="Input NetCDF file (e.g. MPI-GE)")
     app.add_argument("--out", required=True, help="Output NetCDF file with corrected fields")
     app.add_argument("--qdm", required=True, help="Fitted QDM .npz file (from 'fit')")
-    app.add_argument("--vars", default=None, type=_str_list, help="Comma separated variables to correct (default: all in the .npz)")
+    app.add_argument("--vars", default=None, type=_str_list,
+                     help="Comma separated variables to correct (default: all in the .npz)")
 
     args = parser.parse_args(argv)
     if args.command == "fit":

@@ -42,13 +42,14 @@ def channel_thresholds(threshold, train_stats=None):
         t = threshold
         if convert and is_precip_data_type(target_types[c]):
             idx = n - cfg.out_channels + c
-            t = (float(precip_forward(np.asarray(max(float(threshold), 0.0)))) - train_stats["mean"][idx]) / train_stats["std"][idx]
+            t = (float(precip_forward(np.asarray(max(float(threshold), 0.0))))
+                 - train_stats["mean"][idx]) / train_stats["std"][idx]
         thresholds.append(t)
     return thresholds
 
 
 def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
-    data_dict = dict(zip(list(tensor_keys),[None]*len(tensor_keys)))
+    data_dict = dict(zip(list(tensor_keys), [None] * len(tensor_keys)))
 
     mask = img_mask
     #     mask = mask * loss_mask
@@ -76,7 +77,6 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
     # remaining input-mask channels so mask broadcasts against gt
     if mask.shape[1] > gt.shape[1]:
         mask = mask[:, :gt.shape[1]]
-
 
     if loss_mask is not None:
         if cfg.out_channels > 1 and loss_mask.shape[0] == cfg.out_channels:
@@ -108,7 +108,7 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
     data_dict['output'] = output
     data_dict['gt'] = gt
     if 'comp' in tensor_keys:
-        if  loss_mask is not None:
+        if loss_mask is not None:
             data_dict['comp'] = mask * loss_mask * gt + (1 - mask) * loss_mask * output
         else:
             data_dict['comp'] = mask * gt + (1 - mask) * output
@@ -239,7 +239,6 @@ class loss_criterion(torch.nn.Module):
                     self.criterions.append(DTRLoss(train_stats,
                                                    valid=(loss == 'dtr_valid')).to(cfg.device))
 
-
     def forward(self, img_mask, loss_mask, output, gt):
 
         data_dict = prepare_data_dict(img_mask, loss_mask, output, gt, self.tensors)
@@ -264,5 +263,5 @@ class LossComputation(torch.nn.Module):
         self.criterion = loss_criterion(lambda_dict, train_stats)
 
     def forward(self, img_mask, loss_mask, output, gt):
-        loss_dict = self.criterion(img_mask, loss_mask, output ,gt)
+        loss_dict = self.criterion(img_mask, loss_mask, output, gt)
         return loss_dict

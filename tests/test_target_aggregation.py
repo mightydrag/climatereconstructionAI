@@ -26,7 +26,27 @@ def setup_cfg(**overrides):
     cfg.lstm_steps = None
     cfg.gru_steps = None
     cfg.gamma_data_types = None
+    cfg.hurdle_data_types = None
+    cfg.input_months = None
+    cfg.time_encoding = False
+    cfg.time_encoding_harmonics = 1
+    cfg.n_time_channels = 0
+    cfg.depth = None
     cfg.device = torch.device("cpu")
+    cfg.weights = None
+    cfg.global_padding = False
+    cfg.attention = False
+    cfg.skip_layers = 1
+    cfg.recurrent_steps = 0
+    cfg.n_recurrent_steps = 1
+    cfg.n_channel_steps = 1
+    cfg.n_filters = None
+    cfg.conv_factor = 8
+    cfg.gnn_layers = 0
+    cfg.gnn_neighbors = 8
+    cfg.masked_bn = False
+    cfg.disable_first_bn = False
+    cfg.decoder_upsample = "bilinear"
     for key, value in overrides.items():
         setattr(cfg, key, value)
 

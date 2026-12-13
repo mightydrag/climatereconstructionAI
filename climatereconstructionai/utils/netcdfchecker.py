@@ -3,7 +3,6 @@ import logging
 import numpy as np
 import xarray as xr
 import xesmf as xe
-from IPython import embed
 
 from .. import config as cfg
 
@@ -50,6 +49,7 @@ def _file_format(ds, data_type):
             steps.append(abs(float(vals[1] - vals[0])))
     except (KeyError, IndexError, TypeError):
         return main
+
     def same(fmt):
         return all(abs(steps[i] - abs(float(fmt["step"][i]))) < 1e-6 for i in range(2))
     return low if same(low) and not same(main) else main
@@ -71,7 +71,8 @@ def dataset_formatter(ds, data_type, basename):
 
         if ndims != len(ds_dims):
             raise ValueError(
-                "Inconsistent number of dimensions in {}.\nThe number of dimensions should be: {}. Instead, the shape is {}".format(
+                "Inconsistent number of dimensions in {}.\nThe number of dimensions should be: {}. "
+                "Instead, the shape is {}".format(
                     basename, ndims, ds[data_type].shape
                 )
             )
@@ -95,7 +96,7 @@ def dataset_formatter(ds, data_type, basename):
         for i in range(2):
             coordinate = fmt["axes"][i + 1]
 
-            step.append(np.unique(np.round(np.gradient(ds[data_type][coordinate].values),10)))
+            step.append(np.unique(np.round(np.gradient(ds[data_type][coordinate].values), 10)))
             if len(step[i]) != 1:
                 raise ValueError(
                     "The {} grid is not uniform in {}.".format(coordinate, basename)

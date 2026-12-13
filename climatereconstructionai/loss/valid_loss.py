@@ -30,5 +30,5 @@ class ValidLoss(nn.Module):
                 loss_dict['valid'] += self.l1(combined_hole_mask_ch * output_ch, combined_hole_mask_ch * gt_ch)
             else:
                 loss_dict['valid'] += self.l1(mask_ch * output_ch, mask_ch * gt_ch)
-            
+
         return loss_dict
