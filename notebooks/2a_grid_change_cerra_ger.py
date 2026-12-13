@@ -69,10 +69,7 @@ statics, box and steady_region), so there is nothing to configure per variable.
                   era5_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_remapcon_ger16_2deg.nc
                   -> cerra_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc
  masks          mask/..._{year}_{reg}_filled_mask_01deg.nc: 1 where the product has
-                a value, 0 where it is missing (e.g. sea of a land-only product);
-                the terrain fields derived from the orography (mask_sea in
-                variables.py) are also 0 over the sea (land fraction <
-                LAND_THRESHOLD); orography and land-sea fraction stay valid everywhere
+                a value, 0 where it is missing (e.g. sea of a land-only product)
  steady masks   mask/cerra_dm_{target}_{reg}[_{region}]_steady_mask_01deg.nc, no year:
                 1 = cell in the loss. region = steady_region of the experiment,
                 defined in variables.py STEADY_REGIONS:
@@ -149,7 +146,7 @@ class Task:
     grid: str = None            # 0.1 deg file whose grid the output takes (block fill)
     coarse: str = None          # filled: 2 deg product
     region: str = None          # steady: STEADY_REGIONS name
-    lsm: str = None             # steady / sea-masked static mask: land-sea mask file
+    lsm: str = None             # steady: land-sea mask file
     keep_nan_of_src: bool = True   # filled: NaN where src (0.1 deg) has none
     names: tuple = ()           # variable names to look for in the source files
     origin: list = field(default_factory=list)   # experiments that need it
@@ -228,20 +225,17 @@ def experiment_tasks(key, cfg, years):
                 tasks.append(Task(mask, "mask", short[var], hr))
                 tasks.append(Task(C.input_file(ctx, cfg, var, year), "filled", short[var],
                                   hr, grid=hr, coarse=coarse))
-    # land-sea fraction of the box (steady masks, sea-masked statics)
-    cl = cfg_with_tag(cfg, "land_sea_mask")
-    lsm = _file(C.NC_TPL["static"], ctx, cl, "land_sea_mask")
-    # statics: one file of STATIC_YEAR; the terrain fields derived from the
-    # orography (mask_sea in variables.py) get mask 0 over the sea
+    # statics: one file of STATIC_YEAR
     for var in cfg.get("static_vars", []):
         tasks.append(Task(_file(C.NC_TPL["mask_static"], ctx, cfg, var), "mask", short[var],
-                          src_path(_file(C.NC_TPL["static"], ctx, cfg, var), var),
-                          lsm=lsm if V.sea_masked(var) else None))
+                          src_path(_file(C.NC_TPL["static"], ctx, cfg, var), var)))
     # steady masks: only from the CERRA fields of variables.py (statics, tp, t2m,
     # t2max, t2min, rzwc: steady_keys()), for the box and region of the experiment;
     # a target without its own (dewpoint, tp_startday, ...) gets the mask of its
     # steady_from field under its own name
     region = cfg.get("steady_region", "")
+    cl = cfg_with_tag(cfg, "land_sea_mask")
+    lsm = _file(C.NC_TPL["static"], ctx, cl, "land_sea_mask")
 
     def steady_src(var):
         cv = cfg_with_tag(cfg, var)
@@ -447,15 +441,7 @@ def make_mask(tk):
         vals = block_fill(data, hr.lat.values, hr.lon.values)
         data = xr.DataArray(vals, dims=("time", "lat", "lon"),
                             coords={"time": data.time, "lat": hr.lat, "lon": hr.lon})
-    valid = data.notnull()
-    if tk.lsm:       # sea-masked static (mask_sea): 0 where the land fraction is too low
-        lsm2d = read_field(tk.lsm, prefer=(V.VARIABLES["land_sea_mask"]["short"],)).isel(time=0)
-        check_same_grid(lsm2d, valid.isel(time=0), f"land-sea mask {Path(tk.lsm).name} vs "
-                        f"{Path(tk.src).name}")
-        land = np.nan_to_num(lsm2d.values, nan=0.0) >= V.LAND_THRESHOLD
-        valid = valid & xr.DataArray(land, dims=("lat", "lon"),
-                                     coords={"lat": valid.lat, "lon": valid.lon})
-    return clean(ones_or_zeros(valid), tk.short)
+    return clean(ones_or_zeros(data.notnull()), tk.short)
 
 
 def make_steady(tk):
