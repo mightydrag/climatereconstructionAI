@@ -259,11 +259,11 @@ VARIABLES = {
     "dewpoint_res": dict(short="dewpoint_res", steady_from="t2m", qdm=None, mpi=None,
                          note="residual target (HR - blocky coarse dewpoint), only a target"),
     # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
-    # mask_sea=True: the 2a input mask of the field is 0 over the sea (CERRA land
+    # orography: valid everywhere (sea included). mask_sea=True (the terrain
+    # fields below): the 2a input mask of the field is 0 over the sea (CERRA land
     # fraction < LAND_THRESHOLD), so the partial convolutions / the mask-weighted
-    # static pyramid of the asymmetric U-Net ignore the ocean values of the
-    # orography and the fields derived from it
-    "orography": dict(short="orog", static=True, other_filled="remapcon", mask_sea=True,
+    # static pyramid of the asymmetric U-Net ignore their ocean values
+    "orography": dict(short="orog", static=True, other_filled="remapcon",
                       qdm=None, mpi=None, note="static, from CERRA"),
     # land fraction 0..1 over the whole box: processed WITHOUT --land-only
     # (tag remapcon, e.g. cerra_dm_land_sea_mask_2005_remapcon_d01_ger16_01deg.nc)

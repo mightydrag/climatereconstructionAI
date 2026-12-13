@@ -99,14 +99,15 @@ def test_masks_one_or_zero_and_statics_only_static_year(grid_change):
     statics = [o for o in outs if "_filled_mask_" in o and any(
         f"cerra_dm_{k}_" in os.path.basename(o) for k in mod.V.static_keys())]
     assert statics and all(f"_{mod.V.STATIC_YEAR}_" in o for o in statics)
-    # orography and its terrain fields (mask_sea): 0 over the sea, 1 on land;
-    # the land-sea fraction itself keeps its full mask
-    orog = [o for o in statics if "cerra_dm_orography_" in os.path.basename(o)]
-    assert orog
-    v = _vals(orog[0])
+    # terrain fields derived from the orography (mask_sea): 0 over the sea, 1 on
+    # land; orography and the land-sea fraction keep their full masks
+    dz = [o for o in statics if "cerra_dm_dz_" in os.path.basename(o)]
+    assert dz
+    v = _vals(dz[0])
     assert (v[:, SEA] == 0).all() and (v[:, ~SEA] == 1).all()
-    lsm = [o for o in statics if "cerra_dm_land_sea_mask_" in os.path.basename(o)]
-    assert lsm and (_vals(lsm[0]) == 1).all()
+    for k in ("orography", "land_sea_mask"):
+        full = [o for o in statics if f"cerra_dm_{k}_" in os.path.basename(o)]
+        assert full and (_vals(full[0]) == 1).all(), k
     # land-only target (t2max, remapcon_d01_land_thr0.5): 0 at sea (NaN data), 1 on land
     t2max = [o for o in outs if "cerra_dm_t2max_2000_" in o and "filled_mask_01deg" in o]
     v = _vals(t2max[0])

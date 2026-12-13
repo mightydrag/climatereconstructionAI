@@ -70,8 +70,9 @@ statics, box and steady_region), so there is nothing to configure per variable.
                   -> cerra_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc
  masks          mask/..._{year}_{reg}_filled_mask_01deg.nc: 1 where the product has
                 a value, 0 where it is missing (e.g. sea of a land-only product);
-                orography and its derived terrain fields (mask_sea in
-                variables.py) are also 0 over the sea (land fraction < LAND_THRESHOLD)
+                the terrain fields derived from the orography (mask_sea in
+                variables.py) are also 0 over the sea (land fraction <
+                LAND_THRESHOLD); orography and land-sea fraction stay valid everywhere
  steady masks   mask/cerra_dm_{target}_{reg}[_{region}]_steady_mask_01deg.nc, no year:
                 1 = cell in the loss. region = steady_region of the experiment,
                 defined in variables.py STEADY_REGIONS:
@@ -230,8 +231,8 @@ def experiment_tasks(key, cfg, years):
     # land-sea fraction of the box (steady masks, sea-masked statics)
     cl = cfg_with_tag(cfg, "land_sea_mask")
     lsm = _file(C.NC_TPL["static"], ctx, cl, "land_sea_mask")
-    # statics: one file of STATIC_YEAR; orography and its derived terrain fields
-    # (mask_sea in variables.py) get mask 0 over the sea
+    # statics: one file of STATIC_YEAR; the terrain fields derived from the
+    # orography (mask_sea in variables.py) get mask 0 over the sea
     for var in cfg.get("static_vars", []):
         tasks.append(Task(_file(C.NC_TPL["mask_static"], ctx, cfg, var), "mask", short[var],
                           src_path(_file(C.NC_TPL["static"], ctx, cfg, var), var),
