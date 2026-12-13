@@ -123,6 +123,8 @@ era5_root = "/work/uo1075/u244085/era5_data"
 res = "2deg"                  # coarse input resolution (part of the file names)
 high_res = "01deg"            # target grid
 other = "remapcon_land_thr0.5"   # default processing suffix of the target/static files
+                                # (the ger16/ger32 boxes use plain "remapcon" for their
+                                # 0.1 deg products, processed without --land-only: exp())
 # year of the static files (orography, lsm, ...): STATIC_YEAR in variables.py
  
 mask_folder = f"{data_root}/mask"
@@ -320,6 +322,11 @@ LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mu
 #   orography / terrain fields: processed without --land-only  -> remapcon_d01
 #   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
 # (other_filled of the static entries in variables.py)
+# The same holds for the non-static variables of NEW_BOXES (exp() gives them
+# "remapcon" -> remapcon_d01 unless variables.py sets their own "other"): their
+# 0.1 deg products on the new boxes are processed without --land-only, so they
+# carry no _land_thr0.5 tag (the 2 deg native-input products keep the global
+# tag via native_ctx, they are land-only).
 STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
                           if v.get("other_filled")}
 # CERRA land-sea fraction as an extra static input of the new-domain runs
@@ -419,6 +426,14 @@ def exp(targets, inputs, box="ger", method="default", window=None,
     if box in NEW_BOXES:
         other_vars.update({v: STATIC_OTHER_NEW_BOXES[v] for v in static
                            if v in STATIC_OTHER_NEW_BOXES})
+        # the 0.1 deg products of the new boxes are processed WITHOUT --land-only
+        # (plain remapcon -> remapcon_d01), not with the global land_thr0.5 default;
+        # variables with their own tag in variables.py (rzwc, tp_startday, ...) keep it.
+        # The steady bases of the targets (tp_startday -> tp, dewpoint -> t2m) are
+        # included: their 0.1 deg products are the sources of the steady masks.
+        other_vars.update({v: "remapcon" for v in dict.fromkeys(
+                               [*inputs, *targets, *[_VARTAB.steady_base(t) for t in targets]])
+                           if v not in other_vars})
     if other_vars:
         cfg["other_vars"] = other_vars
     if replicas and int(replicas) > 1:

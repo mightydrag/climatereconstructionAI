@@ -53,7 +53,7 @@ statics, box and steady_region), so there is nothing to configure per variable.
  --dry-run        list only
  --steady-regions all | R[,R...]
                   steady masks of every region of variables.py STEADY_REGIONS (or of
-                  the listed ones) for every steady variable of the box, instead of
+                  the listed ones) for the targets of the experiment, instead of
                   only the experiment's steady_region
  --no-isolate     run in this process (default: one forked child per file, so the
                   memory of each file goes back to the OS)
@@ -63,8 +63,8 @@ statics, box and steady_region), so there is nothing to configure per variable.
    one input product was re-made        "<name>" --mode filled --vars tp_30dsum --overwrite
    new steady region of an experiment   "<name>" --mode masks   (steady masks only change)
    steady masks of every region         "<name>" --mode masks --steady-regions all
-   (germany, gerbox, boxland, ger16, land128 and the default for every steady
-   variable of the box; or a list, e.g. --steady-regions boxland,gerbox)
+   (germany, gerbox, boxland, ger16, land128 and the default for the targets
+   of the experiment; or a list, e.g. --steady-regions boxland,gerbox)
    test years only                      "<name>" --mode filled --splits test
 
 =============================================================================
@@ -77,8 +77,9 @@ statics, box and steady_region), so there is nothing to configure per variable.
                   -> cerra_data/ssrd_10dmean/era5_dm_ssrd_10dmean_1985_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc
  masks          mask/..._{year}_{reg}_filled_mask_01deg.nc: 1 where the product has
                 a value, 0 where it is missing (e.g. sea of a land-only product)
- steady masks   mask/cerra_dm_{target}_{reg}[_{region}]_steady_mask_01deg.nc, no year:
-                1 = cell in the loss. region = steady_region of the experiment,
+ steady masks   mask/cerra_dm_{target}_{reg}[_{region}]_steady_mask_01deg.nc, no year,
+                one per target of the experiment: 1 = cell in the loss.
+                region = steady_region of the experiment,
                 defined in variables.py STEADY_REGIONS:
                   ""/germany  land in Germany      gerbox   land of the Germany box
                   boxland     all land of the box  ger16    land of the ger16 box
@@ -252,10 +253,10 @@ def experiment_tasks(key, cfg, years, steady_regions=None):
     for var in cfg.get("static_vars", []):
         tasks.append(Task(_file(C.NC_TPL["mask_static"], ctx, cfg, var), "mask", short[var],
                           src_path(_file(C.NC_TPL["static"], ctx, cfg, var), var)))
-    # steady masks: only from the CERRA fields of variables.py (statics, tp, t2m,
-    # t2max, t2min, rzwc: steady_keys()), for the box and region of the experiment;
-    # a target without its own (dewpoint, tp_startday, ...) gets the mask of its
-    # steady_from field under its own name. --steady-regions: all / several
+    # steady masks: only for the targets of the experiment (the model reads them
+    # only for the targets), for the box and region of the experiment; a target
+    # without its own steady field (dewpoint, tp_startday, ...) gets the mask of
+    # its steady_from field under its own name. --steady-regions: all / several
     # regions instead of the experiment's own
     regions = steady_region_list(cfg, steady_regions)
     cl = cfg_with_tag(cfg, "land_sea_mask")
@@ -269,14 +270,9 @@ def experiment_tasks(key, cfg, years, steady_regions=None):
 
     for region in regions:
         cr = dict(cfg, steady_region=region)      # file name of that region
-        for var in V.steady_keys():
-            tasks.append(Task(C.steady_mask_file(var, ctx, cr), "steady", short[var],
-                              steady_src(var), region=region, lsm=lsm))
         for t in targets:
-            base = V.steady_base(t)
-            if base != t:
-                tasks.append(Task(C.steady_mask_file(t, ctx, cr), "steady", short[t],
-                                  steady_src(base), region=region, lsm=lsm))
+            tasks.append(Task(C.steady_mask_file(t, ctx, cr), "steady", short[t],
+                              steady_src(V.steady_base(t)), region=region, lsm=lsm))
     for tk in tasks:
         tk.origin.append(key)
         var = V.key_of(tk.short)
@@ -597,8 +593,8 @@ def main(argv=None):
     ap.add_argument("--steady-regions", default=",".join(STEADY_REGIONS_OUT or []),
                     metavar="all|R[,R...]",
                     help="steady masks of these regions (names of variables.py "
-                         "STEADY_REGIONS, '' = the default region) for every steady variable "
-                         "of the box, or 'all'; default: only the experiment's steady_region")
+                         "STEADY_REGIONS, '' = the default region) for the targets of the "
+                         "experiment, or 'all'; default: only the experiment's steady_region")
     ap.add_argument("--no-isolate", action="store_true", default=not ISOLATE,
                     help="run in this process instead of one forked child per file")
     a = ap.parse_args(argv)

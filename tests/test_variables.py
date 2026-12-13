@@ -217,8 +217,8 @@ def test_era5_qdm_references():
 
 
 def test_statics_of_the_new_boxes():
-    """ger16/ger32 runs use the statics processed without land mask (tag
-    remapcon); older runs keep theirs."""
+    """ger16/ger32 runs use the 0.1 deg products processed without land mask
+    (tag remapcon); older runs keep theirs (global remapcon_land_thr0.5)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     g = runpy.run_path(os.path.join(root, "notebooks",
                                     "cerra_experiment_config.py"), run_name="cfg")
@@ -236,6 +236,16 @@ def test_statics_of_the_new_boxes():
     assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
     old = E["tp-ger-daily-hurdle-asym"]
     assert "orography" not in old.get("other_vars", {}) and "dz" not in old.get("other_vars", {})
+    # new boxes: the 0.1 deg products are processed without --land-only, so the
+    # non-static variables get plain "remapcon" (-> remapcon_d01) instead of the
+    # global land_thr0.5 default -- incl. the steady bases of the targets
+    # (tp_startday -> tp, dewpoint -> t2m); variables with their own tag in
+    # variables.py (rzwc, tp_startday) keep it; the old ger run keeps the global tag
+    tp32 = E["tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5"]["other_vars"]
+    assert tp32["tp"] == "remapcon" and tp32["tp_startday"] == "remapcon"
+    vpd = E["vpd-ger16-daily-joint-asym-q-vpdloss-boxland-era5"]["other_vars"]
+    assert vpd["t2max"] == "remapcon" and vpd["t2m"] == "remapcon"
+    assert "tp" not in old.get("other_vars", {})
 
 
 def test_statics_steady_regions_and_tags_from_the_table(monkeypatch):

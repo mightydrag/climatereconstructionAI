@@ -99,10 +99,11 @@ def test_masks_one_or_zero_and_statics_only_static_year(grid_change):
     statics = [o for o in outs if "_filled_mask_" in o and any(
         f"cerra_dm_{k}_" in os.path.basename(o) for k in mod.V.static_keys())]
     assert statics and all(f"_{mod.V.STATIC_YEAR}_" in o for o in statics)
-    # land-only target (t2max, remapcon_d01_land_thr0.5): 0 at sea (NaN data), 1 on land
+    # new-box target (t2max, remapcon_d01): processed without --land-only, so the
+    # mask is 1 everywhere (the loss region comes from the steady mask, not the data)
     t2max = [o for o in outs if "cerra_dm_t2max_2000_" in o and "filled_mask_01deg" in o]
     v = _vals(t2max[0])
-    assert (v[:, SEA] == 0).all() and (v[:, ~SEA] == 1).all()
+    assert (v == 1).all()
     # native 2 deg input masks: from the filled (nnfill) 2 deg file -> 2 deg grid
     native = [o for o in outs if "filled_mask_2deg" in o]
     assert native and _vals(native[0]).shape[1:] == (LAT_C.size, LON_C.size)
@@ -112,20 +113,19 @@ def test_steady_masks_from_variables_regions(grid_change):
     mod = grid_change
     written = run(mod, [VPD])
     steady = {os.path.basename(t.out): t for t in written if t.kind == "steady"}
-    # only from the CERRA fields of variables.py (statics, tp, t2m, t2max, t2min,
-    # rzwc), plus the targets without their own under their name (dewpoint <- t2m)
-    expect = {f"cerra_dm_{v}_ger16_boxland_steady_mask_01deg.nc"
-              for v in mod.V.steady_keys() + ["dewpoint"]}
+    # only for the targets of the experiment (t2max, t2min, dewpoint; dewpoint
+    # from its steady_from field t2m under its own name)
+    cfg = mod.C.resolve_selection([VPD])[VPD]
+    expect = {f"cerra_dm_{t}_ger16_boxland_steady_mask_01deg.nc"
+              for t in mod.C.cfg_targets(cfg, VPD)}
     assert set(steady) == expect
-    for v in ("q850", "mslp", "t850", "u"):
+    for v in ("q850", "mslp", "t850", "u", "t2m", "tp", "rzwc", "orography"):
         assert f"cerra_dm_{v}_ger16_boxland_steady_mask_01deg.nc" not in steady
     dew = steady["cerra_dm_dewpoint_ger16_boxland_steady_mask_01deg.nc"]
-    t2m = steady["cerra_dm_t2m_ger16_boxland_steady_mask_01deg.nc"]
-    assert dew.src == t2m.src and "/t2m/" in dew.src
+    assert "/t2m/" in dew.src and dew.region == "boxland"
     v = _vals(steady["cerra_dm_t2max_ger16_boxland_steady_mask_01deg.nc"].out)
     assert v.shape[0] == N_DAYS
     assert (v[0][SEA] == 0).all() and (v[0][~SEA] == 1).all()
-    np.testing.assert_array_equal(_vals(dew.out), _vals(t2m.out))
     with xr.open_dataset(dew.out) as ds:
         assert list(ds.data_vars) == ["dewpoint"]
     # the ger16 region on a larger grid keeps only the 16 x 16 deg box
@@ -157,7 +157,7 @@ def test_filled_mode_block_fills_with_nan_at_missing_cells(grid_change):
     assert "era5_dm_q850_2000_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc" in names
     t = next(t for t in filled if "cerra_dm_t2max_2000" in t.out)
     v = _vals(t.out)
-    assert np.isnan(v[:, SEA]).all() and np.isfinite(v[:, ~SEA]).all()
+    assert np.isfinite(v).all()          # not land-only: no NaN at sea
     # 20 x 20 fine cells per 2 deg cell carry one value
     assert np.unique(v[0, 60:80, 100:120]).size == 1
     q = _vals(next(t for t in filled if "era5_dm_q850_2000" in t.out).out)
@@ -185,9 +185,10 @@ def test_steady_regions_all_writes_every_region(grid_change):
     mod = grid_change
     tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS, steady_regions=["all"])
     steady = {os.path.basename(t.out) for t in tasks if t.kind == "steady"}
+    cfg = mod.C.resolve_selection([VPD])[VPD]
     for region in mod.V.STEADY_REGIONS:
         infix = f"_{region}" if region else ""
-        for v in mod.V.steady_keys() + ["dewpoint"]:
+        for v in mod.C.cfg_targets(cfg, VPD):
             assert f"cerra_dm_{v}_ger16{infix}_steady_mask_01deg.nc" in steady, (region, v)
     # default: only the experiment's own region (boxland)
     tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS)
