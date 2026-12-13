@@ -112,9 +112,9 @@ mask_folder_test = f"{data_root}/test/mask"
 steady_mask_year = 1985
  
 splits = {
-    "train": (1985, 2005),
-    "val":   (2006, 2015),
-    "test":  (2016, 2025),
+    "train": (1985, 2014),
+    "val":   (2015, 2019),
+    "test":  (2020, 2025),
 }
  
  
@@ -677,38 +677,6 @@ EXPERIMENTS = {
             asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
             asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32,
             local_norm="monthly"),
-    # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
-    # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
-    "tp-ceu0125-daily-hurdle-asym":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
-            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4,
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
-    # published baseline: the Spain-intercomparison U-Net (model/paper_unet.py) on the
-    # same inputs; predictors only (paper_unet_statics=True adds the statics)
-    "tp-ceu0125-daily-hurdle-paper":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ceu0125", method="hurdle", window=None, input_grid="native",
-            static=["orography"], steady_region="boxland", hurdle_head="features",
-            paper_unet=True),
-    # precipitation loss comparison as in the intercomparison (MSE / SQR / ASYM / STO),
-    # 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
-    **{f"tp-ceu0125-daily-{m}-paper": exp(
-        "tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-               "z700", "z500", "mslp"],
-        box="ceu0125", method=m, window=None, input_grid="native", static=["orography"],
-        steady_region="boxland", paper_unet=True, replicas=3,
-        **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"} if m == "asym" else {}))
-       for m in ("mse", "sqr", "asym")},
-    "t2m-td-ceu0125-daily-gauss-paper":
-        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ceu0125", method="gauss", window=None, input_grid="native",
-            static=["orography"], steady_region="boxland", paper_unet=True,
-            dewpoint_depression="dewpoint,2t"),
     "tres-ger-daily-asym":
         exp(["t2max_res", "t2min_res", "dewpoint_res"],
             ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
@@ -836,7 +804,7 @@ for _k in RZWC_ERA5_ONLY:
 # Checks that files, masks, inputs and the loss run end to end (train -> best.pth
 # -> eval) before the full run. Own key -> own run name, the full runs are untouched.
 # Early stopping (25 checks x log_interval) cannot fire before max_iter.
-SMOKE_FLAGS = dict(max_iter=2000, log_interval=100, save_model_interval=500, n_iters_val=5)
+SMOKE_FLAGS = dict(max_iter=200, log_interval=20, save_model_interval=100, n_iters_val=5)
 SMOKE_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "vpd-{bx}-daily-joint-upper-atmo-q-boxland",    # Tmax, Tmin, Td (CRAINet)
     "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",  # Tmax, Tmin, Td (asymmetric)

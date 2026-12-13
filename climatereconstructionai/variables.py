@@ -158,7 +158,7 @@ VARIABLES = {
     # (layers 1-2 in full, 74.6 % of layer 3 = 0.319-1.0 of 0.319-1.232 m), see
     # soil_column_expr. Shallow-soil cells hold little water below their soil
     # depth and come out low; the per-cell QDM absorbs most of that offset.
-    "rzwc": dict(short="vsw", steady=True, other="remapcon_s1bil_land_thr0.5",
+    "rzwc": dict(short="vsw", steady=True, other="remapcon_s1bil_d01",
                  as_target=dict(min_bounds=[0]), qdm="add",
                  mpi=dict(var="mrsol", table="Eday",
                           ops=["-expr," + soil_column_expr("mrsol", "vsw", 1.0)],
@@ -266,7 +266,7 @@ VARIABLES = {
     # (tag remapcon, e.g. cerra_dm_land_sea_mask_2005_remapcon_d01_ger16_01deg.nc)
     "land_sea_mask": dict(short="lsm", other="remapcon", static=True, qdm=None, mpi=None,
                           note="static, from CERRA"),
-    "vwp": dict(short="vwiltm", static=True, other_filled="remapcon_nnfill",
+    "vwp": dict(short="vwiltm", static=True, other_filled="remapcon",
                 qdm=None, mpi=None, note="static, from CERRA"),
     # derived terrain fields (notebooks/terrain_features.py), static 0.1 deg
     "dz": dict(short="dz", static=True, other_filled="remapcon", qdm=None, mpi=None,
@@ -281,7 +281,7 @@ VARIABLES = {
                 note="static: terrain position index (orography minus 50 km mean) [m]"),
     "coast_dist": dict(short="coast_dist", static=True, other_filled="remapcon",
                        qdm=None, mpi=None, note="static: distance to the nearest sea cell [km]"),
-    "vtso": dict(short="voltso", static=True, other_filled="remapcon_nnfill",
+    "vtso": dict(short="voltso", static=True, other_filled="remapcon",
                  qdm=None, mpi=None, note="static, from CERRA"),
 }
 
