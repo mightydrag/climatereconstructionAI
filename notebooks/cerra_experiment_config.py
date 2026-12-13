@@ -169,19 +169,6 @@ STEADY_REGIONS = _VARTAB.STEADY_REGIONS    # steady_region names (loss areas)
 # CERRA input keys -> their ERA5 twins (<key>_era5, variables.py ERA5_TWINS)
 era5_twin = _VARTAB.era5_twin
  
-# ---- input groups (just lists, combine with +) ----
-DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
-UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
-UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
-# specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
-# MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
-UPPER_ATMO_Q = ["q850", "q700"]
-SOIL_STATIC = ["orography","vwp","vtso"]
-THERMO = ["t2max", "t2min", "dewpoint",
-          "mslp", "u", "v", "tp"]
-
-OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "wind_direction"]
- 
 # ---- 2b. BOXES (domains) -----------------------------------------------------
 #   reg            = region tag in the file names (..._{reg}_...)
 #   steady_region  = (optional) default steady mask region, e.g. "germany" ->
@@ -305,37 +292,6 @@ MODEL_DEFAULTS = {
 }
  
  
-# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
-# writes all but orography)
-TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
-
-# ---- 2e. shared settings of the current (ger16 / ger32) experiments ----------
-NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
-# dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
-# those files against it instead of regridding them to the 0.1 deg format
-LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mult_file"}
-# Statics of the experiments on NEW_BOXES: the versions without missing values
-# over sea, i.e. the same variables with another processing tag (exp() sets
-# them as per-variable overrides); older runs keep their land-masked files.
-#   orography / terrain fields: processed without --land-only  -> remapcon_d01
-#   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
-# (other_filled of the static entries in variables.py)
-STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
-                          if v.get("other_filled")}
-# CERRA land-sea fraction as an extra static input of the new-domain runs
-# (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
-# cerra_dm_land_sea_mask_2005_remapcon_d01_<box>_01deg.nc, i.e. processed without --land-only)
-LSM = ["land_sea_mask"]
-# asymmetric U-Net (model/asymmetric_net.py): predictors on their native 2 deg
-# grid, encoder on 2 deg, decoder upsamples to 0.1 deg with the statics as its
-# skip pyramid (terrain + land-sea fraction; the ger-box version ASYM_GER is in
-# cerra_experiments_old.py)
-ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
-            asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
-UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                "z700", "z500", "mslp"]
-
-
 def exp(targets, inputs, box="ger", method="default", window=None,
         static=("orography",), steady_region=None, var_defaults=True,
         input_grid="filled", replicas=1, **flags):
@@ -472,6 +428,50 @@ def smoke(cfg, **flags):
     c["model"] = {**cfg.get("model", {}), **SMOKE_FLAGS,
                   **{k.replace("-", "_"): v for k, v in flags.items()}}
     return c
+
+# ---- input groups (just lists, combine with +) ----
+DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
+UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
+UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
+# specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
+# MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
+UPPER_ATMO_Q = ["q850", "q700"]
+SOIL_STATIC = ["orography","vwp","vtso"]
+THERMO = ["t2max", "t2min", "dewpoint",
+          "mslp", "u", "v", "tp"]
+
+OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "wind_direction"]
+
+# ---- shared settings of the working-set (ger16 / ger32) experiments,
+# ---- used by the exp() calls below -------------------------------------------
+# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
+# writes all but orography)
+TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+
+NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
+# dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
+# those files against it instead of regridding them to the 0.1 deg format
+LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mult_file"}
+# Statics of the experiments on NEW_BOXES: the versions without missing values
+# over sea, i.e. the same variables with another processing tag (exp() sets
+# them as per-variable overrides); older runs keep their land-masked files.
+#   orography / terrain fields: processed without --land-only  -> remapcon_d01
+#   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
+# (other_filled of the static entries in variables.py)
+STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
+                          if v.get("other_filled")}
+# CERRA land-sea fraction as an extra static input of the new-domain runs
+# (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
+# cerra_dm_land_sea_mask_2005_remapcon_d01_<box>_01deg.nc, i.e. processed without --land-only)
+LSM = ["land_sea_mask"]
+# asymmetric U-Net (model/asymmetric_net.py): predictors on their native 2 deg
+# grid, encoder on 2 deg, decoder upsamples to 0.1 deg with the statics as its
+# skip pyramid (terrain + land-sea fraction; the ger-box version ASYM_GER is in
+# cerra_experiments_old.py)
+ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
+            asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
+UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+                "z700", "z500", "mslp"]
 
 # =============================================================================
 # 3. EXPERIMENTS
