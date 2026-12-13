@@ -1023,6 +1023,50 @@ def check_dataset_names(run_configs):
                       f"-- add its grid there before training")
  
  
+# ---- per-channel files shared by the train JSON lists and the eval file list ----
+def channel_data_file(ctx, cfg, kind, var, year):
+    """Data file of one --data-types entry (kind: input / static / target)."""
+    if kind == "input":
+        return input_file(ctx, cfg, var, year)
+    if kind == "static":
+        return fmt_tpl(NC_TPL["static"], ctx, cfg, var=var)
+    return fmt_tpl(NC_TPL["target"], ctx, cfg, var=var, year=year)
+
+
+def channel_mask_file(ctx, cfg, kind, var, year, json_key="mask"):
+    """Binary mask of one --data-types entry (json_key: mask / mask_test)."""
+    if kind == "input" and is_native(cfg):
+        return input_mask_file(ctx, cfg, var, year)
+    if kind == "static":
+        return fmt_tpl(NC_TPL["mask_static"], ctx, cfg, var=var)
+    return fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=year)
+
+
+def eval_file_lists(key, cfg):
+    """Explicit files of every test year, in --data-types order, resolved with
+    the same functions as the training JSON lists (per-variable suffixes,
+    ERA5 / native inputs). Written next to the eval config as
+    <eval config>.files.json and read by slurm-eval-crai.sh, so training and
+    evaluation cannot disagree about file names:
+        {year: {data, masks, targets, steady_masks}}"""
+    ctx = cfg_context(cfg)
+    targets = cfg_targets(cfg, key)
+    channels = [*ordered_inputs(cfg), *(("target", t) for t in targets)]
+    out = {}
+    for y in _years("test"):
+        out[str(y)] = {
+            "data": [channel_data_file(ctx, cfg, k, v, y) for k, v in channels],
+            "masks": [channel_mask_file(ctx, cfg, k, v, y, "mask_test") for k, v in channels],
+            "targets": [channel_data_file(ctx, cfg, "target", t, y) for t in targets],
+            "steady_masks": [steady_mask_file(t, ctx, cfg) for t in targets],
+        }
+    return out
+
+
+def eval_file_list_name(eval_file):
+    return re.sub(r"\.txt$", "", eval_file) + ".files.json"
+
+
 # ---- JSON file lists ----
 def _dump(subdir, var, name, files):
     path = os.path.join(ml_path, "data", *subdir, var)
@@ -1071,13 +1115,9 @@ def write_json_lists(key, cfg):
         for kind, var in [*ordered_inputs(cfg), *(("target", t) for t in targets)]:
             if kind == "input" and is_native(cfg):
                 name = fmt_tpl(NATIVE_JSON_TPL[json_key], ctx, cfg, var=var)
-                files = [input_mask_file(ctx, cfg, var, y) for y in years]
-            elif kind == "static":
-                name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
-                files = [fmt_tpl(NC_TPL["mask_static"], ctx, cfg, var=var)] * len(years)
             else:
                 name = fmt_tpl(JSON_TPL[json_key], ctx, cfg, var=var)
-                files = [fmt_tpl(NC_TPL[json_key], ctx, cfg, var=var, year=y) for y in years]
+            files = [channel_mask_file(ctx, cfg, kind, var, y, json_key) for y in years]
             _dump(subdir, var, name, files)
             flags[flag].append(f"{var}/{name}")
         print(f"  {flag}: {len(flags[flag])} lists ({years[0]}-{years[-1]})")
@@ -1340,6 +1380,9 @@ def main(sel):
             train_file: render_train_config(key, cfg, flags, steady_names, names[key]),
             eval_file: render_eval_config(key, cfg, flags, names[key]),
         }
+        # explicit per-year files of the test split for slurm-eval-crai.sh
+        texts[eval_file_list_name(eval_file)] = json.dumps(
+            eval_file_lists(key, cfg), indent=2) + "\n"
         for fname, text in texts.items():
             path = os.path.join(config_out_dir, fname)
             if not force_rewrite and os.path.isfile(path) and open(path).read() == text:
