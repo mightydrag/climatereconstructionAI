@@ -59,6 +59,10 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
                    static fields first as the 0.1 deg primary stream, no attention
                    (see NATIVE_NC_TPL)
     steady_region  steady mask region; default = the box's one; "" = plain steady mask
+                   (land in Germany). Masks of 2a_grid_change_cerra_ger.py (STEADY_REGIONS):
+                   "germany" (= "", by name), "gerbox" (land of the Germany bounding box
+                   5.8-15.1E, 47.2-55.1N), "boxland" (all land of the box),
+                   "land128" (land of the 12.8 deg core 3.6-16.4E, 44.6-57.4N)
     replicas       N > 1: N copies of the experiment with different random seeds
                    (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
     **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
@@ -320,11 +324,12 @@ UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700"
 # "rolling" entries in variables.py)
 RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
             "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
-# the same with a dew point mean instead of the RH mean: every window has an ERA5
-# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
-# (CERRA: dewpoint --ndays 10; ERA5: pre_process_era5.py 2d --roll 10)
-RZWC_AGG_TD = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
-               for v in RZWC_AGG]
+# the same memory with the evaporative demand as Tmax and dew point means (the
+# ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
+# (ERA5: pre_process_era5.py --roll, CERRA: t2max / dewpoint --ndays 10,30)
+RZWC_BOXES = ("ger16",)           # rzwc-*-aggtd runs (see EXPERIMENTS)
+RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
+               "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
 # d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
 # the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
@@ -544,15 +549,27 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
-    # the same two with the dew point mean instead of the RH mean (ERA5-ready)
-    **{f"rzwc-{bx}-daily-agg-td-boxland":
+    # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD). ERA5 predictors
+    # only: these entries are templates, only their -era5 versions are kept
+    # (RZWC_ERA5_ONLY below). ger16 only: soil water is local (no lateral flow in
+    # the land model) and its memory comes in through the rolling windows, so
+    # the larger ger32 context adds cost, not information. Ablations: without the
+    # coarse rzwc, and the coarse rzwc as a monthly local anomaly (--local-norm
+    # on that channel only), which transfers better between land models (ERA5
+    # HTESSEL in training, JSBACH in MPI-GE) than absolute soil water
+    **{f"rzwc-{bx}-daily-aggtd-boxland":
         exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
-    **{f"rzwc-{bx}-daily-agg-td-norzwc-boxland":
+       for bx in RZWC_BOXES},
+    **{f"rzwc-{bx}-daily-aggtd-norzwc-boxland":
         exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
+       for bx in RZWC_BOXES},
+    **{f"rzwc-{bx}-daily-aggtd-rzwclocal-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland",
+            local_norm="monthly", local_norm_types=["vsw"])
+       for bx in RZWC_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
     # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
     # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
@@ -749,12 +766,21 @@ EXPERIMENTS = {
 # ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
 # The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
 # variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
+# rzwc: the RZWC_AGG_TD runs (every input has an ERA5 twin; the RH mean of
+# RZWC_AGG has none, so the older rzwc runs stay CERRA-only).
 # rzwc: only the -agg-td- runs (relative_humidity_10dmean has no ERA5 twin). The
 # coarse rzwc input of rzwc-{bx}-daily-agg-td-boxland stays CERRA (no ERA5 twin;
 # MPI-GE: JSBACH mrsol), the -norzwc- run is ERA5 only.
 def era5_version(cfg):
-    """Copy of an experiment whose inputs are their ERA5 twins."""
-    return dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+    """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
+    (input short names) follow the twins' short names (vsw -> vsw_era5)."""
+    out = dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+    lnt = cfg.get("model", {}).get("local_norm_types")
+    if lnt:
+        keys = [_VARTAB.key_of(s) for s in lnt]
+        out["model"] = dict(cfg["model"], local_norm_types=[
+            _VARTAB.short_of(k) for k in era5_twin(keys)])
+    return out
 
 
 ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
@@ -771,7 +797,17 @@ ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
     "rzwc-{bx}-daily-agg-td-boxland",
     "rzwc-{bx}-daily-agg-td-norzwc-boxland",
 )]
+# root-zone soil water: coarse ERA5 rzwc (0-1 m) + ERA5 rolling windows; ERA5
+# versions only (the CERRA-predictor templates are removed below)
+RZWC_ERA5_ONLY = [name.format(bx=bx) for bx in RZWC_BOXES for name in (
+    "rzwc-{bx}-daily-aggtd-boxland",
+    "rzwc-{bx}-daily-aggtd-norzwc-boxland",
+    "rzwc-{bx}-daily-aggtd-rzwclocal-boxland",
+)]
+ERA5_OF += RZWC_ERA5_ONLY
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
+for _k in RZWC_ERA5_ONLY:
+    del EXPERIMENTS[_k]
 
 
 # ---- short smoke tests: same data/model/loss, only a few thousand iterations ----

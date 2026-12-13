@@ -213,11 +213,21 @@ OPTIONS
     tree is picked up automatically, ERA5_TYPE=an|fc forces one.
  
   total precipitation (tp, 228)
-    --roll N               additionally aggregate the daily product over a trailing
-                           N-day window: -runmean,N for --stat mean, -runsum,N for
-                           --stat sum (CERRA rolling style, e.g. tp_10dsum).
-                           Product files get a _rNd suffix (era5_dm_r10d_*) and hold
-                           365-N+1 timesteps (Feb 29 removed as usual).
+    --roll N[,N...]        after all years: trailing N-day windows of the daily
+                           product on the coarse grids (1deg/2deg), across year
+                           boundaries (roll_daily.py): sum for --stat sum, else mean
+                           (--stat max -> mean of the daily maxima). Every year keeps
+                           its 365 steps; day d = days d-N+1..d, the last N-1 days of
+                           the previous year's product prepended -- include one
+                           spin-up year (e.g. 1984-2025; the first year is padded,
+                           with a warning). Output next to the daily folder:
+                             <BASE>/tp_30dsum/era5_day_tp_30dsum_<Y>_<TAG>_<R>_2deg.nc
+                           field tp_30dsum -- the files of the rolling <key>_era5
+                           twins in climatereconstructionai/variables.py, e.g.
+                             tp --stat sum --roll 7,10,30,90
+                             2t --stat max --roll 10,30      (t2max_10dmean, ...)
+                             2d --roll 10,30                 (2d_10dmean, ...)
+                           Existing complete outputs are kept (--force rewrites).
     --stat mean (default): channel 'pr' in kg m-2 s-1 = daily MEAN total
     precipitation flux over the 00-00 UTC calendar day (MPI-ESM / CMIP pr).
     --stat sum: channel 'tp' in mm (= kg m-2) = daily TOTAL, 00-00 UTC,
@@ -782,7 +792,7 @@ class Cfg:
     regions: tuple = DEFAULT_REGIONS   # Germany crops (keys of REGIONS)
     daily_only: bool = False
     stat: str = "mean"
-    roll: int = 0               # --roll N: trailing N-day runmean/runsum product
+    roll: tuple = ()            # --roll N[,N...]: trailing N-day windows (phase 2)
     comps: tuple = ()            # derived variable: ((code, weight), ...)
     channel: str = ""            # netCDF variable + file-name stem (t2max, pr, ...)
     subdaily: bool = False
@@ -1156,12 +1166,6 @@ class YearJob:
         day_pid = "dm" if c.stat == "mean" else "day"
         day_chain = chain(f"day{astat}")
         day_expect = expect
-        if c.roll:
-            # trailing N-day window over the daily values (CERRA rolling style,
-            # e.g. tp_10dsum): cdo runmean/runsum, window ends at the current day
-            day_chain = (*day_chain, f"-run{astat},{c.roll}")
-            day_pid += f"_r{c.roll}d"
-            day_expect = max(expect - c.roll + 1, 0)
         prods = [Prod(day_pid, day_chain, day_expect)]
         agg_refused = False
         if c.interval_h:
@@ -1491,6 +1495,44 @@ class YearJob:
         return not bad
  
  
+def _roll_daily():
+    """input/slurm-scripts/roll_daily.py (next to this script)"""
+    import importlib.util
+    path = Path(__file__).resolve().with_name("roll_daily.py")
+    spec = importlib.util.spec_from_file_location("roll_daily", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def roll_products(cfg: Cfg) -> bool:
+    """--roll: trailing windows of the daily product on the coarse grids, across
+    year boundaries (roll_daily.py), one folder per window next to the daily one:
+    <BASE>/<stem>_<N>d<op>/era5_<pid>_<stem>_<N>d<op><lev>_<YEAR>_<TAG><suffix>.nc"""
+    rd = _roll_daily()
+    pid = "dm" if cfg.stat == "mean" else "day"
+    op = "sum" if cfg.stat == "sum" else "mean"
+    stem = cfg.fstem
+    # file templates: the year as the literal {year}
+    tpls = [f for f in YearJob(cfg, "{year}").prod_files(pid)
+            if f.name.endswith(("_1deg.nc", "_2deg.nc"))]
+    if not tpls:
+        issue("--roll: no coarse (1deg/2deg) daily products in this mode -- nothing rolled")
+        return False
+    ok = True
+    for src in tpls:
+        dst = (cfg.base / f"{stem}_{{lab}}"
+               / src.name.replace(f"era5_{pid}_{stem}", f"era5_{pid}_{stem}_{{lab}}", 1))
+        for n in cfg.roll:
+            lab = f"{n}d{op}"
+            log(f"--roll {lab}: {src.name} -> {str(dst).format(year='{year}', lab=lab)}")
+            if dry():
+                continue
+            for y in sorted(cfg.years):
+                ok &= rd.roll_year(y, n, op, str(src), str(dst), cfg.force, False)
+    return ok
+
+
 def process_year(cfg: Cfg, year: int) -> tuple:
     try:
         return year, YearJob(cfg, year).run()
@@ -1709,10 +1751,11 @@ def parse_args() -> tuple:
     ap.add_argument("--daily-only", action="store_true",
                     help="write only the daily product (era5_dm_*/era5_day_*); overrides "
                          "--subdaily / --interval")
-    ap.add_argument("--roll", type=int, default=0, metavar="N",
-                    help="also aggregate the daily product over a trailing N-day "
-                         "window (runmean/runsum, CERRA rolling style, e.g. tp_10dsum); "
-                         "only with --stat mean|sum; product id gets a _rNd suffix")
+    ap.add_argument("--roll", default="", metavar="N[,N...]",
+                    help="after all years: trailing N-day windows of the daily product "
+                         "(coarse grids) across year boundaries, e.g. 7,30,90 -> "
+                         "<BASE>/tp_30dsum/era5_day_tp_30dsum_*; sum for --stat sum, else "
+                         "mean; 365 steps per year (include a spin-up year)")
     ap.add_argument("--stat", choices=STATS, default="mean",
                     help="daily statistic (default mean); max|min|sum read hourly "
                          "data; channel name e.g. 2t + max -> t2max")
@@ -1788,10 +1831,15 @@ def parse_args() -> tuple:
             log(f"NOTE: --daily-only: ignoring {' '.join(dropped)} -- "
                 "only the daily product (era5_dm_* / era5_day_*) is written")
         a.subdaily, a.interval = False, 0
-    if a.roll and a.roll < 2:
-        die(f"invalid --roll {a.roll} (days; >= 2, or 0 = off)")
-    if a.roll and a.stat not in ("mean", "sum"):
-        die(f"--roll {a.roll} needs --stat mean|sum (got {a.stat})")
+    if a.roll in ("", "0"):
+        a.roll = ()
+    else:
+        try:
+            a.roll = tuple(_roll_daily().windows_arg(a.roll))
+        except argparse.ArgumentTypeError as exc:
+            die(f"invalid --roll '{a.roll}': {exc}")
+        if a.no_lowres:
+            die("--roll works on the coarse (1deg/2deg) products: drop --no-lowres")
     if a.interval and (a.interval < MIN_RES_H or a.interval > 24 or 24 % a.interval):
         die(f"invalid --interval {a.interval} (hours; minimum {MIN_RES_H} "
              "(minimum output resolution), must divide 24)")
@@ -2062,6 +2110,13 @@ def main() -> int:
             log(f"[{y}] finished {'OK' if ok else 'WITH ERRORS (see ISSUE lines)'}")
             rc |= (not ok)
  
+    if cfg.roll:
+        try:
+            rc |= (not roll_products(cfg))
+        except Exception as exc:
+            issue(f"--roll: unhandled exception: {exc!r}")
+            rc = 1
+
     if cfg.swi_qm:
         if rc and not dry():
             log("NOTE: some years failed -- SWI QM runs for the years whose rzwc products exist")
