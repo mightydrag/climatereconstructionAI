@@ -209,6 +209,11 @@ OPTIONS
         each layer is remapped from GRIB on its own, then ONE short
         add/mulc call combines the regular-grid intermediates. x 1000 = mm.
         Use with --land-only (soil water is undefined over sea).
+        vpd = vapor pressure deficit [kPa] from 2t (167) and 2d (168):
+        es(T) = 0.6108*exp(17.27*(T-273.15)/(T-35.85)) kPa, vpd = es(2t)-es(2d);
+        the components are remapped from GRIB on their own, merged, renamed
+        (2t->t2, 2d->t2d) and combined with ONE short cdo -expr call on the
+        regular-grid intermediates.
     Other codes: pass the number; a folder found only in the other (an/fc)
     tree is picked up automatically, ERA5_TYPE=an|fc forces one.
  
@@ -265,6 +270,7 @@ EXAMPLES
     process_era5.py tp   1985-2020 --no-005                # pr, MPI-GE flux kg m-2 s-1
     process_era5.py tp   1985-2020 --stat sum --no-005     # daily total precipitation, mm
   Root-zone soil water, optionally quantile-mapped onto CERRA-Land SWI:
+    process_era5.py vpd  1985-2020 --no-005                # vapor pressure deficit [kPa]
     process_era5.py rzwc 1985-2020 --land-only --no-005
     process_era5.py rzwc 1985-2020 --land-only --no-005 \
         --swi-qm '/work/<proj>/cerra_land/swi/cerra_dm_swi_{year}_remapcon_land{suffix}.nc' \
@@ -420,6 +426,17 @@ STATS = ("mean", "max", "min", "sum")
 # rzwc = root-zone (0-1 m) volumetric soil water [m3 m-3] from the ERA5
 # layers swvl1 0-7 cm, swvl2 7-28 cm, swvl3 28-100 cm (weights 7/21/72 cm / 100 cm)
 DERIVED = {"rzwc": ((39, 0.07), (40, 0.21), (41, 0.72))}
+# nonlinear derived variables: one cdo expr over the component intermediates
+# (each renamed to an expr-safe name first -- GRIB short names like '2t' cannot
+# be referenced directly in cdo expr). vpd = vapor pressure deficit [kPa] from
+# 2 m temperature (167) and 2 m dewpoint (168), both [K], via the Magnus/Tetens
+# saturation vapor pressure es(T) = 0.6108*exp(17.27*(T-273.15)/(T-35.85)) kPa
+# (T-35.85 = T-273.15+237.3); vpd = es(2t) - es(2d)
+DERIVED_EXPR = {
+    "vpd": {"codes": (167, 168), "orig": ("2t", "2d"), "names": ("t2", "t2d"),
+            "expr": ("vpd=0.6108*(exp(17.27*(t2-273.15)/(t2-35.85))"
+                     "-exp(17.27*(t2d-273.15)/(t2d-35.85)))")},
+}
  
  
 def channel_attrs(c) -> str:
@@ -433,6 +450,9 @@ def channel_attrs(c) -> str:
     if c.var == "rzwc":
         return (f"{ch}@units=m3 m-3,"
                 f"{ch}@long_name=Root-zone (0-1 m) volumetric soil water content")
+    if c.var == "vpd":
+        return (f"{ch}@units=kPa,"
+                f"{ch}@long_name=Vapor pressure deficit at 2 m (es(2t)-es(2d), Magnus formula)")
     return ""
 PL_CODES = {60, 75, 76, 129, 130, 131, 132, 133, 135, 138, 155, 157, 203, 246, 247, 248}
 NAME_OF = {code: name for name, code in CODE_OF.items()}
@@ -983,6 +1003,22 @@ class YearJob:
                     return False
             parts.append((w, p))
             self.tmp_parts.append(p)
+        if c.var in DERIVED_EXPR:
+            spec = DERIVED_EXPR[c.var]
+            merged = out.with_name(out.name.replace(f"era5_{c.var}", "era5_merged", 1))
+            ren = out.with_name(out.name.replace(f"era5_{c.var}", "era5_exprsrc", 1))
+            for t in (merged, ren):
+                rm(t)
+                self.tmp_parts.append(t)
+            if not cdo(f"{label}: merge components of {c.var}", ["-merge"],
+                       [p for _, p in parts], merged, self.pre):
+                return False
+            ops = [f"-chname,{o},{n}" for o, n in zip(spec["orig"], spec["names"])]
+            if not cdo(f"{label}: rename components of {c.var} for expr", ops,
+                       [merged], ren, self.pre):
+                return False
+            return cdo(f"{label}: {c.var} = {spec['expr']}",
+                       [f"-expr,{spec['expr']}"], [ren], out, self.pre)
         args = []
         for i, (w, p) in enumerate(parts):
             if i < len(parts) - 1:
@@ -1828,6 +1864,8 @@ def parse_args() -> tuple:
         var = NAME_OF.get(code, f"c{code:03d}")
     elif var in DERIVED:
         code = DERIVED[var][0][0]                 # first component: folder/tree lookup
+    elif var in DERIVED_EXPR:
+        code = DERIVED_EXPR[var]["codes"][0]      # first component: folder/tree lookup
     else:
         code = CODE_OF.get(var, 0)
         if not code:
@@ -1980,7 +2018,9 @@ def parse_args() -> tuple:
         remap=remap, native_remap=native_remap, no_005=a.no_005, no_1deg=a.no_1deg,
         no_lowres=a.no_lowres,
         ger_only=a.germany_only, daily_only=a.daily_only, stat=stat, roll=a.roll, channel=channel,
-        comps=DERIVED.get(var, ()),
+        comps=(DERIVED.get(var) or
+               (tuple((cd, 1.0) for cd in DERIVED_EXPR[var]["codes"])
+                if var in DERIVED_EXPR else ())),
         subdaily=a.subdaily, interval_h=a.interval,
         force=a.force, keep_tmp=a.keep_intermediate, heavy_par=a.parallel_heavy,
         swi_qm=a.swi_qm, swi_cal=swi_cal, swi_res=swi_res, swi_by=a.swi_qm_by,
