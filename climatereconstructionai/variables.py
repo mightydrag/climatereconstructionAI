@@ -259,7 +259,11 @@ VARIABLES = {
     "dewpoint_res": dict(short="dewpoint_res", steady_from="t2m", qdm=None, mpi=None,
                          note="residual target (HR - blocky coarse dewpoint), only a target"),
     # ---- static fields (always from CERRA, no MPI, no QDM) ----------------------
-    "orography": dict(short="orog", static=True, other_filled="remapcon",
+    # mask_sea=True: the 2a input mask of the field is 0 over the sea (CERRA land
+    # fraction < LAND_THRESHOLD), so the partial convolutions / the mask-weighted
+    # static pyramid of the asymmetric U-Net ignore the ocean values of the
+    # orography and the fields derived from it
+    "orography": dict(short="orog", static=True, other_filled="remapcon", mask_sea=True,
                       qdm=None, mpi=None, note="static, from CERRA"),
     # land fraction 0..1 over the whole box: processed WITHOUT --land-only
     # (tag remapcon, e.g. cerra_dm_land_sea_mask_2005_remapcon_d01_ger16_01deg.nc)
@@ -268,17 +272,17 @@ VARIABLES = {
     "vwp": dict(short="vwiltm", static=True, other_filled="remapcon",
                 qdm=None, mpi=None, note="static, from CERRA"),
     # derived terrain fields (notebooks/terrain_features.py), static 0.1 deg
-    "dz": dict(short="dz", static=True, other_filled="remapcon", qdm=None, mpi=None,
+    "dz": dict(short="dz", static=True, other_filled="remapcon", mask_sea=True, qdm=None, mpi=None,
                note="static: 0.1 deg orography minus the 2 deg cell's orography [m]"),
-    "slope": dict(short="slope", static=True, other_filled="remapcon", qdm=None, mpi=None,
+    "slope": dict(short="slope", static=True, other_filled="remapcon", mask_sea=True, qdm=None, mpi=None,
                   note="static: slope angle [deg]"),
-    "aspect_sin": dict(short="aspect_sin", static=True, other_filled="remapcon",
+    "aspect_sin": dict(short="aspect_sin", static=True, other_filled="remapcon", mask_sea=True,
                        qdm=None, mpi=None, note="static: sin of the downslope azimuth"),
-    "aspect_cos": dict(short="aspect_cos", static=True, other_filled="remapcon",
+    "aspect_cos": dict(short="aspect_cos", static=True, other_filled="remapcon", mask_sea=True,
                        qdm=None, mpi=None, note="static: cos of the downslope azimuth"),
-    "tpi": dict(short="tpi", static=True, other_filled="remapcon", qdm=None, mpi=None,
+    "tpi": dict(short="tpi", static=True, other_filled="remapcon", mask_sea=True, qdm=None, mpi=None,
                 note="static: terrain position index (orography minus 50 km mean) [m]"),
-    "coast_dist": dict(short="coast_dist", static=True, other_filled="remapcon",
+    "coast_dist": dict(short="coast_dist", static=True, other_filled="remapcon", mask_sea=True,
                        qdm=None, mpi=None, note="static: distance to the nearest sea cell [km]"),
     "vtso": dict(short="voltso", static=True, other_filled="remapcon",
                  qdm=None, mpi=None, note="static, from CERRA"),
@@ -312,6 +316,11 @@ LAND_THRESHOLD = 0.5
 def src_folder(key):
     """Folder of the preprocessing products of a key (u, v: uv)."""
     return VARIABLES.get(key, {}).get("src_folder", key)
+
+
+def sea_masked(key):
+    """True if the 2a input mask of a static field is 0 over the sea (mask_sea)."""
+    return bool(VARIABLES.get(key, {}).get("mask_sea"))
 
 
 def steady_keys():
@@ -557,6 +566,8 @@ def check():
             raise ValueError("{}: qdm set but no MPI source".format(key))
         if v.get("static") and (v.get("mpi") or v.get("qdm") or v.get("era5")):
             raise ValueError("{}: a static field has no mpi / qdm / era5 source".format(key))
+        if v.get("mask_sea") and not v.get("static"):
+            raise ValueError("{}: mask_sea is for static fields only".format(key))
         sf = v.get("steady_from")
         if sf and (sf not in VARIABLES or not (VARIABLES[sf].get("steady")
                                                or VARIABLES[sf].get("static"))):
