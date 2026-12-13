@@ -256,3 +256,13 @@ def test_channel_mismatch_raises():
     inp, mask = make_input()
     with pytest.raises(AssertionError, match="do not match the model"):
         model(inp[:, :, :-1], mask[:, :, :-1])
+
+
+def test_time_pooling_default_string_none_is_off(set_cfg):
+    # the argparse default of --time-pooling is the string "none" (not None):
+    # it must not trip the "--asymmetric does not support --time-pooling" assert
+    set_cfg(time_pooling="none")
+    make_model()
+    set_cfg(time_pooling="mean")
+    with pytest.raises(AssertionError, match="time-pooling"):
+        make_model()

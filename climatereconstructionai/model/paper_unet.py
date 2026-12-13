@@ -78,7 +78,9 @@ class PaperUNet(CRAINet):
     ):
         nn.Module.__init__(self)
         assert not cfg.attention, "--paper-unet does not support --attention"
-        assert not getattr(cfg, "time_pooling", None), "--paper-unet does not support --time-pooling"
+        assert getattr(cfg, "time_pooling", "none") in (None, "none"), (
+            "--paper-unet does not support --time-pooling"
+        )
         assert in_channels_coarse > 0, "--paper-unet needs coarse-grid predictors"
         self.freeze_enc_bn = False
         self.has_fusion_input = True
