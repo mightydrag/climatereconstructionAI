@@ -309,7 +309,7 @@ MODEL_DEFAULTS = {
  
 # static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
 # writes all but orography)
-TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+TERRAIN_STATIC = ["orography", "dz", "slope","aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
 # ---- 2e. shared settings of the current (ger16 / ger32) experiments ----------
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
@@ -339,7 +339,7 @@ LSM = ["land_sea_mask"]
 # cerra_experiments_old.py)
 ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
-UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
+UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
                 "z700", "z500", "mslp"]
 
 
@@ -545,16 +545,31 @@ VPD_BOX = "ger16"
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
 # near-surface temperatures and dew point, 850 hPa temperature, specific humidity
 # aloft (ERA5 q850 / q700; MPI-GE hus), mean sea-level pressure, 10 m wind
-VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
+VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t2m"] + ["mslp", "u", "v"]
 # Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
 VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
                        dewpoint_depression="dewpoint,2tmax,2tmin")
 # loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
 VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
                 vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1",
+VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_norm="gridpoint",
                    steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
+
+VPD_BOX = "ger16"
+VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
+# near-surface temperatures and dew point, 850 hPa temperature, specific humidity
+# aloft (ERA5 q850 / q700; MPI-GE hus), mean sea-level pressure, 10 m wind
+VPD_INPUTS_Q = UPPER_AIR_PR
+# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
+VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
+                       dewpoint_depression="dewpoint,2tmax,2tmin")
+# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
+VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
+                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_norm="gridpoint",
+                   steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+add(f"vpd-{VPD_BOX}-upper-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
@@ -578,14 +593,14 @@ add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="
 # Hurdle-gamma head, asymmetric U-Net, monthly local norm of the predictors.
 TP_BOX = "ger32"
 # hurdle head on the decoder features + asymmetric decoder settings
-TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=True,
+TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=False,
                asym_static_features=32)
 # next-day dynamics for the 00-06 UTC part of the target window
-#PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
-TP_CFG = exp("tp_startday", UPPER_AIR_PR, box=TP_BOX, method="hurdle",
-             window=None, steady_region="gerbox", local_norm="grid",
+PR_LEADS = ["q850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
+TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+             window=None, steady_region="gerbox", local_norm="gridpoint",#lr=5e-4
              **TP_HEAD, **ASYM)
-add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-boxland", TP_CFG, era5="only")
+add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------
@@ -604,9 +619,9 @@ RZWC_AGG_TD = ["tp_10dsum", "tp_30dsum", "tp_90dsum",
                "ssrd","ssrd_10dmean"]
 RZWC_STATIC = SOIL_STATIC + LSM          # (orography, vwp, vtso, land-sea fraction)
 # asymmetric decoder statics: terrain fields + soil fields + land-sea fraction
-RZWC_ASYM_STATIC = TERRAIN_STATIC + ["vwp", "vtso"] + LSM
-RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1_style",
-                    window=None, steady_region="gerbox",
+RZWC_ASYM_STATIC = ["vwp", "vtso"] + LSM
+RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1",
+                    window=None, steady_region="gerbox", local_norm="gridpoint",
                     **{**ASYM, "static": RZWC_ASYM_STATIC})
 add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-gerbox", RZWC_ASYM_CFG, era5="only")
 
