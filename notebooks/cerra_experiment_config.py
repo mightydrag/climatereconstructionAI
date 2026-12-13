@@ -291,7 +291,7 @@ MODEL_DEFAULTS = {
 # writes all but orography)
 TERRAIN_STATIC = ["orography", "dz", "slope", "aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
-# ---- shared settings of the new-domain experiments (section 3, "new domains") ----
+# ---- 2e. shared settings of the current (ger16 / ger32) experiments ----------
 NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
 # dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
 # those files against it instead of regridding them to the 0.1 deg format
@@ -304,47 +304,19 @@ LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mu
 # (other_filled of the static entries in variables.py)
 STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
                           if v.get("other_filled")}
-# asymmetric U-Net: predictors on their native 2 deg grid, 0.1 deg terrain statics
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
 # cerra_dm_land_sea_mask_2005_remapcon_d01_<box>_01deg.nc, i.e. processed without --land-only)
 LSM = ["land_sea_mask"]
+# asymmetric U-Net (model/asymmetric_net.py): predictors on their native 2 deg
+# grid, encoder on 2 deg, decoder upsamples to 0.1 deg with the statics as its
+# skip pyramid. ASYM: new boxes (terrain + land-sea fraction), ASYM_GER: ger box
 ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
-# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
-VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
-                       dewpoint_depression="dewpoint,2tmax,2tmin")
-# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
-VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
-                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+ASYM_GER = dict(input_grid="native", static=TERRAIN_STATIC, asymmetric=True,
+                asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
 UPPER_AIR_PR = ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
                 "z700", "z500", "mslp"]
-# root-zone memory as plain input channels (no LSTM): precipitation sums of one
-# week to three months, temperature / humidity means (CERRA: --ndays, MPI-GE:
-# "rolling" entries in variables.py)
-RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
-            "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
-# the same memory with the evaporative demand as Tmax and dew point means (the
-# ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
-# (ERA5: pre_process_era5.py --roll, CERRA: t2max / dewpoint --ndays 10,30)
-# the same with a dew point mean instead of the RH mean: every window has an ERA5
-# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
-# (CERRA: dewpoint --ndays 10; ERA5: pre_process_era5.py 2d --roll 10)
-RZWC_AGG_DEW = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
-                for v in RZWC_AGG]
-RZWC_BOXES = ("ger16",)           # rzwc-*-aggtd runs (see EXPERIMENTS)
-RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
-               "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
-# energy for evapotranspiration: trailing means of the daily mean surface solar
-# radiation (ERA5 ssrd, MPI-GE rsds; no CERRA version, ERA5 runs only)
-RZWC_RAD = ["ssrd_10dmean", "ssrd_30dmean"]
-# Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
-# d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
-# the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
-# ERA5 tp (00-00) of d-1, d, d+1 (not CERRA tp, which is 06-06)
-TP_LAGS = ["tp_era5", "tp_era5_lag1", "tp_era5_lead1"]
-# next-day dynamics for the 00-06 UTC part of the target window
-PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
 
 
 def exp(targets, inputs, box="ger", method="default", window=None,
@@ -436,7 +408,6 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         cfg["replicas"] = int(replicas)
     return cfg
 
-
 REPLICA_SEED_BASE = (1000, 2000)   # --loop-random-seed, --cuda-random-seed of replica r: base + r
 
 
@@ -458,340 +429,8 @@ def expand_replicas(experiments):
             c["replica"] = r
             out[f"{key}-r{r}"] = c
     return out
- 
- 
-# =============================================================================
-# 3. EXPERIMENTS
-#    The key is part of the run name -- renaming an existing experiment gives
-#    it a new run name (= a new experiment).
-# =============================================================================
-EXPERIMENTS = {
- 
-    # ---------------- Central Europe box, loss on Germany ----------------
-    # Model A: Tmax, Tmin, Td separately; VPD afterwards with
-    #   python -m climatereconstructionai.utils.humidity (FAO-56)
-    "t2max-ceu-daily":         exp("t2max",    THERMO, box="ceu", method="l1", window=(1, 1)),
-    "t2min-ceu-daily":         exp("t2min",    THERMO, box="ceu", method="l1", window=(1, 1)),
-    "dewpoint-ceu-daily":      exp("dewpoint", THERMO, box="ceu", method="l1", window=(1, 1)),
-    # ablations of t2max-ceu-daily
-    "t2max-ceu-daily-noseason": exp("t2max", THERMO,          box="ceu", method="l1", window=(1, 1)),
-    "t2max-ceu-daily-boxland":  exp("t2max", THERMO, box="ceu", method="l1", window=(1, 1),
-                                    steady_region="boxland"),
-    "t2max-ceu-daily-w0":       exp("t2max", THERMO, box="ceu", method="l1", window=(0, 0)),
- 
-    # Model B: precipitation, hurdle-gamma with ensemble sampling
-    # (tp-ger-daily-hurdle and tp-ger-daily-hurdle-upper-atmo: Germany box section)
-    "tp-ceu-daily-hurdle-notp": exp("tp", DRIVERS,          box="ceu", method="hurdle", window=(1, 1)),
- 
-    # Model C: root-zone soil moisture, causal window (past week)
-    "rzwc-ceu-daily": exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"],
-                          box="ceu", method="l1", window=(6, 0), static=()),
- 
-    # Joint, physically constrained Tmax/Tmin/Td as one multi-target run
-    # (flag names are the short names of the LAST n_target_data --data-types entries)
-    "vpd-ger-daily-joint": exp(["t2max", "t2min", "dewpoint"], THERMO, box="ger", window=(1, 1),
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
-    "vpd-ger-daily-joint-upper-atmo": 
-        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
-    # the same on the larger boxes (ger16: 2 deg 8 x 8, ger32: 2 deg 16 x 16),
-    # loss on all land of the box
-    **{f"vpd-{bx}-daily-joint-upper-atmo-boxland":
-        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box=bx, window=(1, 1),
-        steady_region="boxland",
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-       for bx in ("ger16", "ger32")},
-    # the same with specific humidity (ERA5) instead of relative humidity aloft
-    **{f"vpd-{bx}-daily-joint-upper-atmo-q-boxland":
-        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850"] + UPPER_ATMO_Q + ["mslp","u","v"],  box=bx, window=(1, 1),
-        steady_region="boxland", static=["orography"] + LSM,
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-       for bx in ("ger16", "ger32")},
 
-    # ---------------- new domains: ger16 / ger32, loss on all land of the box ----------------
-    # The MPI-GE-ready set (every input has a daily MPI-ESM1-2-LR source in
-    # variables.py); one entry per box in NEW_BOXES. The VPD run with the
-    # symmetric CRAINet is vpd-{box}-daily-joint-upper-atmo-q-boxland above.
-    # Tmax, Tmin, Td: asymmetric U-Net counterpart, q850/q700 instead of rh aloft
-    **{f"vpd-{bx}-daily-joint-asym-q-vpdloss-boxland":
-        exp(["t2max", "t2min", "dewpoint"],
-            ["t2max", "t2min", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"],
-            box=bx, method="l1", window=(1, 1), steady_region="boxland",
-            **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
-       for bx in NEW_BOXES},
-    # T, Td: Gaussian head, Td <= T by construction, asymmetric U-Net, q aloft
-    **{f"t2m-td-{bx}-daily-gauss-asym-q-boxland":
-        exp(["t2m", "dewpoint"],
-            ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"],
-            box=bx, method="gauss", window=(1, 1), steady_region="boxland",
-            dewpoint_depression="dewpoint,2t", **ASYM)
-       for bx in NEW_BOXES},
-    # tp: hurdle-gamma, upper-air predictors only (no tp input), monthly local norm
-    **{f"tp-{bx}-daily-hurdle-asym-localnorm-boxland":
-        exp("tp", UPPER_AIR_PR, box=bx, method="hurdle", window=(1, 1),
-            steady_region="boxland", hurdle_head="features", local_norm="monthly",
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
-       for bx in NEW_BOXES},
-    # rzwc: rolling precipitation sums and T / RH means, soil statics, symmetric CRAINet
-    **{f"rzwc-{bx}-daily-sums-boxland":
-        exp("rzwc", ["tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
-            box=bx, static=SOIL_STATIC + LSM, method="l1_style", window=(2, 0),
-            steady_region="boxland")
-       for bx in NEW_BOXES},
-    # rzwc without an LSTM: memory only from the rolling windows; coarse rzwc
-    # first (MPI-GE: JSBACH mrsol over 0-1 m), soil statics; + ablation without
-    # the coarse rzwc (only the transferable forcing windows)
-    **{f"rzwc-{bx}-daily-agg-boxland":
-        exp("rzwc", ["rzwc"] + RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
-    **{f"rzwc-{bx}-daily-agg-norzwc-boxland":
-        exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
-    # the same two with the dew point mean instead of the RH mean (ERA5-ready)
-    **{f"rzwc-{bx}-daily-agg-td-boxland":
-        exp("rzwc", ["rzwc"] + RZWC_AGG_DEW, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
-    **{f"rzwc-{bx}-daily-agg-td-norzwc-boxland":
-        exp("rzwc", RZWC_AGG_DEW, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in NEW_BOXES},
-    # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD). ERA5 predictors
-    # only: these entries are templates, only their -era5 versions are kept
-    # (RZWC_ERA5_ONLY below). ger16 only: soil water is local (no lateral flow in
-    # the land model) and its memory comes in through the rolling windows, so
-    # the larger ger32 context adds cost, not information. Ablations: without the
-    # coarse rzwc, and the coarse rzwc as a monthly local anomaly (--local-norm
-    # on that channel only), which transfers better between land models (ERA5
-    # HTESSEL in training, JSBACH in MPI-GE) than absolute soil water
-    **{f"rzwc-{bx}-daily-aggtd-boxland":
-        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in RZWC_BOXES},
-    **{f"rzwc-{bx}-daily-aggtd-norzwc-boxland":
-        exp("rzwc", RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in RZWC_BOXES},
-    **{f"rzwc-{bx}-daily-aggtd-rzwclocal-boxland":
-        exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland",
-            local_norm="monthly", local_norm_types=["vsw"])
-       for bx in RZWC_BOXES},
-    # + radiation (RZWC_RAD): does the energy term add to Tmax / Td?
-    **{f"rzwc-{bx}-daily-aggtdrad-boxland":
-        exp("rzwc", ["rzwc"] + RZWC_AGG_TD + RZWC_RAD, box=bx, static=SOIL_STATIC + LSM,
-            method="l1_style", window=None, steady_region="boxland")
-       for bx in RZWC_BOXES},
-    # tp without an LSTM, start-day target (tp_startday); as
-    # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
-    # 1) no tp input: predictors of day d only (baseline) / + next-day predictors
-    # 2) ERA5 tp of d-1, d, d+1 as inputs (+ q850/q700/q500)
-    **{f"tp-{bx}-startday-hurdle-asym-localnorm-boxland":
-        exp("tp_startday", UPPER_AIR_PR, box=bx, method="hurdle", window=None,
-            steady_region="boxland", hurdle_head="features", local_norm="monthly",
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
-       for bx in NEW_BOXES},
-    **{f"tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland":
-        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=bx, method="hurdle", window=None,
-            steady_region="boxland", hurdle_head="features", local_norm="monthly",
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
-       for bx in NEW_BOXES},
-    **{f"tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland":
-        exp("tp_startday", TP_LAGS + UPPER_AIR_PR, box=bx, method="hurdle", window=None,
-            steady_region="boxland", hurdle_head="features", local_norm="monthly",
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
-       for bx in NEW_BOXES},
-    **{f"tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland":
-        exp("tp_startday", TP_LAGS + UPPER_AIR_PR + UPPER_ATMO_Q + ["q500"], box=bx,
-            method="hurdle", window=None, steady_region="boxland",
-            hurdle_head="features", local_norm="monthly",
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM)
-       for bx in NEW_BOXES},
-
-    # local predictor standardisation (--local-norm monthly), targets unchanged
-    "vpd-ger-daily-joint-upper-atmo-localnorm":
-        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"],  box="ger", window=(1, 1),
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",
-        local_norm="monthly"),
-    "vpd-ger-daily-joint-upper-atmo-atten": 
-        exp(["t2max", "t2min", "dewpoint"], ["t2max","t2min","dewpoint","t850", "rh850", "rh700", "mslp","u","v"], box="ger", window=(1, 1),
-        loss_criterion=15, lambda_loss="dtr_valid,1.0",
-        temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-        vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K",attention=True, n_highres_inputs=3),
- 
- 
-    # ---------------- Germany box ----------------
-    "t2m-all_var-daily":      exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
-    "dewpoint-all_var-daily": exp("dewpoint", ["dewpoint", "t2m", "surface_pressure", "mslp", "u", "v"],
-                                  method="l1_style", window=(2, 1)),
-    #"vpd-indv-var-daily: "    exp("t2m", DRIVERS, method="l1_style", window=(2, 1)),
-    "tp-all_var-daily-bg":    exp("tp",   ["tp"] + DRIVERS,           method="hurdle", window=(2, 1)),
-    "rzwc-all_var-daily":     exp("rzwc", ["rzwc", "tp"] + DRIVERS,   method="l1_style",        window=(7, 0)),
-    "rzwc-all_var-daily-sums":     
-        exp("rzwc", ["rzwc","tp_30dsum","tp_10dsum","t2m_10dmean", "relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style",window=(2, 0)),
-    "rzwc-all_var_wo_rzwc-daily-sums":     
-        exp("rzwc", ["tp_30dsum","tp_10dsum","t2m_10dmean","relative_humidity_10dmean"],static=SOIL_STATIC, method="l1_style",window=(2, 0)),
-    
-    "tp-ger-daily-hurdle":      
-        exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-with-tp-upper-atmo":      
-        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["z700","z500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
-    "tp-ger-daily-hurdle-upper-atmo":      
-        exp("tp", ["tp"] + UPPER_ATMO_850 + UPPER_ATMO_700 + ["z700","z500", "mslp"], box="ger", method="hurdle", window=(1, 1)),
-    # ---------------- native 2 deg inputs (orography = 0.1 deg primary stream) ----------------
-    "tp-ger-daily-hurdle-native":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ger", method="hurdle", window=(1, 1), input_grid="native",
-            hurdle_head="features"),
-    # asymmetric U-Net (model/asymmetric_net.py): encoder on the 2 deg grid, decoder
-    # upsamples to 0.1 deg with the statics (orography + terrain fields from
-    # notebooks/terrain_features.py) as its skip pyramid
-    "tp-ger-daily-hurdle-asym":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ger", method="hurdle", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
-    # the same with local predictor standardisation (--local-norm monthly): each
-    # predictor becomes a standardised anomaly against the monthly climatology
-    # of its grid cell in the training period (statics stay as they are)
-    "tp-ger-daily-hurdle-asym-localnorm":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ger", method="hurdle", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4,
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32,
-            local_norm="monthly"),
-    # Central Europe box at 0.125 deg (BOXES["ceu0125"]: 12 x 8 coarse cells, 16 x 16
-    # fine cells per 2 deg cell -> 4 exact doublings), loss on all land of the box
-    "tp-ceu0125-daily-hurdle-asym":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ceu0125", method="hurdle", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, steady_region="boxland", hurdle_head="features",
-            asymmetric=True, asym_encoder_layers=3, asym_bottleneck_blocks=2,
-            asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4,
-            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32),
-    # published baseline: the Spain-intercomparison U-Net (model/paper_unet.py) on the
-    # same inputs; predictors only (paper_unet_statics=True adds the statics)
-    "tp-ceu0125-daily-hurdle-paper":
-        exp("tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-                   "z700", "z500", "mslp"],
-            box="ceu0125", method="hurdle", window=None, input_grid="native",
-            static=["orography"], steady_region="boxland", hurdle_head="features",
-            paper_unet=True),
-    # precipitation loss comparison as in the intercomparison (MSE / SQR / ASYM / STO),
-    # 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
-    **{f"tp-ceu0125-daily-{m}-paper": exp(
-        "tp", ["rh850", "v850", "u850", "t850", "rh700", "v700", "u700", "t700",
-               "z700", "z500", "mslp"],
-        box="ceu0125", method=m, window=None, input_grid="native", static=["orography"],
-        steady_region="boxland", paper_unet=True, replicas=3,
-        **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"} if m == "asym" else {}))
-       for m in ("mse", "sqr", "asym")},
-    "t2m-td-ceu0125-daily-gauss-paper":
-        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ceu0125", method="gauss", window=None, input_grid="native",
-            static=["orography"], steady_region="boxland", paper_unet=True,
-            dewpoint_depression="dewpoint,2t"),
-    "tres-ger-daily-asym":
-        exp(["t2max_res", "t2min_res", "dewpoint_res"],
-            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="l1", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
-            asym_bottleneck_blocks=2, asym_up_layers=4),
-    # Gaussian head, joint T/Td with Td <= T by construction (depression), asymmetric
-    "t2m-td-ger-daily-gauss-asym":
-        exp(["t2m", "dewpoint"], ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="gauss", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
-            asym_bottleneck_blocks=2, asym_up_layers=4,
-            dewpoint_depression="dewpoint,2t"),
-    # joint VPD targets (Tmax, Tmin, Td: FAO-56 daily VPD) on native 2 deg inputs with
-    # the asymmetric U-Net; full-value targets (not residuals), so the constraints
-    # hold: Tmin <= Tmax (--temperature-range) and Td <= mean(Tmax, Tmin)
-    # (--dewpoint-depression) by construction, VPD >= 0 for every cell and day.
-    # 1) plain L1 on the three targets -- the constraints do not need a VPD loss
-    "vpd-ger-daily-joint-asym":
-        exp(["t2max", "t2min", "dewpoint"],
-            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="l1", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
-            asym_bottleneck_blocks=2, asym_up_layers=4,
-            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin"),
-    # 2) the same + the FAO-56 VPD term in the loss (loss 15: L1 + VPD) and the
-    #    diurnal-range term, as in vpd-ger-daily-joint-upper-atmo
-    "vpd-ger-daily-joint-asym-vpdloss":
-        exp(["t2max", "t2min", "dewpoint"],
-            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="l1", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
-            asym_bottleneck_blocks=2, asym_up_layers=4,
-            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-            loss_criterion=15, lambda_loss="dtr_valid,1.0",
-            vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K"),
-    # 3) Gaussian head (mean + sigma per target) with consistent random draws:
-    #    the draws are projected onto the same constraints; set gauss_sample_corr
-    #    to the error correlation from notebooks/estimate_gauss_corr.py (run on a
-    #    validation evaluation of this experiment) -- 0 = independent draws
-    "vpd-ger-daily-joint-gauss-asym":
-        exp(["t2max", "t2min", "dewpoint"],
-            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="gauss", window=(1, 1), input_grid="native",
-            static=TERRAIN_STATIC, asymmetric=True, asym_encoder_layers=2,
-            asym_bottleneck_blocks=2, asym_up_layers=4,
-            temperature_range="2tmax,2tmin", dewpoint_depression="dewpoint,2tmax,2tmin",
-            gauss_sample_corr=0.0),
-    # residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
-    # coarse input back after the evaluation (notebooks/add_coarse_back.py)
-    "tres-ger-daily-native":
-        exp(["t2max_res", "t2min_res", "dewpoint_res"],
-            ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"],
-            box="ger", method="l1", window=(1, 1), input_grid="native"),
-    # ---------------- legacy (Germany, old 0.05 deg dataset definition) ----------------
-    "tp_tciwv-all_var":       exp("tp", ["tciwv"] + OLD_DRIVERS,
-                                  box="ger005", method="precip_l8", min_bounds=None),
-    "tp_tciwv-all_var-atten": exp("tp", ["tciwv"] + OLD_DRIVERS,
-                                  box="ger005", method="precip_l8", min_bounds=None, attention=True),
-    "tp-all_var":             exp("tp", ["tp"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None),
-    "tp-all_var-atten":       exp("tp", ["tp"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None,
-                                  attention=True),
-    "relative_humidity-all_var":       exp("relative_humidity", ["relative_humidity", "t2m", "surface_pressure",
-                                                                 "wind_speed", "wind_direction"], box="ger005"),
-    "relative_humidity-all_var-atten": exp("relative_humidity", ["relative_humidity", "t2m", "surface_pressure",
-                                                                 "wind_speed", "wind_direction"], box="ger005",
-                                           attention=True),
-    "t2m-all_var":            exp("t2m", OLD_DRIVERS, box="ger005"),
-    "t2m-all_var-atten":      exp("t2m", OLD_DRIVERS, box="ger005", attention=True),
-    # single-input baselines
-    "t2m-single":               exp("t2m", ["t2m"], box="ger005", static=[]),
-    "relative_humidity-single": exp("relative_humidity", ["relative_humidity"], box="ger005", static=[]),
-    "tp-single":                exp("tp", ["tp"], box="ger005", static=[], var_defaults=False),
-}
-
-
-# ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
-# The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
-# variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
-# rzwc: the -agg-td- runs (RZWC_AGG_DEW) and the -aggtd- runs (RZWC_AGG_TD); the
-# RH mean of RZWC_AGG has no ERA5 twin, so the -agg- runs stay CERRA-only. In the
-# -era5 versions the coarse rzwc is ERA5 too (rzwc_era5, pre_process_era5.py rzwc
-# --land-only; MPI-GE: JSBACH mrsol, QDM against it).
+# ---- ERA5 and smoke-test copies of an experiment (switched on in add()) ----
 def era5_version(cfg):
     """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
     (input short names) follow the twins' short names (vsw -> vsw_era5)."""
@@ -803,58 +442,11 @@ def era5_version(cfg):
             _VARTAB.short_of(k) for k in era5_twin(keys)])
     return out
 
-
-ERA5_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
-    "vpd-{bx}-daily-joint-upper-atmo-q-boxland",
-    "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",
-    "t2m-td-{bx}-daily-gauss-asym-q-boxland",
-    "tp-{bx}-daily-hurdle-asym-localnorm-boxland",
-    # start-day precipitation target, all inputs from ERA5 (00-00 UTC as MPI-GE)
-    "tp-{bx}-startday-hurdle-asym-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
-    # root-zone soil moisture with the dew point window
-    "rzwc-{bx}-daily-agg-td-boxland",
-    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
-)]
-# root-zone soil water: coarse ERA5 rzwc (0-1 m) + ERA5 rolling windows; ERA5
-# versions only (the CERRA-predictor templates are removed below)
-RZWC_ERA5_ONLY = [name.format(bx=bx) for bx in RZWC_BOXES for name in (
-    "rzwc-{bx}-daily-aggtd-boxland",
-    "rzwc-{bx}-daily-aggtd-norzwc-boxland",
-    "rzwc-{bx}-daily-aggtd-rzwclocal-boxland",
-    "rzwc-{bx}-daily-aggtdrad-boxland",
-)]
-ERA5_OF += RZWC_ERA5_ONLY
-EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
-for _k in RZWC_ERA5_ONLY:
-    del EXPERIMENTS[_k]
-
-
-# ---- short smoke tests: same data/model/loss, only a few thousand iterations ----
-# Checks that files, masks, inputs and the loss run end to end (train -> best.pth
-# -> eval) before the full run. Own key -> own run name, the full runs are untouched.
+# short smoke tests: same data/model/loss, only a few thousand iterations. Checks
+# that files, masks, inputs and the loss run end to end (train -> best.pth ->
+# eval) before the full run. Own key -> own run name, the full runs are untouched.
 # Early stopping (25 checks x log_interval) cannot fire before max_iter.
 SMOKE_FLAGS = dict(max_iter=2000, log_interval=100, save_model_interval=500, n_iters_val=5)
-SMOKE_OF = [name.format(bx=bx) for bx in NEW_BOXES for name in (
-    "vpd-{bx}-daily-joint-upper-atmo-q-boxland",    # Tmax, Tmin, Td (CRAINet)
-    "vpd-{bx}-daily-joint-asym-q-vpdloss-boxland",  # Tmax, Tmin, Td (asymmetric)
-    "t2m-td-{bx}-daily-gauss-asym-q-boxland",       # T, Td
-    "tp-{bx}-daily-hurdle-asym-localnorm-boxland",  # tp
-    "rzwc-{bx}-daily-sums-boxland",                 # rzwc (LSTM window, legacy)
-    # start-day tp (no LSTM): baseline, next-day predictors, ERA5 tp lags (+ q)
-    "tp-{bx}-startday-hurdle-asym-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-leads-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-tplags-localnorm-boxland",
-    "tp-{bx}-startday-hurdle-asym-tplags-q-localnorm-boxland",
-    # rzwc without an LSTM (rolling windows), with / without the coarse rzwc
-    "rzwc-{bx}-daily-agg-boxland",
-    "rzwc-{bx}-daily-agg-norzwc-boxland",
-    "rzwc-{bx}-daily-agg-td-boxland",
-    "rzwc-{bx}-daily-agg-td-norzwc-boxland",
-)]
-SMOKE_OF += [f"{k}-era5" for k in ERA5_OF]          # the ERA5-predictor versions
 
 
 def smoke(cfg, **flags):
@@ -864,8 +456,372 @@ def smoke(cfg, **flags):
                   **{k.replace("-", "_"): v for k, v in flags.items()}}
     return c
 
+# =============================================================================
+# 3. EXPERIMENTS
+#    The key is part of the run name -- renaming an existing experiment gives
+#    it a new run name (= a new experiment).
+#
+#    Organised by model:  3A Tmax / Tmin / Td (VPD) and T / Td   box VPD_BOX
+#                         3B precipitation                       box TP_BOX
+#                         3C root-zone soil water                box RZWC_BOX
+#                         3D legacy (old 0.05 deg Germany dataset)
+#    Each model starts with its current setup (one box, MPI-GE-ready inputs),
+#    followed by the earlier runs on the ceu / ger / ceu0125 boxes.
+#
+#    add(key, cfg, era5=..., smoke=...) registers an experiment:
+#      era5=True     also <key>-era5: every input replaced by its ERA5 twin
+#                    (targets stay CERRA), plus its smoke test <key>-era5-smoke
+#      era5="only"   only <key>-era5 (+ smoke), no CERRA-predictor version
+#      smoke=True    also <key>-smoke (SMOKE_FLAGS)
+# =============================================================================
+EXPERIMENTS = {}
+ERA5_OF = []      # keys with an -era5 version (set by add())
+SMOKE_OF = []     # keys with a -smoke version (set by add())
 
-EXPERIMENTS.update({f"{k}-smoke": smoke(EXPERIMENTS[k]) for k in SMOKE_OF})
+
+def add(key, cfg, era5=False, smoke=False):
+    """Register an experiment and its -era5 / -smoke copies (see section 3)."""
+    if era5 not in (False, True, "only"):
+        raise ValueError(f"{key}: era5 must be False, True or 'only'")
+    keys = ([] if era5 == "only" else [key]) + ([f"{key}-era5"] if era5 else [])
+    for k in keys + [f"{k}-smoke" for k in keys]:
+        if k in EXPERIMENTS:
+            raise ValueError(f"duplicate experiment key {k}")
+    if era5 != "only":
+        EXPERIMENTS[key] = cfg
+        if smoke:
+            SMOKE_OF.append(key)
+            EXPERIMENTS[f"{key}-smoke"] = globals()["smoke"](cfg)
+    if era5:
+        ERA5_OF.append(key)
+        e = era5_version(cfg)
+        EXPERIMENTS[f"{key}-era5"] = e
+        SMOKE_OF.append(f"{key}-era5")
+        EXPERIMENTS[f"{key}-era5-smoke"] = globals()["smoke"](e)
+
+
+# -----------------------------------------------------------------------------
+# 3A. Tmax / Tmin / Td (VPD) and T / Td
+# -----------------------------------------------------------------------------
+VPD_BOX = "ger16"
+VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
+# predictors: near-surface fields + 850 hPa temperature + humidity aloft
+VPD_INPUTS = ["t2max", "t2min", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
+# the same with specific humidity aloft (ERA5 q850 / q700; MPI-GE hus)
+VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
+TTD_INPUTS = ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
+TTD_INPUTS_Q = ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
+# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
+VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
+                       dewpoint_depression="dewpoint,2tmax,2tmin")
+# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
+VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
+                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+
+# ---- current: VPD_BOX, loss on all land of the box ----
+# joint Tmax, Tmin, Td, symmetric CRAINet, relative humidity aloft
+add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS, box=VPD_BOX, window=(1, 1), steady_region="boxland",
+        **VPD_CONSTRAINTS, **VPD_LOSS))
+# the same with specific humidity aloft + land-sea fraction
+add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1), steady_region="boxland",
+        static=["orography"] + LSM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    era5=True, smoke=True)
+# the same with grid-point standardisation (--local-norm gridpoint) of the
+# dynamic inputs only (mslp, u, v: weather situation, local meaning); the
+# thermodynamic inputs keep the global z-score, i.e. their absolute levels,
+# which saturation vapour pressure and VPD depend on
+add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-dynlocal-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1), steady_region="boxland",
+        static=["orography"] + LSM, **VPD_CONSTRAINTS, **VPD_LOSS,
+        local_norm="gridpoint", local_norm_types=["msl", "u", "v"]),
+    era5=True, smoke=True)
+# asymmetric U-Net counterpart
+add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", window=(1, 1),
+        steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    era5=True, smoke=True)
+# T, Td: Gaussian head, Td <= T by construction, asymmetric U-Net
+add(f"t2m-td-{VPD_BOX}-daily-gauss-asym-q-boxland",
+    exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="gauss", window=(1, 1),
+        steady_region="boxland", dewpoint_depression="dewpoint,2t", **ASYM),
+    era5=True, smoke=True)
+
+# ---- ger box (46-56N, 4-16E), loss on Germany ----
+# joint, physically constrained Tmax/Tmin/Td as one multi-target run
+# (flag names are the short names of the LAST n_target_data --data-types entries)
+add("vpd-ger-daily-joint",
+    exp(VPD_TARGETS, THERMO, box="ger", window=(1, 1), **VPD_CONSTRAINTS, **VPD_LOSS))
+add("vpd-ger-daily-joint-upper-atmo",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", window=(1, 1), **VPD_CONSTRAINTS, **VPD_LOSS))
+# local predictor standardisation (--local-norm monthly), targets unchanged
+add("vpd-ger-daily-joint-upper-atmo-localnorm",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", window=(1, 1), **VPD_CONSTRAINTS, **VPD_LOSS,
+        local_norm="monthly"))
+add("vpd-ger-daily-joint-upper-atmo-atten",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", window=(1, 1), **VPD_CONSTRAINTS, **VPD_LOSS,
+        attention=True, n_highres_inputs=3))
+# native 2 deg inputs, asymmetric U-Net; full-value targets, so the constraints
+# hold for every cell and day (VPD >= 0)
+# 1) plain L1 on the three targets -- the constraints do not need a VPD loss
+add("vpd-ger-daily-joint-asym",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", method="l1", window=(1, 1),
+        **ASYM_GER, **VPD_CONSTRAINTS))
+# 2) the same + the FAO-56 VPD term and the diurnal-range term in the loss
+add("vpd-ger-daily-joint-asym-vpdloss",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", method="l1", window=(1, 1),
+        **ASYM_GER, **VPD_CONSTRAINTS, **VPD_LOSS))
+# 3) Gaussian head (mean + sigma per target); the draws are projected onto the
+#    same constraints; set gauss_sample_corr to the error correlation from
+#    notebooks/estimate_gauss_corr.py (validation evaluation) -- 0 = independent
+add("vpd-ger-daily-joint-gauss-asym",
+    exp(VPD_TARGETS, VPD_INPUTS, box="ger", method="gauss", window=(1, 1),
+        **ASYM_GER, **VPD_CONSTRAINTS, gauss_sample_corr=0.0))
+# T, Td: Gaussian head, Td <= T by construction (depression), asymmetric
+add("t2m-td-ger-daily-gauss-asym",
+    exp(["t2m", "dewpoint"], TTD_INPUTS, box="ger", method="gauss", window=(1, 1),
+        **ASYM_GER, dewpoint_depression="dewpoint,2t"))
+# residual targets (pre_process_cerra_indv_years_with_sub.py --residual); add the
+# coarse input back after the evaluation (notebooks/add_coarse_back.py)
+add("tres-ger-daily-asym",
+    exp(["t2max_res", "t2min_res", "dewpoint_res"], VPD_INPUTS, box="ger", method="l1",
+        window=(1, 1), **ASYM_GER))
+add("tres-ger-daily-native",
+    exp(["t2max_res", "t2min_res", "dewpoint_res"], VPD_INPUTS, box="ger", method="l1",
+        window=(1, 1), input_grid="native"))
+# single targets, symmetric CRAINet
+add("t2m-all_var-daily", exp("t2m", DRIVERS, method="l1_style", window=(2, 1)))
+add("dewpoint-all_var-daily",
+    exp("dewpoint", ["dewpoint", "t2m", "surface_pressure", "mslp", "u", "v"],
+        method="l1_style", window=(2, 1)))
+
+# ---- ceu box (42-58N, 0-24E), loss on Germany: Tmax, Tmin, Td separately ----
+# VPD afterwards with python -m climatereconstructionai.utils.humidity (FAO-56)
+add("t2max-ceu-daily",    exp("t2max",    THERMO, box="ceu", method="l1", window=(1, 1)))
+add("t2min-ceu-daily",    exp("t2min",    THERMO, box="ceu", method="l1", window=(1, 1)))
+add("dewpoint-ceu-daily", exp("dewpoint", THERMO, box="ceu", method="l1", window=(1, 1)))
+# ablations of t2max-ceu-daily (-noseason has the same settings, only its key differs)
+add("t2max-ceu-daily-noseason", exp("t2max", THERMO, box="ceu", method="l1", window=(1, 1)))
+add("t2max-ceu-daily-boxland",  exp("t2max", THERMO, box="ceu", method="l1", window=(1, 1),
+                                    steady_region="boxland"))
+add("t2max-ceu-daily-w0",       exp("t2max", THERMO, box="ceu", method="l1", window=(0, 0)))
+
+# ---- ceu0125 box: published baseline (Spain-intercomparison U-Net) ----
+add("t2m-td-ceu0125-daily-gauss-paper",
+    exp(["t2m", "dewpoint"], TTD_INPUTS, box="ceu0125", method="gauss", window=None,
+        input_grid="native", static=["orography"], steady_region="boxland",
+        paper_unet=True, dewpoint_depression="dewpoint,2t"))
+
+
+# -----------------------------------------------------------------------------
+# 3B. Precipitation
+# -----------------------------------------------------------------------------
+TP_BOX = "ger32"
+# hurdle head on the decoder features + asymmetric decoder settings
+TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=True,
+               asym_static_features=32)
+# Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
+# d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
+# the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
+# ERA5 tp (00-00) of d-1, d, d+1 (not CERRA tp, which is 06-06)
+TP_LAGS = ["tp_era5", "tp_era5_lag1", "tp_era5_lead1"]
+# next-day dynamics for the 00-06 UTC part of the target window
+PR_LEADS = ["rh850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
+
+# ---- current: TP_BOX, hurdle-gamma, asymmetric U-Net, monthly local norm ----
+# upper-air predictors only (no tp input), CERRA tp target (06-06 UTC)
+add(f"tp-{TP_BOX}-daily-hurdle-asym-localnorm-boxland",
+    exp("tp", UPPER_AIR_PR, box=TP_BOX, method="hurdle", window=(1, 1),
+        steady_region="boxland", local_norm="monthly", **TP_HEAD, **ASYM),
+    era5=True, smoke=True)
+# start-day target, no LSTM: 1) predictors of day d only / + next-day predictors
+add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-boxland",
+    exp("tp_startday", UPPER_AIR_PR, box=TP_BOX, method="hurdle", window=None,
+        steady_region="boxland", local_norm="monthly", **TP_HEAD, **ASYM),
+    era5=True, smoke=True)
+add(f"tp-{TP_BOX}-startday-hurdle-asym-leads-localnorm-boxland",
+    exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle", window=None,
+        steady_region="boxland", local_norm="monthly", **TP_HEAD, **ASYM),
+    era5=True, smoke=True)
+# 2) ERA5 tp of d-1, d, d+1 as inputs (+ q850 / q700 / q500)
+add(f"tp-{TP_BOX}-startday-hurdle-asym-tplags-localnorm-boxland",
+    exp("tp_startday", TP_LAGS + UPPER_AIR_PR, box=TP_BOX, method="hurdle", window=None,
+        steady_region="boxland", local_norm="monthly", **TP_HEAD, **ASYM),
+    era5=True, smoke=True)
+add(f"tp-{TP_BOX}-startday-hurdle-asym-tplags-q-localnorm-boxland",
+    exp("tp_startday", TP_LAGS + UPPER_AIR_PR + UPPER_ATMO_Q + ["q500"], box=TP_BOX,
+        method="hurdle", window=None, steady_region="boxland", local_norm="monthly",
+        **TP_HEAD, **ASYM),
+    era5=True, smoke=True)
+
+# ---- ger box, hurdle-gamma with ensemble sampling ----
+add("tp-ger-daily-hurdle",
+    exp("tp", ["tp"] + DRIVERS, box="ger", method="hurdle", window=(1, 1)))
+# (-with-tp-upper-atmo and -upper-atmo have the same settings, only their keys differ)
+add("tp-ger-daily-hurdle-with-tp-upper-atmo",
+    exp("tp", ["tp"] + UPPER_AIR_PR, box="ger", method="hurdle", window=(1, 1)))
+add("tp-ger-daily-hurdle-upper-atmo",
+    exp("tp", ["tp"] + UPPER_AIR_PR, box="ger", method="hurdle", window=(1, 1)))
+add("tp-all_var-daily-bg",
+    exp("tp", ["tp"] + DRIVERS, method="hurdle", window=(2, 1)))
+# native 2 deg inputs (orography = 0.1 deg primary stream)
+add("tp-ger-daily-hurdle-native",
+    exp("tp", UPPER_AIR_PR, box="ger", method="hurdle", window=(1, 1), input_grid="native",
+        hurdle_head="features"))
+# asymmetric U-Net, decoder skip pyramid from orography + terrain fields
+add("tp-ger-daily-hurdle-asym",
+    exp("tp", UPPER_AIR_PR, box="ger", method="hurdle", window=(1, 1),
+        **ASYM_GER, **TP_HEAD))
+# the same with local predictor standardisation (--local-norm monthly): each
+# predictor becomes a standardised anomaly against the monthly climatology of
+# its grid cell in the training period (statics stay as they are)
+add("tp-ger-daily-hurdle-asym-localnorm",
+    exp("tp", UPPER_AIR_PR, box="ger", method="hurdle", window=(1, 1),
+        **ASYM_GER, **TP_HEAD, local_norm="monthly"))
+
+# ---- ceu box, loss on Germany ----
+add("tp-ceu-daily-hurdle-notp",
+    exp("tp", DRIVERS, box="ceu", method="hurdle", window=(1, 1)))
+
+# ---- ceu0125 box (12 x 8 coarse cells of 16 x 16 fine cells), loss on all land ----
+add("tp-ceu0125-daily-hurdle-asym",
+    exp("tp", UPPER_AIR_PR, box="ceu0125", method="hurdle", window=(1, 1),
+        input_grid="native", static=TERRAIN_STATIC, steady_region="boxland",
+        hurdle_head="features", asymmetric=True, asym_encoder_layers=3,
+        asym_bottleneck_blocks=2, asym_coarse_factor=512, gnn_layers=1, asym_up_layers=4,
+        asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32))
+# published baseline: the Spain-intercomparison U-Net (model/paper_unet.py) on the
+# same inputs; predictors only (paper_unet_statics=True adds the statics)
+add("tp-ceu0125-daily-hurdle-paper",
+    exp("tp", UPPER_AIR_PR, box="ceu0125", method="hurdle", window=None,
+        input_grid="native", static=["orography"], steady_region="boxland",
+        hurdle_head="features", paper_unet=True))
+# precipitation loss comparison as in the intercomparison (MSE / SQR / ASYM),
+# 3 seeds each; the ASYM runs need asym_params (notebooks/fit_asym_gamma.py)
+for _m in ("mse", "sqr", "asym"):
+    add(f"tp-ceu0125-daily-{_m}-paper",
+        exp("tp", UPPER_AIR_PR, box="ceu0125", method=_m, window=None,
+            input_grid="native", static=["orography"], steady_region="boxland",
+            paper_unet=True, replicas=3,
+            **({"asym_params": f"{ml_path}/data/asym_tp_ceu_0125deg.npz"}
+               if _m == "asym" else {})))
+
+
+# -----------------------------------------------------------------------------
+# 3C. Root-zone soil water (rzwc)
+# -----------------------------------------------------------------------------
+# One box: soil water is local (no lateral flow in the land model) and its memory
+# comes in through the rolling windows, so a larger box adds cost, not information.
+RZWC_BOX = "ger16"
+# root-zone memory as plain input channels (no LSTM): precipitation sums of one
+# week to three months, temperature / humidity means (CERRA: --ndays, ERA5:
+# pre_process_era5.py --roll, MPI-GE: "rolling" entries in variables.py)
+RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
+            "t2m_10dmean", "t2m_30dmean", "relative_humidity_10dmean"]
+# the same with a dew point mean instead of the RH mean: every window has an ERA5
+# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
+RZWC_AGG_DEW = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
+                for v in RZWC_AGG]
+# evaporative demand as Tmax and dew point means (the ingredients of VPD)
+RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
+               "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
+# energy for evapotranspiration: trailing means of the daily mean surface solar
+# radiation (ERA5 ssrd, MPI-GE rsds; no CERRA version, ERA5 runs only)
+RZWC_RAD = ["ssrd_10dmean", "ssrd_30dmean"]
+RZWC_STATIC = SOIL_STATIC + LSM
+# the -era5 versions: the coarse rzwc is ERA5 too (rzwc_era5, pre_process_era5.py
+# rzwc --land-only; MPI-GE: JSBACH mrsol, QDM against it)
+
+# ---- current: RZWC_BOX, loss on all land of the box, no LSTM ----
+# Tmax / dew point means (RZWC_AGG_TD), ERA5 predictors only. Ablations: without
+# the coarse rzwc, the coarse rzwc as a monthly local anomaly (--local-norm on
+# that channel only, transfers better between land models: ERA5 HTESSEL in
+# training, JSBACH in MPI-GE), + radiation
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-boxland",
+    exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    era5="only")
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-norzwc-boxland",
+    exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    era5="only")
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-rzwclocal-boxland",
+    exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland",
+        local_norm="monthly", local_norm_types=["vsw"]),
+    era5="only")
+add(f"rzwc-{RZWC_BOX}-daily-aggtdrad-boxland",
+    exp("rzwc", ["rzwc"] + RZWC_AGG_TD + RZWC_RAD, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    era5="only")
+# T2m means + 10-day dew point mean (RZWC_AGG_DEW), CERRA and ERA5 predictors
+add(f"rzwc-{RZWC_BOX}-daily-agg-td-boxland",
+    exp("rzwc", ["rzwc"] + RZWC_AGG_DEW, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    era5=True, smoke=True)
+add(f"rzwc-{RZWC_BOX}-daily-agg-td-norzwc-boxland",
+    exp("rzwc", RZWC_AGG_DEW, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    era5=True, smoke=True)
+# T2m / RH means (RZWC_AGG), CERRA predictors only (no ERA5 RH)
+add(f"rzwc-{RZWC_BOX}-daily-agg-boxland",
+    exp("rzwc", ["rzwc"] + RZWC_AGG, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    smoke=True)
+add(f"rzwc-{RZWC_BOX}-daily-agg-norzwc-boxland",
+    exp("rzwc", RZWC_AGG, box=RZWC_BOX, static=RZWC_STATIC,
+        method="l1_style", window=None, steady_region="boxland"),
+    smoke=True)
+# rolling sums + LSTM window (2 past days)
+add(f"rzwc-{RZWC_BOX}-daily-sums-boxland",
+    exp("rzwc", ["tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
+        box=RZWC_BOX, static=RZWC_STATIC, method="l1_style", window=(2, 0),
+        steady_region="boxland"),
+    smoke=True)
+
+# ---- ger box, loss on Germany, LSTM window ----
+add("rzwc-all_var-daily",
+    exp("rzwc", ["rzwc", "tp"] + DRIVERS, method="l1_style", window=(7, 0)))
+add("rzwc-all_var-daily-sums",
+    exp("rzwc", ["rzwc", "tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
+        static=SOIL_STATIC, method="l1_style", window=(2, 0)))
+add("rzwc-all_var_wo_rzwc-daily-sums",
+    exp("rzwc", ["tp_30dsum", "tp_10dsum", "t2m_10dmean", "relative_humidity_10dmean"],
+        static=SOIL_STATIC, method="l1_style", window=(2, 0)))
+
+# ---- ceu box, causal window (past week) ----
+add("rzwc-ceu-daily",
+    exp("rzwc", ["rzwc", "tp", "t2max", "dewpoint", "t2m", "surface_pressure"],
+        box="ceu", method="l1", window=(6, 0), static=()))
+
+
+# -----------------------------------------------------------------------------
+# 3D. Legacy: Germany on the old 0.05 deg dataset definition (box ger005)
+# -----------------------------------------------------------------------------
+add("tp_tciwv-all_var",
+    exp("tp", ["tciwv"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None))
+add("tp_tciwv-all_var-atten",
+    exp("tp", ["tciwv"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None,
+        attention=True))
+add("tp-all_var",
+    exp("tp", ["tp"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None))
+add("tp-all_var-atten",
+    exp("tp", ["tp"] + OLD_DRIVERS, box="ger005", method="precip_l8", min_bounds=None,
+        attention=True))
+add("relative_humidity-all_var",
+    exp("relative_humidity", ["relative_humidity", "t2m", "surface_pressure",
+                              "wind_speed", "wind_direction"], box="ger005"))
+add("relative_humidity-all_var-atten",
+    exp("relative_humidity", ["relative_humidity", "t2m", "surface_pressure",
+                              "wind_speed", "wind_direction"], box="ger005", attention=True))
+add("t2m-all_var",       exp("t2m", OLD_DRIVERS, box="ger005"))
+add("t2m-all_var-atten", exp("t2m", OLD_DRIVERS, box="ger005", attention=True))
+# single-input baselines
+add("t2m-single",               exp("t2m", ["t2m"], box="ger005", static=[]))
+add("relative_humidity-single", exp("relative_humidity", ["relative_humidity"],
+                                    box="ger005", static=[]))
+add("tp-single",                exp("tp", ["tp"], box="ger005", static=[], var_defaults=False))
 
 EXPERIMENTS = expand_replicas(EXPERIMENTS)
 

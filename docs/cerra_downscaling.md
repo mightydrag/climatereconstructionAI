@@ -846,7 +846,7 @@ The script takes its whole setup from the experiment config and
 regions to edit in it any more.
 
 ```
-python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
+python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger32-startday-*'
 python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'     # list only
 python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
 ```
