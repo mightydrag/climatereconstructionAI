@@ -157,6 +157,14 @@ def nc_loadchecker(filename, data_type, with_time=False, with_month=False):
     if "bnds" in ds.dims:
         ds = ds.drop_dims("bnds")
 
+    if data_type not in ds.data_vars:
+        # products read directly (e.g. the 2 deg ERA5 files of native runs) keep
+        # their own field name (rzwc, q, msl) instead of the channel name
+        # (vsw_era5, q850_era5, msl_era5): take the file's only gridded field
+        fields = [v for v in ds.data_vars if ds[v].ndim >= 2]
+        if len(fields) == 1:
+            ds = ds.rename({fields[0]: data_type})
+
     ds1 = dataset_formatter(ds, data_type, basename)
 
     input_months = getattr(cfg, "input_months", None)

@@ -14,8 +14,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5  precipitation
     rzwc-ger16-daily-aggtd-asym-boxland-era5                 root-zone soil water
  All use the asymmetric U-Net (predictors on their 2 deg grid): 2a needs only
- masks (--mode masks), plus the *_nnfill.nc copies of the 2 deg inputs
- (make_native_inputs_*.sh, written by this script when they are missing).
+ masks (--mode masks); the ERA5 2 deg products are read directly, their gaps
+ (sea of the land-only rzwc) get mask 0 and are skipped by the partial
+ convolutions.
 
     python3 cerra_experiment_config.py list                    # table of the experiments
     python3 cerra_experiment_config.py "*-smoke"               # the smoke tests first
@@ -705,15 +706,22 @@ NATIVE_OTHER = {k: v["input_other"] for k, v in _VARTAB.VARIABLES.items()
 # renamed to its short name:
 #   filled : 2a_grid_change_cerra_ger.py (ERA5_VARS) -- the identical block fill
 #            on the 0.1 deg grid of the region, all-ones filled mask
-#   native : cdo setmisstonn + chname (make_native_inputs_*.sh, like the CERRA ones)
+#   native : the 2 deg product itself, gaps masked (2a masks), no copy
 # These templates only enter the hash of experiments that use an ERA5 variable.
 ERA5_NC_TPL = {
     "source":       "{era5_root}/{evar}/era5_dm_{evar}{elev}_{year}_{etag}{reg_sfx}{res_sfx}.nc",
     "input":        "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{descriptor}{high_res_sfx}.nc",
     "mask":         "{mask_folder}/era5_dm_{var}_{year}{reg_sfx}_filled_mask{high_res_sfx}.nc",
-    "native_input": "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{res_sfx}_nnfill.nc",
+    # native runs read the 2 deg pre_process_era5.py product itself (no copy):
+    # gaps (e.g. sea of the land-only rzwc) stay NaN and get mask 0, so the
+    # partial convolutions skip them; the loader takes the file's only data
+    # field when it is not named like the channel (rzwc -> vsw_era5)
+    "native_input": "{era5_root}/{evar}/era5_dm_{evar}{elev}_{year}_{etag}{reg_sfx}{res_sfx}.nc",
     "native_mask":  "{mask_folder}/era5_dm_{var}_{year}{reg_sfx}_filled_mask{res_sfx}.nc",
 }
+# value of ERA5_NC_TPL["native_input"] in the run-name hash of FILLED runs (the
+# former _nnfill copy; filled runs never read it, so their names stay unchanged)
+_ERA5_NATIVE_INPUT_HASH_FILLED = "{data_root}/{var}/era5_dm_{var}_{year}{reg_sfx}{res_sfx}_nnfill.nc"
 # The pre_process_era5.py product actually read: era5_dm_* for daily means,
 # era5_day_* for --stat max/min/sum (prefix in the era5 entry of variables.py).
 # Kept apart from ERA5_NC_TPL["source"] (hash only, unchanged) so the run names
@@ -837,8 +845,9 @@ def era5_source_file(ctx, var, year):
 
 def input_file(ctx, cfg, var, year):
     if era5_spec(var):
-        tpl = ERA5_NC_TPL["native_input" if is_native(cfg) else "input"]
-        return tpl.format(**ctx, var=var, year=year)
+        if is_native(cfg):
+            return era5_source_file(ctx, var, year)    # the 2 deg product itself
+        return ERA5_NC_TPL["input"].format(**ctx, var=var, year=year)
     if is_native(cfg):
         return NATIVE_NC_TPL["input"].format(**native_ctx(ctx, var), var=var, year=year)
     return fmt_tpl(NC_TPL["input"], ctx, cfg, var=var, year=year)
@@ -856,17 +865,15 @@ def input_mask_file(ctx, cfg, var, year, json_key="mask"):
 
 def native_prep_commands(key, cfg):
     """cdo commands that make the missing native inputs (nearest-neighbour
-    filled 2 deg files) and their all-ones 2 deg masks, all splits. ERA5
-    inputs are taken from the pre_process_era5.py product and renamed to
-    their short name."""
+    filled 2 deg files) and their all-ones 2 deg masks, all splits, for the
+    CERRA inputs. ERA5 inputs need none: the model reads the pre_process_era5.py
+    product directly (input_file) with the 2a masks (0 at gaps)."""
     ctx = cfg_context(cfg)
     cmds = []
     for year in _years("train", "val", "test"):
         for var in cfg["input_vars"]:
-            e = era5_spec(var)
-            if e:
-                src = era5_source_file(ctx, var, year)
-                prep = f"-chname,{e['name']},{var_names[var]} -setmisstonn"
+            if era5_spec(var):
+                continue                 # read directly (input_file), no copy
             else:
                 src = NATIVE_NC_TPL["source"].format(**native_ctx(ctx, var), var=var, year=year)
                 folder = _VARTAB.src_folder(var)          # u, v: products in uv/
@@ -1101,7 +1108,10 @@ def experiment_fingerprint(key, cfg):
         spec["native_tpl"] = {**NATIVE_NC_TPL, **NATIVE_JSON_TPL}
         spec["native_other"] = NATIVE_OTHER
     if era5_vars(cfg):
-        spec["era5_tpl"] = ERA5_NC_TPL
+        # filled runs do not read native_input: they keep the template value
+        # they were hashed with, so their run names stay the same
+        spec["era5_tpl"] = (ERA5_NC_TPL if is_native(cfg) else
+                            {**ERA5_NC_TPL, "native_input": _ERA5_NATIVE_INPUT_HASH_FILLED})
         spec["era5_root"] = era5_root
         # prefix/name only when they differ from their defaults, so the run names
         # of experiments made before these fields existed stay the same
