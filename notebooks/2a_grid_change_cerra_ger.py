@@ -70,7 +70,13 @@ YEARS = {
     "orography": 2005, 
     "land_sea_mask": 2005,
     "vwp":2005,
-    "vtso":2005
+    "vtso":2005,
+    "tpi":        2005,
+    "slope":        2005,
+    "dz":        2005,
+    "aspect_sin":        2005,
+    "aspect_cos":        2005,
+    "coast_dist":        2005,
     #"vtso":2005, 
     #"vwp": 2005, 
     # "mslp": [2005, 2010],
@@ -81,7 +87,7 @@ YEARS = {
 }
 VAR_NAMES = {
     #"t2m":               "2t",
-    #"orography":         "orog",
+    "orography":         "orog",
     "vwp":               "vwp",
     "vtso":              "vtso",
     "land_sea_mask":     "lsm",
@@ -121,7 +127,16 @@ VAR_NAMES = {
     #"t2m_10dmean": "2t_10dmean",
     #"relative_humidity_10dmean": "relative_humidity_10dmean",
 }
-STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso":"voltso",} 
+STATIC_VARS = {    "orography":         "orog",
+    "vwp":               "vwp",
+    "vtso":              "vtso",
+    "land_sea_mask":     "lsm",
+    "tpi":               "tpi",
+    "slope":             "slope",
+    "dz":                "dz",
+    "aspect_sin":        "aspect_sin",
+    "aspect_cos":        "aspect_cos",
+    "coast_dist":        "coast_dist",} 
 
 # STATIC_VARS = {}
 # Domain: the products of input/slurm-scripts/pre_process_cerra_indv_years_with_sub.py
@@ -132,7 +147,7 @@ STATIC_VARS = {"orography": "orog", "land_sea_mask": "lsm","vwp":"vwiltm","vtso"
 #                                           (320 x 320, 2 deg 16 x 16)
 # (legacy: REG = "_ceu", HIGH_RES = "_0125deg" from the former notebooks/ copy
 # of the preprocessing script, --region ceu --box 0,24,42,58 --fine-grid 0125deg)
-REG = "_ger32"                     # region tag of the products
+REG = "_ger16"                     # region tag of the products
 COARSE_RES = "_2deg"             # coarse-resolution suffix
 HIGH_RES = "_01deg"              # high-resolution suffix
 # steady (loss) masks written per variable, {suffix: region}; region is
