@@ -51,6 +51,10 @@ statics, box and steady_region), so there is nothing to configure per variable.
  --overwrite      rewrite existing files (default: skip them). Use it after an input
                   product changed, e.g. after re-running pre_process_era5.py --roll
  --dry-run        list only
+ --steady-regions all | R[,R...]
+                  steady masks of every region of variables.py STEADY_REGIONS (or of
+                  the listed ones) for every steady variable of the box, instead of
+                  only the experiment's steady_region
  --no-isolate     run in this process (default: one forked child per file, so the
                   memory of each file goes back to the OS)
 
@@ -58,6 +62,9 @@ statics, box and steady_region), so there is nothing to configure per variable.
    new experiment, all its files        "<name>" --mode filled
    one input product was re-made        "<name>" --mode filled --vars tp_30dsum --overwrite
    new steady region of an experiment   "<name>" --mode masks   (steady masks only change)
+   steady masks of every region         "<name>" --mode masks --steady-regions all
+   (germany, gerbox, boxland, ger16, land128 and the default for every steady
+   variable of the box; or a list, e.g. --steady-regions boxland,gerbox)
    test years only                      "<name>" --mode filled --splits test
 
 =============================================================================
@@ -104,6 +111,8 @@ MODE = "masks"                  # "masks" or "filled" (masks + blocky 0.1 deg in
 VARS = None                     # None: all variables; e.g. ["tp"]: only tp's files
 SPLITS = ("train", "val", "test")
 OVERWRITE = False               # False: skip files that exist
+STEADY_REGIONS_OUT = None       # None: the experiment's steady_region; "all" or a
+                                # list of STEADY_REGIONS names: those steady masks
 DRY_RUN = False                 # only list what would be written
 ISOLATE = True                  # each file in a forked child (memory back to the OS)
 GER_SHAPEFILE = None            # None: Natural Earth admin-0 via cartopy
@@ -188,7 +197,21 @@ def cfg_input_tag(cfg, var):
     return dict(cfg, other_vars={**(cfg.get("other_vars") or {}), var: io})
 
 
-def experiment_tasks(key, cfg, years):
+def steady_region_list(cfg, steady_regions=None):
+    """Regions whose steady masks are written for an experiment: its own
+    steady_region (default), every region of variables.py STEADY_REGIONS
+    ("all"), or the listed names."""
+    if not steady_regions:
+        return [cfg.get("steady_region", "")]
+    if steady_regions in ("all", ["all"]):
+        return list(V.STEADY_REGIONS)
+    names = [r for r in steady_regions]
+    for r in names:
+        V.steady_region(r)                   # KeyError lists the valid names
+    return names
+
+
+def experiment_tasks(key, cfg, years, steady_regions=None):
     ctx = C.cfg_context(cfg)
     short = C.var_names
     targets = C.cfg_targets(cfg, key)
@@ -232,8 +255,9 @@ def experiment_tasks(key, cfg, years):
     # steady masks: only from the CERRA fields of variables.py (statics, tp, t2m,
     # t2max, t2min, rzwc: steady_keys()), for the box and region of the experiment;
     # a target without its own (dewpoint, tp_startday, ...) gets the mask of its
-    # steady_from field under its own name
-    region = cfg.get("steady_region", "")
+    # steady_from field under its own name. --steady-regions: all / several
+    # regions instead of the experiment's own
+    regions = steady_region_list(cfg, steady_regions)
     cl = cfg_with_tag(cfg, "land_sea_mask")
     lsm = _file(C.NC_TPL["static"], ctx, cl, "land_sea_mask")
 
@@ -243,14 +267,16 @@ def experiment_tasks(key, cfg, years):
             return src_path(_file(C.NC_TPL["static"], ctx, cv, var), var)
         return src_path(_file(C.NC_TPL["target"], ctx, cv, var, year=years[0]), var)
 
-    for var in V.steady_keys():
-        tasks.append(Task(C.steady_mask_file(var, ctx, cfg), "steady", short[var],
-                          steady_src(var), region=region, lsm=lsm))
-    for t in targets:
-        base = V.steady_base(t)
-        if base != t:
-            tasks.append(Task(C.steady_mask_file(t, ctx, cfg), "steady", short[t],
-                              steady_src(base), region=region, lsm=lsm))
+    for region in regions:
+        cr = dict(cfg, steady_region=region)      # file name of that region
+        for var in V.steady_keys():
+            tasks.append(Task(C.steady_mask_file(var, ctx, cr), "steady", short[var],
+                              steady_src(var), region=region, lsm=lsm))
+        for t in targets:
+            base = V.steady_base(t)
+            if base != t:
+                tasks.append(Task(C.steady_mask_file(t, ctx, cr), "steady", short[t],
+                                  steady_src(base), region=region, lsm=lsm))
     for tk in tasks:
         tk.origin.append(key)
         var = V.key_of(tk.short)
@@ -280,13 +306,13 @@ def wanted(tk, variables):
     return key in variables or (key.endswith("_era5") and key[:-5] in variables)
 
 
-def collect_tasks(patterns, mode, splits, variables=None):
+def collect_tasks(patterns, mode, splits, variables=None, steady_regions=None):
     configs = C.resolve_selection(list(patterns))
     years = C._years(*splits)
     variables = check_vars(variables) if variables else None
     merged, conflicts = {}, []
     for key, cfg in configs.items():
-        for tk in experiment_tasks(key, cfg, years):
+        for tk in experiment_tasks(key, cfg, years, steady_regions):
             if tk.kind == "filled" and mode != "filled":
                 continue
             if not wanted(tk, variables):
@@ -512,14 +538,14 @@ def needed_inputs(tk):
 
 
 def run(patterns, mode=MODE, splits=SPLITS, overwrite=OVERWRITE, dry_run=DRY_RUN,
-        isolate=ISOLATE, variables=VARS):
+        isolate=ISOLATE, variables=VARS, steady_regions=STEADY_REGIONS_OUT):
     global C, V
     if C is None:
         C = load_config()
         V = C._VARTAB
     if mode not in ("masks", "filled"):
         raise ValueError(f"mode must be 'masks' or 'filled', got {mode!r}")
-    tasks, configs = collect_tasks(patterns, mode, splits, variables)
+    tasks, configs = collect_tasks(patterns, mode, splits, variables, steady_regions)
     if variables and not tasks:
         print(f"no files for {', '.join(variables)} in the selected experiments "
               "(the variable is in none of them)")
@@ -568,12 +594,20 @@ def main(argv=None):
     ap.add_argument("--overwrite", action="store_true", default=OVERWRITE,
                     help="rewrite files that exist (default: skip them)")
     ap.add_argument("--dry-run", action="store_true", default=DRY_RUN)
+    ap.add_argument("--steady-regions", default=",".join(STEADY_REGIONS_OUT or []),
+                    metavar="all|R[,R...]",
+                    help="steady masks of these regions (names of variables.py "
+                         "STEADY_REGIONS, '' = the default region) for every steady variable "
+                         "of the box, or 'all'; default: only the experiment's steady_region")
     ap.add_argument("--no-isolate", action="store_true", default=not ISOLATE,
                     help="run in this process instead of one forked child per file")
     a = ap.parse_args(argv)
     run(a.experiments or EXPERIMENTS, mode=a.mode, splits=a.splits.split(","),
         overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate,
-        variables=[v.strip() for v in a.vars.split(",") if v.strip()] or None)
+        variables=[v.strip() for v in a.vars.split(",") if v.strip()] or None,
+        steady_regions=(["all"] if a.steady_regions.strip() == "all" else
+                        [r.strip() for r in a.steady_regions.split(",")]
+                        if a.steady_regions.strip() else None))
 
 
 if __name__ == "__main__":
