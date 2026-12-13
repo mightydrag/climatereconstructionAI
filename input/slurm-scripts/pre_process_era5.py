@@ -1730,8 +1730,8 @@ def parse_args() -> tuple:
     ap.add_argument("--lsm", type=Path)
     ap.add_argument("--lsm-var", default="")
     ap.add_argument("--lsm-threshold", type=float, default=0.5)
-    ap.add_argument("--remapbil", action="store_true")
-    ap.add_argument("--remapcon", action="store_true")
+    ap.add_argument("--remapbil", action="store_true",default=False)
+    ap.add_argument("--remapcon", action="store_true",default=True)
     ap.add_argument("--no-005", dest="no_005", action="store_true", default=True,
                     help="accepted for compatibility; 0.05deg is skipped by default")
     ap.add_argument("--with-005", dest="no_005", action="store_false",
