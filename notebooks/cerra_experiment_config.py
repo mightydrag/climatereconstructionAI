@@ -528,6 +528,15 @@ add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland",
     exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1), steady_region="boxland",
         static=["orography"] + LSM, **VPD_CONSTRAINTS, **VPD_LOSS),
     era5=True, smoke=True)
+# the same with grid-point standardisation (--local-norm gridpoint) of the
+# dynamic inputs only (mslp, u, v: weather situation, local meaning); the
+# thermodynamic inputs keep the global z-score, i.e. their absolute levels,
+# which saturation vapour pressure and VPD depend on
+add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-dynlocal-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1), steady_region="boxland",
+        static=["orography"] + LSM, **VPD_CONSTRAINTS, **VPD_LOSS,
+        local_norm="gridpoint", local_norm_types=["msl", "u", "v"]),
+    era5=True, smoke=True)
 # asymmetric U-Net counterpart
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
     exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", window=(1, 1),
