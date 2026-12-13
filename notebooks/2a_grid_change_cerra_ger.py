@@ -47,6 +47,12 @@ Run (patterns as in cerra_experiment_config.py; the SETTINGS block holds default
     python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
     python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'
     python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
+    python3 notebooks/2a_grid_change_cerra_ger.py --vars tp                # tp only, all experiments
+    python3 notebooks/2a_grid_change_cerra_ger.py --vars t2m,dewpoint 'vpd-ger16-*'
+
+--vars keeps only the files of the listed variables (keys of variables.py; an ERA5
+input matches by its CERRA key too, q850 -> q850_era5): their masks, steady masks
+and, with --mode filled, blocky inputs, for the selected experiments.
 
 Native inputs (*_nnfill.nc) are made by the make_native_inputs_<exp>.sh scripts
 that cerra_experiment_config.py writes; run those first, their masks are taken
@@ -71,6 +77,7 @@ import xarray as xr
 # =========================================================
 EXPERIMENTS = ["*-ger16-*", "*-ger32-*"]  # experiment names / wildcards of the config
 MODE = "masks"                  # "masks" or "filled" (masks + blocky 0.1 deg inputs)
+VARS = None                     # None: all variables; e.g. ["tp"]: only tp's files
 SPLITS = ("train", "val", "test")
 OVERWRITE = False               # False: skip files that exist
 DRY_RUN = False                 # only list what would be written
@@ -228,13 +235,37 @@ def experiment_tasks(key, cfg, years):
     return tasks
 
 
-def collect_tasks(patterns, mode, splits):
+def task_var(tk):
+    """variables.py key of a task's variable"""
+    return V.key_of(tk.short)
+
+
+def check_vars(variables):
+    """variables.py keys (ERA5 twins also by their CERRA key); ValueError otherwise."""
+    unknown = [v for v in variables if v not in V.VARIABLES]
+    if unknown:
+        raise ValueError(f"unknown variable(s) {unknown}: keys of "
+                         "climatereconstructionai/variables.py, e.g. tp, t2m, rzwc, orography")
+    return set(variables)
+
+
+def wanted(tk, variables):
+    if not variables:
+        return True
+    key = task_var(tk)
+    return key in variables or (key.endswith("_era5") and key[:-5] in variables)
+
+
+def collect_tasks(patterns, mode, splits, variables=None):
     configs = C.resolve_selection(list(patterns))
     years = C._years(*splits)
+    variables = check_vars(variables) if variables else None
     merged, conflicts = {}, []
     for key, cfg in configs.items():
         for tk in experiment_tasks(key, cfg, years):
             if tk.kind == "filled" and mode != "filled":
+                continue
+            if not wanted(tk, variables):
                 continue
             old = merged.get(tk.out)
             if old is None:
@@ -457,14 +488,17 @@ def needed_inputs(tk):
 
 
 def run(patterns, mode=MODE, splits=SPLITS, overwrite=OVERWRITE, dry_run=DRY_RUN,
-        isolate=ISOLATE):
+        isolate=ISOLATE, variables=VARS):
     global C, V
     if C is None:
         C = load_config()
         V = C._VARTAB
     if mode not in ("masks", "filled"):
         raise ValueError(f"mode must be 'masks' or 'filled', got {mode!r}")
-    tasks, configs = collect_tasks(patterns, mode, splits)
+    tasks, configs = collect_tasks(patterns, mode, splits, variables)
+    if variables and not tasks:
+        print(f"no files for {', '.join(variables)} in the selected experiments "
+              "(the variable is in none of them)")
     order = {"filled": 0, "mask": 1, "steady": 2}
     tasks.sort(key=lambda t: (order[t.kind], t.out))
     todo = [t for t in tasks if overwrite or not os.path.isfile(t.out)]
@@ -502,6 +536,9 @@ def main(argv=None):
     ap.add_argument("experiments", nargs="*", default=None,
                     help="experiment names / wildcards (default: EXPERIMENTS)")
     ap.add_argument("--mode", choices=("masks", "filled"), default=MODE)
+    ap.add_argument("--vars", default=",".join(VARS or []),
+                    help="only these variables, comma separated (keys of variables.py), "
+                         "e.g. --vars tp or --vars t2m,dewpoint (default: all)")
     ap.add_argument("--splits", default=",".join(SPLITS),
                     help="splits whose years are processed (default: train,val,test)")
     ap.add_argument("--overwrite", action="store_true", default=OVERWRITE,
@@ -511,7 +548,8 @@ def main(argv=None):
                     help="run in this process instead of one forked child per file")
     a = ap.parse_args(argv)
     run(a.experiments or EXPERIMENTS, mode=a.mode, splits=a.splits.split(","),
-        overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate)
+        overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate,
+        variables=[v.strip() for v in a.vars.split(",") if v.strip()] or None)
 
 
 if __name__ == "__main__":

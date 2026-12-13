@@ -162,3 +162,20 @@ def test_filled_mode_block_fills_with_nan_at_missing_cells(grid_change):
     assert np.unique(v[0, 60:80, 100:120]).size == 1
     q = _vals(next(t for t in filled if "era5_dm_q850_2000" in t.out).out)
     assert np.isfinite(q).all()                     # ERA5: no land mask
+
+
+def test_vars_only_the_listed_variables(grid_change):
+    mod = grid_change
+    tasks, _ = mod.collect_tasks([VPD], "filled", mod.SPLITS)
+    synthesize(mod, tasks)
+    written = mod.run([VPD], mode="filled", isolate=False, variables=["t2max"])
+    assert written and {mod.task_var(t) for t in written} == {"t2max"}
+    assert {t.kind for t in written} == {"mask", "steady", "filled"}
+    # an ERA5 input (q850 is read from ERA5); a *_era5 twin would match by q850 too
+    q = mod.run([VPD], isolate=False, variables=["q850"])
+    assert q and {mod.task_var(t) for t in q} <= {"q850", "q850_era5"}
+    # the rest is still to do: nothing of it was written
+    rest = mod.run([VPD], isolate=False, dry_run=True)
+    assert rest and not {mod.task_var(t) for t in rest} & {"t2max", "q850", "q850_era5"}
+    with pytest.raises(ValueError):
+        mod.collect_tasks([VPD], "masks", mod.SPLITS, ["no_such_var"])
