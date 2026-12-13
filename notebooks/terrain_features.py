@@ -17,7 +17,12 @@ Writes, for KEY in dz slope aspect_sin aspect_cos tpi coast_dist:
     {base}/{KEY}/cerra_dm_{KEY}_{year}_{sfx}_{reg}_01deg.nc      field KEY
     {base}/mask/cerra_dm_{KEY}_{year}_{reg}_filled_mask_01deg.nc  (copy of --mask, renamed)
 
-Fields (all NaN where the orography is NaN, i.e. over sea in the land-only product):
+Fields: NaN over the sea -- where the land-sea fraction (--lsm) is below
+--lsm-threshold (0.5, LAND_THRESHOLD of variables.py), or, without --lsm, where
+the orography is NaN (land-only product). With the orography valid everywhere
+(tag remapcon, the ger16 / ger32 statics) --lsm is what puts NaN over the sea;
+the 2a masks are then 0 there and the model ignores those cells. The
+orography itself is not changed.
     dz          orography minus the coarse (e.g. 2 deg) orography of the cell the
                 point lies in, nearest-filled where the coarse field is missing
                 [m]; the quantity lapse-rate corrections act on
@@ -80,10 +85,17 @@ def main():
     ap.add_argument("--orog-var", default="orog")
     ap.add_argument("--coarse", required=True, help="coarse (e.g. 2 deg) orography file for dz")
     ap.add_argument("--coarse-var", default=None, help="default: --orog-var")
-    ap.add_argument("--lsm", default=None, help="0.1 deg land-sea mask (fraction) for coast_dist")
+    ap.add_argument("--lsm", default=None,
+                    help="0.1 deg land-sea fraction: sea cells (< --lsm-threshold) are NaN in "
+                         "every field; also the sea of coast_dist")
     ap.add_argument("--lsm-var", default="lsm")
+    ap.add_argument("--lsm-threshold", type=float, default=0.5,
+                    help="land: land-sea fraction >= this (default 0.5, as LAND_THRESHOLD "
+                         "of climatereconstructionai/variables.py)")
     ap.add_argument("--mask", default=None,
-                    help="filled mask file of the orography (copied for every new key)")
+                    help="filled mask file of the orography (copied for every new key, set to "
+                         "0 where the field is NaN, e.g. over the sea); 2a writes these "
+                         "masks itself, so this is optional")
     ap.add_argument("--base", required=True, help="data root ({base}/{key}/...)")
     ap.add_argument("--reg", default="ger")
     ap.add_argument("--year", default="2005", help="static year in the file names")
@@ -106,6 +118,17 @@ def main():
     lat, lon = o2d[lat_n].values, o2d[lon_n].values
     z = o2d.values.astype("f8")
     land = np.isfinite(z)
+    if a.lsm:
+        with xr.open_dataset(a.lsm) as lds:
+            lsm = lds[a.lsm_var].load()
+        lsm = (lsm.isel(time=0, drop=True) if "time" in lsm.dims else lsm).squeeze()
+        lsm = lsm.transpose(lat_n, lon_n).values.astype("f8")
+        if lsm.shape != z.shape:
+            raise SystemExit(f"--lsm grid {lsm.shape} differs from the orography grid {z.shape}")
+        sea = ~(np.nan_to_num(lsm, nan=0.0) >= a.lsm_threshold)
+        land &= ~sea                           # every field is NaN over the sea
+    else:
+        sea = ~land
     zf = nearest_fill(z)                       # gradients need values on both sides of the coast
 
     # grid spacing in km (lat spacing constant, lon spacing shrinks with latitude)
@@ -140,13 +163,6 @@ def main():
     den = ndimage.uniform_filter(land.astype("f8"), win, mode="nearest")
     feats["tpi"] = z - num / np.maximum(den, 1e-6)
 
-    if a.lsm:
-        with xr.open_dataset(a.lsm) as lds:
-            lsm = lds[a.lsm_var].load()
-        lsm = (lsm.isel(time=0, drop=True) if "time" in lsm.dims else lsm).squeeze()
-        sea = lsm.transpose(lat_n, lon_n).values < 0.5
-    else:
-        sea = ~land
     if sea.any():
         # distance of every non-sea cell (non-zero input) to the nearest sea cell
         # (zero); the east-west spacing is the domain mean (edt takes one spacing
@@ -174,6 +190,10 @@ def main():
             with xr.open_dataset(a.mask) as mf:
                 mds = mf.load()
             mvar = [v for v in mds.data_vars][0]
+            # 0 where the field is NaN (sea), as the masks 2a writes
+            mds[mvar] = mds[mvar] * xr.DataArray(
+                np.isfinite(f).astype(mds[mvar].dtype), dims=(lat_n, lon_n),
+                coords={lat_n: mds[lat_n], lon_n: mds[lon_n]})
             mout = os.path.join(a.base, "mask", f"cerra_dm_{key}_{a.year}_{a.reg}_filled_mask_{a.res}.nc")
             os.makedirs(os.path.dirname(mout), exist_ok=True)
             mds.rename({mvar: key}).to_netcdf(mout)
