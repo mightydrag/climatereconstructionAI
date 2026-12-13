@@ -72,12 +72,16 @@ fi
 subst() { echo "$1" | sed "s/{year}/$2/g; s/{var}/$3/g; s/{reg}/$REG/g"; }
 
 # Explicit per-year file list written by notebooks/cerra_experiment_config.py
-# next to the eval config (<config>.files.json): the files of every test year
+# into the run's evaluation directory
+# (<evaluation-dirs>/<config-name>/<run-name>/eval_files.json; a list next to
+# the eval config, <config>.files.json, is still read): the files of every test year
 # in --data-types order, resolved exactly as for training (per-variable
 # processing suffixes, ERA5 / native 2 deg inputs). Preferred over the generic
 # templates above, which cannot describe those; configs without the list
 # (older runs) keep using the templates.
-FILE_LIST="${CFG%.txt}.files.json"
+EVAL_DIR="$(get_cfg evaluation-dirs ./evaluations/)"
+FILE_LIST="${EVAL_DIR%/}/$(get_cfg config-name "")/$(get_cfg run-name "")/eval_files.json"
+[ -f "$FILE_LIST" ] || FILE_LIST="${CFG%.txt}.files.json"
 # flist <year> <key> -> comma-separated files (key: data, masks, targets, steady_masks)
 flist() {
     python3 -c 'import json, sys

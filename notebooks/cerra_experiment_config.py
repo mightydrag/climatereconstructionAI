@@ -1060,8 +1060,8 @@ def channel_mask_file(ctx, cfg, kind, var, year, json_key="mask"):
 def eval_file_lists(key, cfg):
     """Explicit files of every test year, in --data-types order, resolved with
     the same functions as the training JSON lists (per-variable suffixes,
-    ERA5 / native inputs). Written next to the eval config as
-    <eval config>.files.json and read by slurm-eval-crai.sh, so training and
+    ERA5 / native inputs). Written into the run's evaluation directory
+    (eval_file_list_path) and read by slurm-eval-crai.sh, so training and
     evaluation cannot disagree about file names:
         {year: {data, masks, targets, steady_masks}}"""
     ctx = cfg_context(cfg)
@@ -1078,8 +1078,14 @@ def eval_file_lists(key, cfg):
     return out
 
 
-def eval_file_list_name(eval_file):
-    return re.sub(r"\.txt$", "", eval_file) + ".files.json"
+EVAL_FILE_LIST = "eval_files.json"
+
+
+def eval_file_list_path(config_name, run_name):
+    """<ml_path>/evaluations/<config-name>/<run-name>/eval_files.json: the
+    directory evaluate writes the run's outputs to (--evaluation-dirs of
+    header_block joined with config and run name, as in config.py)."""
+    return os.path.join(ml_path, "evaluations", config_name, run_name, EVAL_FILE_LIST)
 
 
 # ---- JSON file lists ----
@@ -1396,10 +1402,16 @@ def main(sel):
             eval_file: render_eval_config(key, cfg, flags, names[key]),
         }
         # explicit per-year files of the test split for slurm-eval-crai.sh
-        texts[eval_file_list_name(eval_file)] = json.dumps(
-            eval_file_lists(key, cfg), indent=2) + "\n"
+        # (absolute path = written into the run's evaluation directory)
+        list_path = eval_file_list_path(config_name, run_name)
+        os.makedirs(os.path.dirname(list_path), exist_ok=True)
+        texts[list_path] = json.dumps(eval_file_lists(key, cfg), indent=2) + "\n"
+        # copies of the train / eval configs next to it (the submit scripts
+        # keep reading the ones in input/levante)
+        for fname in (train_file, eval_file):
+            texts[os.path.join(os.path.dirname(list_path), fname)] = texts[fname]
         for fname, text in texts.items():
-            path = os.path.join(config_out_dir, fname)
+            path = os.path.join(config_out_dir, fname)   # absolute fname wins
             if not force_rewrite and os.path.isfile(path) and open(path).read() == text:
                 print(f"  unchanged: {path}")
             else:
