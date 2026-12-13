@@ -112,20 +112,19 @@ def test_steady_masks_from_variables_regions(grid_change):
     mod = grid_change
     written = run(mod, [VPD])
     steady = {os.path.basename(t.out): t for t in written if t.kind == "steady"}
-    # only from the CERRA fields of variables.py (statics, tp, t2m, t2max, t2min,
-    # rzwc), plus the targets without their own under their name (dewpoint <- t2m)
-    expect = {f"cerra_dm_{v}_ger16_boxland_steady_mask_01deg.nc"
-              for v in mod.V.steady_keys() + ["dewpoint"]}
+    # only for the targets of the experiment (t2max, t2min, dewpoint; dewpoint
+    # from its steady_from field t2m under its own name)
+    cfg = mod.C.resolve_selection([VPD])[VPD]
+    expect = {f"cerra_dm_{t}_ger16_boxland_steady_mask_01deg.nc"
+              for t in mod.C.cfg_targets(cfg, VPD)}
     assert set(steady) == expect
-    for v in ("q850", "mslp", "t850", "u"):
+    for v in ("q850", "mslp", "t850", "u", "t2m", "tp", "rzwc", "orography"):
         assert f"cerra_dm_{v}_ger16_boxland_steady_mask_01deg.nc" not in steady
     dew = steady["cerra_dm_dewpoint_ger16_boxland_steady_mask_01deg.nc"]
-    t2m = steady["cerra_dm_t2m_ger16_boxland_steady_mask_01deg.nc"]
-    assert dew.src == t2m.src and "/t2m/" in dew.src
+    assert "/t2m/" in dew.src and dew.region == "boxland"
     v = _vals(steady["cerra_dm_t2max_ger16_boxland_steady_mask_01deg.nc"].out)
     assert v.shape[0] == N_DAYS
     assert (v[0][SEA] == 0).all() and (v[0][~SEA] == 1).all()
-    np.testing.assert_array_equal(_vals(dew.out), _vals(t2m.out))
     with xr.open_dataset(dew.out) as ds:
         assert list(ds.data_vars) == ["dewpoint"]
     # the ger16 region on a larger grid keeps only the 16 x 16 deg box
@@ -185,9 +184,10 @@ def test_steady_regions_all_writes_every_region(grid_change):
     mod = grid_change
     tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS, steady_regions=["all"])
     steady = {os.path.basename(t.out) for t in tasks if t.kind == "steady"}
+    cfg = mod.C.resolve_selection([VPD])[VPD]
     for region in mod.V.STEADY_REGIONS:
         infix = f"_{region}" if region else ""
-        for v in mod.V.steady_keys() + ["dewpoint"]:
+        for v in mod.C.cfg_targets(cfg, VPD):
             assert f"cerra_dm_{v}_ger16{infix}_steady_mask_01deg.nc" in steady, (region, v)
     # default: only the experiment's own region (boxland)
     tasks, _ = mod.collect_tasks([VPD], "masks", mod.SPLITS)

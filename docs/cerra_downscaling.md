@@ -870,13 +870,12 @@ python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger
   on the 0.1° grid (filled ERA5 inputs).
 - **Statics** (`static=True` in variables.py) exist only for `STATIC_YEAR` (2005):
   one data file and one mask file each.
-- **Steady masks:** built only from the CERRA fields marked in `variables.py`
-  (`steady_keys()`: all statics plus `steady=True` on tp, t2m, t2max, t2min,
-  rzwc), for the box and `steady_region` of each selected experiment. A target
-  without its own (`steady_from`: dewpoint and relative_humidity -> t2m,
-  tp_startday -> tp, `*_res` -> their base) gets that field's mask under its own
-  name, because the loader needs one steady mask per target. A new target needs
-  `steady=True` or `steady_from` (the config refuses it otherwise). The region
+- **Steady masks:** only for the targets of each selected experiment (the loader
+  reads them only for the targets), for the box and `steady_region` of the
+  experiment. A target without its own steady field (`steady_from`: dewpoint and
+  relative_humidity -> t2m, tp_startday -> tp, `*_res` -> their base) gets that
+  field's mask under its own name. A new target needs `steady=True` or
+  `steady_from` in `variables.py` (the config refuses it otherwise). The region
   comes from `STEADY_REGIONS`, always limited to cells where the field has values:
 
   | `steady_region` | cells | file infix |
