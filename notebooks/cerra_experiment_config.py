@@ -438,7 +438,25 @@ def expand_replicas(experiments):
 #    it a new run name (= a new experiment).
 # =============================================================================
 EXPERIMENTS = {
- 
+
+    # ---------------- TOP PRIORITY: asymmetric U-Net on the ger32 (32 deg) box,
+    # loss on the Germany polygon (default steady mask, no steady_region flag).
+    # Most important targets first: tp (precipitation) and rzwc (root-zone soil
+    # moisture) drive the water balance; vpd (Tmax/Tmin/Td joint) drives ET and
+    # drought stress.
+    "vpd-ger32-daily-joint-asym-q-vpdloss":
+        exp(["t2max", "t2min", "dewpoint"],
+            ["t2max", "t2min", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"],
+            box="ger32", method="l1", window=(1, 1),
+            **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    "tp-ger32-daily-hurdle-asym-localnorm":
+        exp("tp", UPPER_AIR_PR, box="ger32", method="hurdle", window=(1, 1),
+            hurdle_head="features", local_norm="monthly",
+            asym_double_conv=True, asym_pad_pow2=True, asym_static_features=32, **ASYM),
+    "rzwc-ger32-daily-agg-asym":
+        exp("rzwc", ["rzwc"] + RZWC_AGG, box="ger32",
+            method="l1_style", window=None, **{**ASYM, "static": SOIL_STATIC + LSM}),
+
     # ---------------- Central Europe box, loss on Germany ----------------
     # Model A: Tmax, Tmin, Td separately; VPD afterwards with
     #   python -m climatereconstructionai.utils.humidity (FAO-56)
