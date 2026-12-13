@@ -99,10 +99,11 @@ def test_masks_one_or_zero_and_statics_only_static_year(grid_change):
     statics = [o for o in outs if "_filled_mask_" in o and any(
         f"cerra_dm_{k}_" in os.path.basename(o) for k in mod.V.static_keys())]
     assert statics and all(f"_{mod.V.STATIC_YEAR}_" in o for o in statics)
-    # land-only target (t2max, remapcon_d01_land_thr0.5): 0 at sea (NaN data), 1 on land
+    # new-box target (t2max, remapcon_d01): processed without --land-only, so the
+    # mask is 1 everywhere (the loss region comes from the steady mask, not the data)
     t2max = [o for o in outs if "cerra_dm_t2max_2000_" in o and "filled_mask_01deg" in o]
     v = _vals(t2max[0])
-    assert (v[:, SEA] == 0).all() and (v[:, ~SEA] == 1).all()
+    assert (v == 1).all()
     # native 2 deg input masks: from the filled (nnfill) 2 deg file -> 2 deg grid
     native = [o for o in outs if "filled_mask_2deg" in o]
     assert native and _vals(native[0]).shape[1:] == (LAT_C.size, LON_C.size)
@@ -156,7 +157,7 @@ def test_filled_mode_block_fills_with_nan_at_missing_cells(grid_change):
     assert "era5_dm_q850_2000_ger16_lowres_values_2deg_filled_highres_grid_01deg.nc" in names
     t = next(t for t in filled if "cerra_dm_t2max_2000" in t.out)
     v = _vals(t.out)
-    assert np.isnan(v[:, SEA]).all() and np.isfinite(v[:, ~SEA]).all()
+    assert np.isfinite(v).all()          # not land-only: no NaN at sea
     # 20 x 20 fine cells per 2 deg cell carry one value
     assert np.unique(v[0, 60:80, 100:120]).size == 1
     q = _vals(next(t for t in filled if "era5_dm_q850_2000" in t.out).out)

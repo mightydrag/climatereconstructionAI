@@ -893,7 +893,12 @@ python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger
 - **Tags from variables.py:** `other` (target/product tag), `other_filled`
   (statics without missing values on ger16 / ger32), `input_other` (products read
   as predictors, e.g. the not land-masked upper-air fields), `src_folder` (u, v:
-  products in `uv/`).
+  products in `uv/`). The global default tag is `remapcon_land_thr0.5` (old ger box);
+  on ger16 / ger32 the 0.1° products were processed **without** `--land-only`, so
+  `exp()` gives every variable without its own `other` the plain tag `remapcon`
+  (files `cerra_dm_<var>_<year>_remapcon_d01_<box>_01deg.nc`, no `_land_thr0.5`),
+  including the `steady_from` bases of the targets; the 2° native-input products
+  keep the global tag.
 
 The legacy pipelines of the old script (`single`, coarse values at the cell
 centres only, old 0.05° Germany setup) are not part of it any more; the
