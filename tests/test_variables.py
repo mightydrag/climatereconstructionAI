@@ -74,7 +74,10 @@ def test_table_consistent():
 
 # entries changed on purpose since CONFIG_BEFORE (new run names for experiments
 # using them): land fraction over the whole box, processed without --land-only
-CONFIG_CHANGED = {"land_sea_mask": {"short": "lsm", "other": "remapcon"}}
+CONFIG_CHANGED = {"land_sea_mask": {"short": "lsm", "other": "remapcon"},
+                  # rzwc products of the direct native -> 0.1 deg route, no land tag
+                  "rzwc": {"short": "vsw", "other": "remapcon_s1bil_d01",
+                           "as_target": {"min_bounds": [0]}}}
 
 
 def test_config_entries_unchanged():
@@ -214,7 +217,8 @@ def test_era5_qdm_references():
 
 
 def test_statics_of_the_new_boxes():
-    """ger16/ger32 runs use statics without missing values; older runs keep theirs."""
+    """ger16/ger32 runs use the statics processed without land mask (tag
+    remapcon); older runs keep theirs."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     g = runpy.run_path(os.path.join(root, "notebooks",
                                     "cerra_experiment_config.py"), run_name="cfg")
@@ -227,7 +231,7 @@ def test_statics_of_the_new_boxes():
     rz = E["rzwc-ger16-daily-agg-boxland"]
     assert rz["static_vars"] == ["orography", "vwp", "vtso", "land_sea_mask"]
     assert {k: rz["other_vars"][k] for k in ("orography", "vwp", "vtso", "land_sea_mask")} == {
-        "orography": "remapcon", "vwp": "remapcon_nnfill", "vtso": "remapcon_nnfill",
+        "orography": "remapcon", "vwp": "remapcon", "vtso": "remapcon",
         "land_sea_mask": "remapcon"}
     assert E["tp-ger32-startday-hurdle-asym-localnorm-boxland"]["other_vars"]["dz"] == "remapcon"
     old = E["tp-ger-daily-hurdle-asym"]
@@ -249,7 +253,7 @@ def test_statics_steady_regions_and_tags_from_the_table(monkeypatch):
                         run_name="cerra_experiment_config")
     assert ns["static_year"] == V.STATIC_YEAR
     assert ns["STATIC_OTHER_NEW_BOXES"] == {
-        "orography": "remapcon", "vwp": "remapcon_nnfill", "vtso": "remapcon_nnfill",
+        "orography": "remapcon", "vwp": "remapcon", "vtso": "remapcon",
         **{k: "remapcon" for k in ("dz", "slope", "aspect_sin", "aspect_cos", "tpi",
                                    "coast_dist")}}
     assert ns["NATIVE_OTHER"] == {v: "remapcon" for v in (
