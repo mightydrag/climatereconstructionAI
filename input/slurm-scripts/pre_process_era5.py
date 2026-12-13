@@ -192,9 +192,18 @@ OPTIONS
   variable lookup (DKRZ parameter folder <-> CDO/GRIB short name)
     pl: 060 pv, 075 crwc, 076 cswc, 129 z, 130 t, 131 u, 132 v, 133 q,
         135 w, 138 vo, 155 d, 157 r, 203 o3, 246 clwc, 247 ciwc, 248 cc
-    sf an: 034 sst, 039-042 swvl1-4, 134 sp, 141 sd, 151 msl, 164 tcc,
-        165 10u, 166 10v, 167 2t, 168 2d, 172 lsm
-    sf fc: 201 mx2t, 202 mn2t, 228 tp  (read from .../sf/fc/<1D|1H>/)
+    sf an: 039-042 swvl1-4, 134 sp, 141 sd, 151 msl, 165 10u, 166 10v,
+        167 2t, 168 2d, 172 lsm
+    sf fc: 034 sst, 044 es, 045 smlt, 049 10fg, 050 lspf, 057 uvb, 059 cape,
+        066 lai_lv, 067 lai_hv, 078 tclw, 079 tciw, 137 tcwv, 142 lsp,
+        143 cp, 144 sf, 145 bld, 146 sshf, 147 slhf, 159 blh, 164 tcc,
+        169 ssrd, 175 strd, 176 ssr, 177 str, 178 tsr, 179 ttr, 180 ewss,
+        181 nsss, 182 e, 195 lgws, 196 mgws, 197 gwd, 201 mx2t, 202 mn2t,
+        205 ro, 208 tsrc, 209 ttrc, 210 ssrc, 211 strc, 212 tisr, 228 tp,
+        239 csf, 240 lsf, 243 fal, 244 fsr, 245 flsr, 259 zust, 277 fdir,
+        278 cdir, 279 cbh, 285 i10fg, 345 tcrw, 346 tcsw, 385 ssrdc,
+        386 strdc, 474 crr, 475 lsrr, 476 csfr, 477 lssfr, 507 pev
+        (read from .../sf/fc/<1D|1H>/)
     derived: rzwc = root-zone (0-1 m) volumetric soil water [m3 m-3]
         = 0.07 swvl1 + 0.21 swvl2 + 0.72 swvl3 (layer thicknesses 7/21/72 cm);
         each layer is remapped from GRIB on its own, then ONE short
@@ -379,16 +388,30 @@ CODE_OF = {
     "q": 133, "w": 135, "vo": 138, "d": 155, "r": 157, "o3": 203,
     "clwc": 246, "ciwc": 247, "cc": 248,
     # single-level variables (folder .../sf/an/1D)
-    "sst": 34, "sd": 141, "msl": 151, "tcc": 164, "10u": 165, "10v": 166,
+    "sd": 141, "msl": 151, "10u": 165, "10v": 166,
     "2t": 167, "2d": 168,
     "swvl1": 39, "swvl2": 40, "swvl3": 41, "swvl4": 42, "sp": 134, "lsm": 172,
     # single-level FORECAST variables (folder .../sf/fc/<1D|1H>)
-    "mx2t": 201, "mn2t": 202, "tp": 228,
+    "sst": 34, "es": 44, "smlt": 45, "10fg": 49, "lspf": 50, "uvb": 57,
+    "cape": 59, "lai_lv": 66, "lai_hv": 67, "tclw": 78, "tciw": 79,
+    "tcwv": 137, "lsp": 142, "cp": 143, "sf": 144, "bld": 145, "sshf": 146,
+    "slhf": 147, "blh": 159, "tcc": 164, "ssrd": 169, "strd": 175, "ssr": 176,
+    "str": 177, "tsr": 178, "ttr": 179, "ewss": 180, "nsss": 181, "e": 182,
+    "lgws": 195, "mgws": 196, "gwd": 197, "mx2t": 201, "mn2t": 202, "ro": 205,
+    "tsrc": 208, "ttrc": 209, "ssrc": 210, "strc": 211, "tisr": 212,
+    "tp": 228, "csf": 239, "lsf": 240, "fal": 243, "fsr": 244, "flsr": 245,
+    "zust": 259, "fdir": 277, "cdir": 278, "cbh": 279, "i10fg": 285,
+    "tcrw": 345, "tcsw": 346, "ssrdc": 385, "strdc": 386, "crr": 474,
+    "lsrr": 475, "csfr": 476, "lssfr": 477, "pev": 507,
 }
 # forecast parameters: stored under .../sf/fc/, hourly values are valid at the
 # END of their 1-hour interval (accumulation / max / min since the previous
 # post-processing) -> hourly input is shifted by -1 h before daily statistics
-FC_CODES = {201, 202, 228}
+FC_CODES = {34, 44, 45, 49, 50, 57, 59, 66, 67, 78, 79, 137, 142, 143, 144,
+            145, 146, 147, 159, 164, 169, 175, 176, 177, 178, 179, 180, 181,
+            182, 195, 196, 197, 201, 202, 205, 208, 209, 210, 211, 212, 228,
+            239, 240, 243, 244, 245, 259, 277, 278, 279, 285, 345, 346, 385,
+            386, 474, 475, 476, 477, 507}
 # channel (netCDF variable) name stem for --stat max|min|sum: <stem><stat>
 CHANNEL_STEM = {"2t": "t2", "2d": "d2", "10u": "u10", "10v": "v10",
                 "mx2t": "t2", "mn2t": "t2"}
