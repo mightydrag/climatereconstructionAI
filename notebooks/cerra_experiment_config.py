@@ -327,9 +327,17 @@ RZWC_AGG = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
 # the same memory with the evaporative demand as Tmax and dew point means (the
 # ingredients of VPD) instead of T2m and RH; every channel has an ERA5 twin
 # (ERA5: pre_process_era5.py --roll, CERRA: t2max / dewpoint --ndays 10,30)
+# the same with a dew point mean instead of the RH mean: every window has an ERA5
+# twin (ERA5 has no 2 m RH product), so these runs also exist as <key>-era5
+# (CERRA: dewpoint --ndays 10; ERA5: pre_process_era5.py 2d --roll 10)
+RZWC_AGG_DEW = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
+                for v in RZWC_AGG]
 RZWC_BOXES = ("ger16",)           # rzwc-*-aggtd runs (see EXPERIMENTS)
 RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
                "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
+# energy for evapotranspiration: trailing means of the daily mean surface solar
+# radiation (ERA5 ssrd, MPI-GE rsds; no CERRA version, ERA5 runs only)
+RZWC_RAD = ["ssrd_10dmean", "ssrd_30dmean"]
 # Precipitation target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC
 # d+1, 18 h on day d). Inputs stay 00-00 UTC daily values as at MPI-GE inference;
 # the 00-06 UTC part of d+1 comes from next-day (lead) inputs, no LSTM.
@@ -549,6 +557,15 @@ EXPERIMENTS = {
         exp("rzwc", RZWC_AGG, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland")
        for bx in NEW_BOXES},
+    # the same two with the dew point mean instead of the RH mean (ERA5-ready)
+    **{f"rzwc-{bx}-daily-agg-td-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_DEW, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
+    **{f"rzwc-{bx}-daily-agg-td-norzwc-boxland":
+        exp("rzwc", RZWC_AGG_DEW, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
+       for bx in NEW_BOXES},
     # Tmax / dew point means instead of T2m / RH (RZWC_AGG_TD). ERA5 predictors
     # only: these entries are templates, only their -era5 versions are kept
     # (RZWC_ERA5_ONLY below). ger16 only: soil water is local (no lateral flow in
@@ -569,6 +586,11 @@ EXPERIMENTS = {
         exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=bx, static=SOIL_STATIC + LSM,
             method="l1_style", window=None, steady_region="boxland",
             local_norm="monthly", local_norm_types=["vsw"])
+       for bx in RZWC_BOXES},
+    # + radiation (RZWC_RAD): does the energy term add to Tmax / Td?
+    **{f"rzwc-{bx}-daily-aggtdrad-boxland":
+        exp("rzwc", ["rzwc"] + RZWC_AGG_TD + RZWC_RAD, box=bx, static=SOIL_STATIC + LSM,
+            method="l1_style", window=None, steady_region="boxland")
        for bx in RZWC_BOXES},
     # tp without an LSTM, start-day target (tp_startday); as
     # tp-{bx}-daily-hurdle-asym-localnorm-boxland otherwise.
@@ -766,11 +788,10 @@ EXPERIMENTS = {
 # ---- ERA5 instead of CERRA as predictors (targets stay CERRA) ----
 # The new-domain setups with every input replaced by its ERA5 twin (<key>_era5,
 # variables.py ERA5_TWINS; q850/q700 are ERA5 already). Key <name>-era5.
-# rzwc: the RZWC_AGG_TD runs (every input has an ERA5 twin; the RH mean of
-# RZWC_AGG has none, so the older rzwc runs stay CERRA-only).
-# rzwc: only the -agg-td- runs (relative_humidity_10dmean has no ERA5 twin). The
-# coarse rzwc input of rzwc-{bx}-daily-agg-td-boxland stays CERRA (no ERA5 twin;
-# MPI-GE: JSBACH mrsol), the -norzwc- run is ERA5 only.
+# rzwc: the -agg-td- runs (RZWC_AGG_DEW) and the -aggtd- runs (RZWC_AGG_TD); the
+# RH mean of RZWC_AGG has no ERA5 twin, so the -agg- runs stay CERRA-only. In the
+# -era5 versions the coarse rzwc is ERA5 too (rzwc_era5, pre_process_era5.py rzwc
+# --land-only; MPI-GE: JSBACH mrsol, QDM against it).
 def era5_version(cfg):
     """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
     (input short names) follow the twins' short names (vsw -> vsw_era5)."""
@@ -803,6 +824,7 @@ RZWC_ERA5_ONLY = [name.format(bx=bx) for bx in RZWC_BOXES for name in (
     "rzwc-{bx}-daily-aggtd-boxland",
     "rzwc-{bx}-daily-aggtd-norzwc-boxland",
     "rzwc-{bx}-daily-aggtd-rzwclocal-boxland",
+    "rzwc-{bx}-daily-aggtdrad-boxland",
 )]
 ERA5_OF += RZWC_ERA5_ONLY
 EXPERIMENTS.update({f"{k}-era5": era5_version(EXPERIMENTS[k]) for k in ERA5_OF})
