@@ -1,4 +1,4 @@
-"""notebooks/2a_grid_change_cerra_ger.py on synthetic files: masks 1 / NaN from
+"""notebooks/2a_grid_change_cerra_ger.py on synthetic files: masks 1 / 0 from
 the data the model reads, statics of STATIC_YEAR only, steady regions from
 variables.py, existing files skipped unless overwrite."""
 import importlib.util
@@ -87,23 +87,22 @@ def _vals(path):
         return ds[list(ds.data_vars)[0]].values
 
 
-def test_masks_one_or_nan_and_statics_only_static_year(grid_change):
+def test_masks_one_or_zero_and_statics_only_static_year(grid_change):
     mod = grid_change
     written = run(mod, [VPD, TP])
     outs = [t.out for t in written]
     assert outs and all(os.path.isfile(o) for o in outs)
     for t in written:
         v = _vals(t.out)
-        assert v.dtype == np.float32
-        assert set(np.unique(v[np.isfinite(v)])) <= {1.0}, t.out
+        assert v.dtype == np.int8 and set(np.unique(v)) <= {0, 1}, t.out
     # statics: one file of STATIC_YEAR each, no other years
     statics = [o for o in outs if "_filled_mask_" in o and any(
         f"cerra_dm_{k}_" in os.path.basename(o) for k in mod.V.static_keys())]
     assert statics and all(f"_{mod.V.STATIC_YEAR}_" in o for o in statics)
-    # land-only target (t2max, remapcon_d01_land_thr0.5): NaN at sea, 1 on land
+    # land-only target (t2max, remapcon_d01_land_thr0.5): 0 at sea (NaN data), 1 on land
     t2max = [o for o in outs if "cerra_dm_t2max_2000_" in o and "filled_mask_01deg" in o]
     v = _vals(t2max[0])
-    assert np.isnan(v[:, SEA]).all() and (v[:, ~SEA] == 1).all()
+    assert (v[:, SEA] == 0).all() and (v[:, ~SEA] == 1).all()
     # native 2 deg input masks: from the filled (nnfill) 2 deg file -> 2 deg grid
     native = [o for o in outs if "filled_mask_2deg" in o]
     assert native and _vals(native[0]).shape[1:] == (LAT_C.size, LON_C.size)
@@ -125,7 +124,7 @@ def test_steady_masks_from_variables_regions(grid_change):
     assert dew.src == t2m.src and "/t2m/" in dew.src
     v = _vals(steady["cerra_dm_t2max_ger16_boxland_steady_mask_01deg.nc"].out)
     assert v.shape[0] == N_DAYS
-    assert np.isnan(v[0][SEA]).all() and (v[0][~SEA] == 1).all()
+    assert (v[0][SEA] == 0).all() and (v[0][~SEA] == 1).all()
     np.testing.assert_array_equal(_vals(dew.out), _vals(t2m.out))
     with xr.open_dataset(dew.out) as ds:
         assert list(ds.data_vars) == ["dewpoint"]

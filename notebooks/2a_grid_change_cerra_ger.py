@@ -23,8 +23,8 @@ reads for it:
                          its own (dewpoint, tp_startday, ...) gets the mask of its
                          steady_from field under its own name
 
-Mask values: 1 where the data has a value, NaN elsewhere (float32). The loader
-reads NaN as 0 = not valid. Steady masks: 1 = in the loss, NaN = not, where the
+Mask values: 1 where the data has a value, 0 where it is NaN (int8). Steady
+masks: 1 = in the loss, 0 = not, where the
 region (variables.py STEADY_REGIONS) is one of
   ""/"germany"  land inside / touching the German border
   "boxland"     all land of the box
@@ -77,8 +77,8 @@ DRY_RUN = False                 # only list what would be written
 ISOLATE = True                  # each file in a forked child (memory back to the OS)
 GER_SHAPEFILE = None            # None: Natural Earth admin-0 via cartopy
 
-# float32 1 / NaN, compressed
-MASK_ENC = {"dtype": "float32", "zlib": True, "complevel": 4}
+# int8 1 / 0, compressed
+MASK_ENC = {"dtype": "int8", "_FillValue": None, "zlib": True, "complevel": 4}
 DATA_ENC = {"dtype": "float32", "zlib": True, "complevel": 4}
 
 HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
@@ -288,8 +288,9 @@ def write(da, path, enc):
     os.replace(tmp, path)
 
 
-def ones_or_nan(valid):
-    return xr.where(valid, np.float32(1.0), np.float32(np.nan)).astype("float32")
+def ones_or_zeros(valid):
+    """1 where valid, 0 elsewhere"""
+    return valid.astype("int8")
 
 
 def normalize_lon(da):
@@ -385,7 +386,7 @@ def make_mask(tk):
         vals = block_fill(data, hr.lat.values, hr.lon.values)
         data = xr.DataArray(vals, dims=("time", "lat", "lon"),
                             coords={"time": data.time, "lat": hr.lat, "lon": hr.lon})
-    return clean(ones_or_nan(data.notnull()), tk.short)
+    return clean(ones_or_zeros(data.notnull()), tk.short)
 
 
 def make_steady(tk):
@@ -399,7 +400,7 @@ def make_steady(tk):
     if not keep.any():
         raise ValueError(f"steady region {tk.region!r} has no cell with data on "
                          f"{Path(tk.src).name}")
-    steady = ones_or_nan(xr.DataArray(keep, dims=("lat", "lon"),
+    steady = ones_or_zeros(xr.DataArray(keep, dims=("lat", "lon"),
                                       coords={"lat": has_data.lat, "lon": has_data.lon}))
     # on the time axis of the target (as the former steady masks)
     steady = steady.expand_dims(time=data.time).transpose("time", "lat", "lon")

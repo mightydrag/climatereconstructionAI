@@ -434,8 +434,8 @@ only enter the hash of native experiments.
 ## 5. Known data issue: zeros over sea in the filled inputs
 
 **Fixed for files written by the reworked 2a script (section 12):** the blocky
-inputs keep NaN where the 0.1° product has no value, and the masks are NaN
-there, so the loader treats those cells as missing instead of 0. Files made by
+inputs keep NaN where the 0.1° product has no value, and the masks are 0
+there, so the loader treats those cells as missing instead of as valid zeros. Files made by
 the old script, and runs trained on them, still have the problem below; rewrite
 them with `--overwrite` (new runs need no new names: the file names are the same).
 
@@ -814,7 +814,7 @@ Unit tests: `tests/test_local_norm.py`.
 pre_process_cerra_indv_years_with_sub.py  --01deg [--daymax --daymin] [--residual]
         │   0.1° targets, 2° products, (residual targets <var>_res)
         ▼
-2a_grid_change_cerra_ger.py <experiments> masks (1/NaN) + steady masks [--mode filled: blocky 0.1° inputs]
+2a_grid_change_cerra_ger.py <experiments> masks (1/0) + steady masks [--mode filled: blocky 0.1° inputs]
         │                                 (run before --residual for the mask copies)
         ▼
 cerra_experiment_config.py                JSON lists + train/eval configs
@@ -857,9 +857,9 @@ python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger
   for the years of `--splits` (default train, val, test).
 - **Mode:** `masks` (default) writes only masks; `filled` also the blocky 0.1°
   inputs of the filled (non-native) experiments.
-- **Mask values:** 1 where the data the model reads has a value, NaN elsewhere
-  (float32). The loader (`netcdfloader.py`) turns NaN into 0 = not valid, for the
-  input masks and the steady masks; the 4a script keeps only cells equal to 1.
+- **Mask values:** 1 where the data the model reads has a value, 0 where it is
+  NaN (int8); steady masks 1 = in the loss, 0 = not. (A NaN in a mask file,
+  e.g. from another tool, is read as 0 by the loader.)
   Sources: the 0.1° product of the variable (inputs, targets), the static file
   (statics), the 2° file the native runs read (`*_nnfill.nc`, made by
   `make_native_inputs_<exp>.sh` -- run that first), the ERA5 product block-filled
