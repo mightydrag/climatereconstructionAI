@@ -90,7 +90,7 @@ class AsymmetricNet(CRAINet):
         self.pad_pow2 = bool(getattr(cfg, "asym_pad_pow2", False))
         self.static_features = int(getattr(cfg, "asym_static_features", 0) or 0)
         assert not cfg.attention, "--asymmetric does not support --attention"
-        assert not getattr(cfg, "time_pooling", None), (
+        assert getattr(cfg, "time_pooling", "none") in (None, "none"), (
             "--asymmetric does not support --time-pooling"
         )
         assert in_channels_coarse > 0, (
