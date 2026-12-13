@@ -9,10 +9,13 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
 =============================================================================
  The working set (section 3): one experiment per model (two VPD modes), ERA5 predictors,
  CERRA targets, each with a -smoke test:
-    vpd-ger16-daily-joint-upper-atmo-q-boxland-era5          Tmax, Tmin, Td (VPD)
-    t2m-td-ger16-daily-joint-upper-atmo-q-boxland-era5       T, Td (VPD from T mean)
+    vpd-ger16-daily-joint-asym-q-vpdloss-boxland-era5        Tmax, Tmin, Td (VPD)
+    t2m-td-ger16-daily-joint-asym-q-vpdloss-boxland-era5     T, Td (VPD from T mean)
     tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5  precipitation
-    rzwc-ger16-daily-aggtd-boxland-era5                      root-zone soil water
+    rzwc-ger16-daily-aggtd-asym-boxland-era5                 root-zone soil water
+ All use the asymmetric U-Net (predictors on their 2 deg grid): 2a needs only
+ masks (--mode masks), plus the *_nnfill.nc copies of the 2 deg inputs
+ (make_native_inputs_*.sh, written by this script when they are missing).
 
     python3 cerra_experiment_config.py list                    # table of the experiments
     python3 cerra_experiment_config.py "*-smoke"               # the smoke tests first
@@ -474,8 +477,9 @@ def smoke(cfg, **flags):
 #    The key is part of the run name -- renaming an existing experiment gives
 #    it a new run name (= a new experiment).
 #
-#    The working set: one experiment per model (two VPD modes), ERA5 predictors (the inputs MPI-GE
-#    is corrected against) and CERRA targets, each with its smoke test:
+#    The working set: one experiment per model (two VPD modes), ERA5 predictors
+#    (the inputs MPI-GE is corrected against), CERRA targets, asymmetric U-Net
+#    (predictors on their 2 deg grid), each with its smoke test:
 #      3.1 VPD: Tmax / Tmin / Td, and T / Td   VPD_BOX = ger16
 #      3.2 precipitation            TP_BOX   = ger32
 #      3.3 root-zone soil water     RZWC_BOX = ger16
@@ -518,8 +522,9 @@ def add(key, cfg, era5=False, smoke=False):
 # 3.1 VPD: Tmax / Tmin / Td, and T / Td
 # -----------------------------------------------------------------------------
 # One model for the three targets: VPD (FAO-56) follows from them and is >= 0 by
-# construction (Tmin <= Tmax, Td <= mean(Tmax, Tmin)); symmetric CRAINet, loss on
-# all land of the box.
+# construction (Tmin <= Tmax, Td <= mean(Tmax, Tmin)). Asymmetric U-Net (ASYM):
+# the predictors stay on their 2 deg grid, the decoder builds the 0.1 deg field
+# from the terrain statics; loss on all land of the box.
 VPD_BOX = "ger16"
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
 # near-surface temperatures and dew point, 850 hPa temperature, specific humidity
@@ -531,21 +536,21 @@ VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
 # loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
 VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
                 vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-VPD_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
-              steady_region="boxland", static=["orography"] + LSM,
-              **VPD_CONSTRAINTS, **VPD_LOSS)
-add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", VPD_CFG, era5="only")
+VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", window=(1, 1),
+                   steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
 # this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no
-# diurnal-range term without Tmax/Tmin); same box, predictors and statics.
+# diurnal-range term without Tmax/Tmin); same box, predictors and architecture.
 TTD_INPUTS_Q = ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
-TTD_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
-              steady_region="boxland", static=["orography"] + LSM,
-              dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_loss=None,
-              vpd_data_types="2t,dewpoint", temperature_unit="K")
-add(f"t2m-td-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", TTD_CFG, era5="only")
+# Td <= T by construction; loss 15 with the 'T,Td' form of the VPD term
+TTD_LOSS = dict(dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_loss=None,
+                vpd_data_types="2t,dewpoint", temperature_unit="K")
+TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
+                   window=(1, 1), steady_region="boxland", **ASYM, **TTD_LOSS)
+add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------
@@ -573,14 +578,19 @@ add(f"tp-{TP_BOX}-startday-hurdle-asym-leads-localnorm-boxland", TP_CFG, era5="o
 # Soil water is local (no lateral flow in the land model); its memory comes in
 # through trailing windows as plain input channels (no LSTM): the coarse rzwc
 # (ERA5 rzwc_era5, 0-1 m; MPI-GE JSBACH mrsol), precipitation sums of one week to
-# three months and Tmax / dew point means (evaporative demand); soil statics.
+# three months and Tmax / dew point means (evaporative demand). Asymmetric U-Net:
+# the decoder builds the 0.1 deg field from the terrain and soil statics (wilting
+# point, stress onset), which shape CERRA-Land soil water.
 RZWC_BOX = "ger16"
 RZWC_AGG_TD = ["tp_7dsum", "tp_30dsum", "tp_90dsum",
                "t2max_10dmean", "t2max_30dmean", "dewpoint_10dmean", "dewpoint_30dmean"]
-RZWC_STATIC = SOIL_STATIC + LSM
-RZWC_CFG = exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, static=RZWC_STATIC,
-               method="l1_style", window=None, steady_region="boxland")
-add(f"rzwc-{RZWC_BOX}-daily-aggtd-boxland", RZWC_CFG, era5="only")
+RZWC_STATIC = SOIL_STATIC + LSM          # (orography, vwp, vtso, land-sea fraction)
+# asymmetric decoder statics: terrain fields + soil fields + land-sea fraction
+RZWC_ASYM_STATIC = TERRAIN_STATIC + ["vwp", "vtso"] + LSM
+RZWC_ASYM_CFG = exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, method="l1_style",
+                    window=None, steady_region="boxland",
+                    **{**ASYM, "static": RZWC_ASYM_STATIC})
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-boxland", RZWC_ASYM_CFG, era5="only")
 
 
 # -----------------------------------------------------------------------------

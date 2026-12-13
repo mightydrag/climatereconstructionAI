@@ -2,7 +2,7 @@
 
 Not a module: cerra_experiment_config.py executes this file in its own namespace
 (section 3.4), so exp(), add(), the boxes, the methods and the settings of the
-working set (VPD_CFG, TP_CFG, RZWC_CFG, VPD_INPUTS_Q, TP_HEAD, ...) are available
+working set (VPD_ASYM_CFG, TTD_ASYM_CFG, TP_CFG, RZWC_ASYM_CFG, VPD_INPUTS_Q, ...) are available
 here and every experiment lands in the same EXPERIMENTS table.
 
 Loaded only on request -- the working set stays three experiments otherwise:
@@ -33,8 +33,16 @@ TTD_INPUTS = ["t2m", "dewpoint", "t850", "rh850", "rh700", "mslp", "u", "v"]
 add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-boxland",
     exp(VPD_TARGETS, VPD_INPUTS, box=VPD_BOX, window=(1, 1), steady_region="boxland",
         **VPD_CONSTRAINTS, **VPD_LOSS))
-# the working-set run (VPD_CFG) with CERRA predictors
-add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", VPD_CFG, smoke=True)
+# standard CRAINet with filled inputs (the working set before the switch to the
+# asymmetric U-Net): CERRA and ERA5 predictors
+VPD_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
+              steady_region="boxland", static=["orography"] + LSM,
+              **VPD_CONSTRAINTS, **VPD_LOSS)
+add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", VPD_CFG, era5=True, smoke=True)
+# T / Td mode, standard CRAINet, ERA5 predictors
+TTD_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, window=(1, 1),
+              steady_region="boxland", static=["orography"] + LSM, **TTD_LOSS)
+add(f"t2m-td-{VPD_BOX}-daily-joint-upper-atmo-q-boxland", TTD_CFG, era5="only")
 # the same with grid-point standardisation (--local-norm gridpoint) of the
 # dynamic inputs only (mslp, u, v: weather situation, local meaning); the
 # thermodynamic inputs keep the global z-score, i.e. their absolute levels,
@@ -44,11 +52,8 @@ add(f"vpd-{VPD_BOX}-daily-joint-upper-atmo-q-dynlocal-boxland",
         static=["orography"] + LSM, **VPD_CONSTRAINTS, **VPD_LOSS,
         local_norm="gridpoint", local_norm_types=["msl", "u", "v"]),
     era5=True, smoke=True)
-# asymmetric U-Net counterpart
-add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
-    exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", window=(1, 1),
-        steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
-    era5=True, smoke=True)
+# the working-set run (VPD_ASYM_CFG) with CERRA predictors
+add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, smoke=True)
 # T, Td: Gaussian head, Td <= T by construction, asymmetric U-Net
 add(f"t2m-td-{VPD_BOX}-daily-gauss-asym-q-boxland",
     exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="gauss", window=(1, 1),
@@ -221,6 +226,11 @@ RZWC_AGG_DEW = [("dewpoint_10dmean" if v == "relative_humidity_10dmean" else v)
 RZWC_RAD = ["ssrd_10dmean", "ssrd_30dmean"]
 
 # ---- RZWC_BOX, loss on all land of the box, no LSTM: ablations of the working set ----
+# standard CRAINet with filled inputs (the working set before the switch to the
+# asymmetric U-Net), ERA5 predictors
+RZWC_CFG = exp("rzwc", ["rzwc"] + RZWC_AGG_TD, box=RZWC_BOX, static=RZWC_STATIC,
+               method="l1_style", window=None, steady_region="boxland")
+add(f"rzwc-{RZWC_BOX}-daily-aggtd-boxland", RZWC_CFG, era5="only")
 # ERA5 predictors only: without the coarse rzwc, the coarse rzwc as a monthly
 # local anomaly (--local-norm on that channel only, transfers better between land
 # models: ERA5 HTESSEL in training, JSBACH in MPI-GE), + radiation (RZWC_RAD)

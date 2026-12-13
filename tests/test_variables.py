@@ -191,10 +191,10 @@ def test_experiment_config_default_is_the_working_set(monkeypatch):
     monkeypatch.setenv("CERRA_OLD_EXPERIMENTS", "0")
     ns = runpy.run_path(os.path.join(ROOT, "notebooks", "cerra_experiment_config.py"),
                         run_name="cerra_experiment_config")
-    main = {"vpd-ger16-daily-joint-upper-atmo-q-boxland-era5",
+    main = {"vpd-ger16-daily-joint-asym-q-vpdloss-boxland-era5",
+            "t2m-td-ger16-daily-joint-asym-q-vpdloss-boxland-era5",
             "tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5",
-            "rzwc-ger16-daily-aggtd-boxland-era5",
-            "t2m-td-ger16-daily-joint-upper-atmo-q-boxland-era5"}
+            "rzwc-ger16-daily-aggtd-asym-boxland-era5"}
     assert set(ns["EXPERIMENTS"]) == main | {f"{k}-smoke" for k in main}
 
 
