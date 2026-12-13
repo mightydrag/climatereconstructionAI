@@ -1,56 +1,52 @@
 #!/usr/bin/env python3
-"""2a_grid_change_cerra_ger.py -- masks (and blocky 0.1 deg inputs) for the
-experiments of notebooks/cerra_experiment_config.py.
+"""2a_grid_change_cerra_ger.py -- script version of 2a_grid_change_cerra_ger.ipynb.
 
-Everything comes from the experiment config and climatereconstructionai/variables.py:
-which variables, years, boxes (reg), processing tags, static fields and loss
-regions. For the selected experiments the script writes exactly the mask files
-the config's JSON lists point to, each derived from the data file the model
-reads for it:
+Provides the masked data for infilling-based downscaling on the Germany (_ger)
+domain. For every variable/year it reads the high-resolution (HR) CERRA file and
+the coarse (e.g. 2 deg) file and writes:
 
-  input / target masks   mask/cerra_dm_<var>_<year>_<reg>_filled_mask_01deg.nc
-                         from the 0.1 deg product of <var> (the target template)
-  native input masks     mask/cerra_dm_<var>_<year>_<reg>_filled_mask_2deg.nc
-                         from the 2 deg input the model reads (*_nnfill.nc)
-  ERA5 input masks       mask/era5_dm_<var>_<year>_<reg>_filled_mask_{01deg,2deg}.nc
-                         from the pre_process_era5.py product (block-filled on 0.1 deg)
-  static masks           mask/cerra_dm_<var>_<STATIC_YEAR>_<reg>_filled_mask_01deg.nc
-                         statics exist only for STATIC_YEAR (variables.py, 2005)
-  steady (loss) masks    mask/cerra_dm_<var>_<reg>[_<region>]_steady_mask_01deg.nc
-                         for the box and steady_region of the experiment, built only
-                         from the CERRA fields of variables.py steady_keys() (all
-                         statics, tp, t2m, t2max, t2min, rzwc); a target without
-                         its own (dewpoint, tp_startday, ...) gets the mask of its
-                         steady_from field under its own name
+  mask/cerra_dm_{var}_{reg}{year}_mask.nc                    1 where coarse values are placed
+  mask/cerra_dm_{var}{year}_{reg}_steady_mask.nc             1 = valid training pixel:
+                                                             land (lsm >= THRESHOLD),
+                                                             inside/touching the Germany
+                                                             border polygon, orog <= OROG_MAX_M
+  {var}/cerra_dm_{var}_{reg}{year}_lowres_values_in_highres_grid{coarse_res}.nc
+                                                             coarse values on the HR grid
+                                                             (0 off the coarse centers)
 
-Mask values: 1 where the data has a value, 0 where it is NaN (int8). Steady
-masks: 1 = in the loss, 0 = not, where the
-region (variables.py STEADY_REGIONS) is one of
-  ""/"germany"  land inside / touching the German border
-  "boxland"     all land of the box
-  "ger16"       land of the 16 x 16 deg box (2-18E, 43-59N; on ger32 the same
-                cells as boxland on ger16)
-always restricted to cells where the target has values.
+plus the "filled" variants (blocky: every HR cell of a coarse cell gets the coarse
+value), named ..._{year}{add_sfx}{reg}{high_res}.nc, ..._filled_mask{high_res}.nc and
+..._steady_mask{high_res}.nc under mask/ and {var}/.
 
-MODE "masks" (default) writes only masks. MODE "filled" also writes the blocky
-0.1 deg inputs of the filled (non-native) experiments: every 0.1 deg cell gets
-the value of the 2 deg cell it lies in, NaN where the 0.1 deg product has none
-(CERRA) -- {var}/cerra_dm_<var>_<year>_<reg>_lowres_values_2deg_filled_highres_grid_01deg.nc
-and {var}/era5_dm_... for ERA5 inputs.
+ERA5 inputs (ERA5_VARS, variables with an `era5` source in
+climatereconstructionai/variables.py, e.g. q850 / q700): the 2 deg product of
+input/slurm-scripts/pre_process_era5.py is block-filled the same way onto the
+HR grid of the region (taken from the static HR orography) and written as
 
-Files that exist are skipped; --overwrite (or OVERWRITE = True) rewrites them.
-Files are written to a temporary name and renamed, so an interrupted run never
-leaves a partial file that a rerun would skip.
+  {var}/era5_dm_{var}_{year}{reg}_lowres_values{coarse_res}_filled_highres_grid{high_res}.nc
+  mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc      (all ones)
 
-Run (patterns as in cerra_experiment_config.py; the SETTINGS block holds defaults):
+the names notebooks/cerra_experiment_config.py expects (ERA5_NC_TPL).
 
-    python3 notebooks/2a_grid_change_cerra_ger.py 'vpd-ger16-*' 'tp-ger16-startday-*'
-    python3 notebooks/2a_grid_change_cerra_ger.py --dry-run '*-ger32-*'
-    python3 notebooks/2a_grid_change_cerra_ger.py --mode filled --overwrite rzwc-ger16-daily-agg-boxland
+Mask convention: mask 0 = gridpoint to be infilled, 1 = value used for infilling;
+steady_mask 1 = gridpoint contributing to the training, 0 = ignored.
 
-Native inputs (*_nnfill.nc) are made by the make_native_inputs_<exp>.sh scripts
-that cerra_experiment_config.py writes; run those first, their masks are taken
-from the filled files.
+MODE = "masks" writes ONLY the mask files (no blocky data), for the variables
+in VAR_NAMES and ERA5_VARS, on the grids in MASK_GRIDS:
+  "high"   (0.1 deg, HIGH_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{high_res}.nc,
+           the steady masks mask/cerra_dm_{var}{reg}[_<region>]_steady_mask{high_res}.nc
+           (STEADY_REGIONS)
+           and mask/era5_dm_{var}_{year}{reg}_filled_mask{high_res}.nc -- targets,
+           static fields (orography: YEARS = 2005) and the inputs of the filled runs
+  "coarse" (2 deg, COARSE_RES): mask/cerra_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc
+           and mask/era5_dm_{var}_{year}{reg}_filled_mask{coarse_res}.nc -- the inputs
+           of the native / asymmetric runs (input_grid="native")
+The filled masks are all ones on the grid and time axis of the product; the
+steady masks carry the land / Germany / elevation selection.
+
+Edit the SETTINGS block below, then run:
+
+    python3 notebooks/2a_grid_change_cerra_ger.py
 """
 
 import argparse
@@ -71,6 +67,7 @@ import xarray as xr
 # =========================================================
 EXPERIMENTS = ["*-ger16-*", "*-ger32-*"]  # experiment names / wildcards of the config
 MODE = "masks"                  # "masks" or "filled" (masks + blocky 0.1 deg inputs)
+VARS = None                     # None: all variables; e.g. ["tp"]: only tp's files
 SPLITS = ("train", "val", "test")
 OVERWRITE = False               # False: skip files that exist
 DRY_RUN = False                 # only list what would be written
@@ -228,13 +225,37 @@ def experiment_tasks(key, cfg, years):
     return tasks
 
 
-def collect_tasks(patterns, mode, splits):
+def task_var(tk):
+    """variables.py key of a task's variable"""
+    return V.key_of(tk.short)
+
+
+def check_vars(variables):
+    """variables.py keys (ERA5 twins also by their CERRA key); ValueError otherwise."""
+    unknown = [v for v in variables if v not in V.VARIABLES]
+    if unknown:
+        raise ValueError(f"unknown variable(s) {unknown}: keys of "
+                         "climatereconstructionai/variables.py, e.g. tp, t2m, rzwc, orography")
+    return set(variables)
+
+
+def wanted(tk, variables):
+    if not variables:
+        return True
+    key = task_var(tk)
+    return key in variables or (key.endswith("_era5") and key[:-5] in variables)
+
+
+def collect_tasks(patterns, mode, splits, variables=None):
     configs = C.resolve_selection(list(patterns))
     years = C._years(*splits)
+    variables = check_vars(variables) if variables else None
     merged, conflicts = {}, []
     for key, cfg in configs.items():
         for tk in experiment_tasks(key, cfg, years):
             if tk.kind == "filled" and mode != "filled":
+                continue
+            if not wanted(tk, variables):
                 continue
             old = merged.get(tk.out)
             if old is None:
@@ -457,14 +478,17 @@ def needed_inputs(tk):
 
 
 def run(patterns, mode=MODE, splits=SPLITS, overwrite=OVERWRITE, dry_run=DRY_RUN,
-        isolate=ISOLATE):
+        isolate=ISOLATE, variables=VARS):
     global C, V
     if C is None:
         C = load_config()
         V = C._VARTAB
     if mode not in ("masks", "filled"):
         raise ValueError(f"mode must be 'masks' or 'filled', got {mode!r}")
-    tasks, configs = collect_tasks(patterns, mode, splits)
+    tasks, configs = collect_tasks(patterns, mode, splits, variables)
+    if variables and not tasks:
+        print(f"no files for {', '.join(variables)} in the selected experiments "
+              "(the variable is in none of them)")
     order = {"filled": 0, "mask": 1, "steady": 2}
     tasks.sort(key=lambda t: (order[t.kind], t.out))
     todo = [t for t in tasks if overwrite or not os.path.isfile(t.out)]
@@ -502,6 +526,9 @@ def main(argv=None):
     ap.add_argument("experiments", nargs="*", default=None,
                     help="experiment names / wildcards (default: EXPERIMENTS)")
     ap.add_argument("--mode", choices=("masks", "filled"), default=MODE)
+    ap.add_argument("--vars", default=",".join(VARS or []),
+                    help="only these variables, comma separated (keys of variables.py), "
+                         "e.g. --vars tp or --vars t2m,dewpoint (default: all)")
     ap.add_argument("--splits", default=",".join(SPLITS),
                     help="splits whose years are processed (default: train,val,test)")
     ap.add_argument("--overwrite", action="store_true", default=OVERWRITE,
@@ -511,7 +538,8 @@ def main(argv=None):
                     help="run in this process instead of one forked child per file")
     a = ap.parse_args(argv)
     run(a.experiments or EXPERIMENTS, mode=a.mode, splits=a.splits.split(","),
-        overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate)
+        overwrite=a.overwrite, dry_run=a.dry_run, isolate=not a.no_isolate,
+        variables=[v.strip() for v in a.vars.split(",") if v.strip()] or None)
 
 
 if __name__ == "__main__":
