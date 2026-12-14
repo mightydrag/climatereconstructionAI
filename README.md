@@ -132,6 +132,18 @@ An alternative built on [xsdba](https://xsdba.readthedocs.io) (the former `xclim
 
 The data loader can also apply an annually fitted EQM on the fly when loading inputs (`--qdm-input-file qdm_hist.npz` for `crai-train`/`crai-evaluate`). It applies the file to every loaded time step and only works on the grid of the loaded files, so pre-apply scenario QDMs (and fits on a coarser grid) with `apply` instead.
 
+### Paper-comparable evaluation metrics (Wang & Tian 2024)
+
+`crai-evaluate-paper-skill` computes the evaluation metrics used by Wang & Tian (2024, *Climate Dynamics* 62:9651–9672, doi:10.1007/s00382-024-07406-9) for their SRDRN-QDM downscaling study, so CRAI runs can be compared against that paper:
+
+- KGE (Kling–Gupta efficiency) and the two-sample Kolmogorov–Smirnov statistic (KSS), plus RMSE, per variable on the ensemble mean
+- RMSE / KGE / KSS stratified by observation percentile bins (1st, 33rd, 66th, 99th percentiles) to assess extremes
+- map correlation of the day-of-year climatology between output and ground truth
+- per-grid-cell Spearman rank correlation fields between all variable pairs (intervariable dependence), with the RMSE of the correlation-field differences
+- for SPEI variables: average drought intensity of events (SPEI ≤ −1) and the frequency of moderate / severe / extreme drought (SPEI in [−1.49, −1.0] / [−1.99, −1.5] / < −2.0)
+
+It reads the same evaluation outputs as the other skill scripts (`<eval-name>_ly<lead-year>_output.nc` / `_gt.nc`) and writes `paper_skill.json` and `paper_skill_maps.npz` into the evaluation directory. The metric functions live in `climatereconstructionai/utils/paper_metrics.py` and are NumPy-only.
+
 ### Execution
 
 Once installed, the package can be used as:

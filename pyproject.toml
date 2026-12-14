@@ -51,4 +51,5 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry.scripts]
 crai-evaluate = "climatereconstructionai.evaluate:evaluate"
+crai-evaluate-paper-skill = "climatereconstructionai.evaluate_paper_skill:evaluate_paper_skill"
 crai-train = "climatereconstructionai.train:train"
