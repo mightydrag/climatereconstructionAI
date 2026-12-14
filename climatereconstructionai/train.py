@@ -186,11 +186,19 @@ def train(arg_file=None):
 
     early_stop = early_stopping.early_stopping()
     loss_comp = get_loss.LossComputation(cfg.lambda_dict, train_stats)
+    # stored in the checkpoints only with --learned-loss-weights, so the
+    # (possibly large) loss-module weights don't bloat other runs
+    ckpt_loss_comp = loss_comp if getattr(cfg, "learned_loss_weights", False) else None
 
     # define optimizer and loss functions
-    optimizer = torch.optim.Adam(
-        filter(lambda p: p.requires_grad, model.parameters()), lr=lr
-    )
+    # with --learned-loss-weights the per-term log-variances of the loss are
+    # trained together with the model
+    if getattr(cfg, "learned_loss_weights", False):
+        optimizer_params = list(filter(lambda p: p.requires_grad, model.parameters()))
+        optimizer_params += list(loss_comp.parameters())
+    else:
+        optimizer_params = filter(lambda p: p.requires_grad, model.parameters())
+    optimizer = torch.optim.Adam(optimizer_params, lr=lr)
 
     if cfg.lr_scheduler_patience is not None:
         lr_scheduler = ReduceLROnPlateau(
@@ -203,7 +211,12 @@ def train(arg_file=None):
         ckpt_dict = load_ckpt(
             "{}/ckpt/{}.pth".format(cfg.snapshot_dir, cfg.resume_iter), cfg.device
         )
-        start_iter = load_model(ckpt_dict, model, optimizer)
+        start_iter = load_model(
+            ckpt_dict,
+            model,
+            optimizer,
+            loss_comp=ckpt_loss_comp,
+        )
 
         for param_group in optimizer.param_groups:
             param_group["lr"] = lr
@@ -239,6 +252,12 @@ def train(arg_file=None):
 
         if cfg.log_interval and n_iter % cfg.log_interval == 0:
             writer.update_scalars(train_loss, n_iter, "train")
+            if getattr(cfg, "learned_loss_weights", False):
+                writer.update_scalars(
+                    {f"logvar/{k}": v.item() for k, v in loss_comp.criterion.log_variances.items()},
+                    n_iter,
+                    "train",
+                )
 
             model.eval()
             val_losses = []
@@ -285,6 +304,7 @@ def train(arg_file=None):
                 "{:s}/ckpt/{:d}.pth".format(cfg.snapshot_dir, n_iter),
                 train_stats,
                 [(str(n_iter), n_iter, model, optimizer)],
+                loss_comp=ckpt_loss_comp,
             )
 
         if n_iter in final_models:
@@ -307,9 +327,15 @@ def train(arg_file=None):
         "{:s}/ckpt/best.pth".format(cfg.snapshot_dir),
         train_stats,
         [(str(n_iter), n_iter, best_model, optimizer)],
+        loss_comp=ckpt_loss_comp,
     )
 
-    save_ckpt("{:s}/ckpt/final.pth".format(cfg.snapshot_dir), train_stats, savelist)
+    save_ckpt(
+        "{:s}/ckpt/final.pth".format(cfg.snapshot_dir),
+        train_stats,
+        savelist,
+        loss_comp=ckpt_loss_comp,
+    )
 
     # run final validation over n_iters_val
     if cfg.val_metrics is not None:

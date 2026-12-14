@@ -1194,6 +1194,14 @@ def set_train_args(arg_file=None):
         "Overrides the loss_criterion pre-setting",
     )
     arg_parser.add_argument(
+        "--learned-loss-weights",
+        action="store_true",
+        help="Learn a per-term log-variance s_i for every active loss term and minimize "
+        "sum(exp(-s_i) * lambda_i * L_i + s_i) (Kendall & Gal 2017 uncertainty weighting). "
+        "The log-variances are trained together with the model and stored in the checkpoint. "
+        "At initialisation (s_i = 0) this reduces to the fixed-lambda total.",
+    )
+    arg_parser.add_argument(
         "--precip-loss-alpha",
         type=float,
         default=1.0,

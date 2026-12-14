@@ -206,3 +206,74 @@ def test_set_lambdas_new_presets():
         cfg.set_lambdas()
         assert set(cfg.lambda_dict.keys()) == keys
         assert all(v > 0 for v in cfg.lambda_dict.values())
+
+
+def _setup_learned_weights_cfg(learned):
+    cfg.device = torch.device("cpu")
+    cfg.data_types = ["2tmax", "2tmin"]
+    cfg.out_channels = 2
+    cfg.recurrent_steps = 0
+    cfg.gt_channels = [0, 1]
+    cfg.target_aggregation = "none"
+    cfg.lambda_dict = {"valid": 2.0}
+    cfg.learned_loss_weights = learned
+
+
+def _make_loss_io(batch=2, channels=2, h=6, w=8, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    output = torch.randn(batch, 1, channels, h, w, generator=g)
+    gt = torch.randn(batch, 1, channels, h, w, generator=g)
+    mask = torch.ones(batch, 1, channels, h, w)
+    return mask, None, output, gt
+
+
+def test_learned_loss_weights_reduce_to_fixed_lambda_at_init():
+    from climatereconstructionai.loss.get_loss import LossComputation
+
+    mask, loss_mask, output, gt = _make_loss_io()
+
+    _setup_learned_weights_cfg(learned=False)
+    fixed = LossComputation(dict(cfg.lambda_dict))(mask, loss_mask, output, gt)
+
+    _setup_learned_weights_cfg(learned=True)
+    learned = LossComputation(dict(cfg.lambda_dict))
+    assert "valid" in learned.criterion.log_variances
+    assert learned.criterion.log_variances["valid"].requires_grad
+    out = learned(mask, loss_mask, output, gt)
+
+    # s_i = 0 at init: exp(0) * lambda * L + 0 == fixed-lambda total
+    assert torch.allclose(out["total"], fixed["total"])
+    assert out["valid"] == fixed["valid"]
+
+
+def test_learned_loss_weights_formula_and_gradient():
+    import math
+
+    from climatereconstructionai.loss.get_loss import LossComputation
+
+    mask, loss_mask, output, gt = _make_loss_io()
+
+    _setup_learned_weights_cfg(learned=False)
+    fixed = LossComputation(dict(cfg.lambda_dict))(mask, loss_mask, output, gt)
+
+    _setup_learned_weights_cfg(learned=True)
+    learned = LossComputation(dict(cfg.lambda_dict))
+    with torch.no_grad():
+        learned.criterion.log_variances["valid"].fill_(1.0)
+    out = learned(mask, loss_mask, output, gt)
+
+    expected = math.exp(-1.0) * fixed["valid"] + 1.0
+    assert abs(out["total"].item() - expected) < 1e-6
+    assert abs(out["valid"] - expected) < 1e-6
+
+    out["total"].backward()
+    assert learned.criterion.log_variances["valid"].grad is not None
+
+
+def test_fixed_lambda_loss_has_no_trainable_weights():
+    from climatereconstructionai.loss.get_loss import LossComputation
+
+    _setup_learned_weights_cfg(learned=False)
+    loss_comp = LossComputation(dict(cfg.lambda_dict))
+    assert not hasattr(loss_comp.criterion, "log_variances")
+    assert len(list(loss_comp.parameters())) == 0
