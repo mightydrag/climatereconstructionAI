@@ -570,6 +570,11 @@ def parse_args() -> argparse.Namespace:
                         "1/cos(mean latitude of the valid cells), stretching "
                         "the y axis so mid-latitude domains are not squeezed; "
                         "'equal' or a float for a fixed aspect")
+    p.add_argument("--figures-pdf", default="1",
+                   help="1 (default): after all figures are written, combine "
+                        "every <tag>_*.png in the output dir into "
+                        "<tag>_figures.pdf (one page per figure, sorted by "
+                        "name); 0 disables")
     return p.parse_args()
 
 
@@ -4090,7 +4095,23 @@ def main() -> None:
         print(f"WARNING: --map-thresholds keys without a matching map: "
               f"{sorted(unknown)}")
 
-    print("All figures written.")
+    # ---- collect all written figures into one PDF -------------------------
+    pngs = sorted(out_dir.glob(f"{tag}_*.png")) if str(args.figures_pdf) == "1" else []
+    if pngs:
+        from matplotlib.backends.backend_pdf import PdfPages
+        pdf_path = out_dir / f"{tag}_figures.pdf"
+        with PdfPages(pdf_path) as pdf:
+            for png in pngs:
+                img = plt.imread(png)
+                fig = plt.figure(figsize=(11, 8.5))
+                ax = fig.add_axes([0, 0, 1, 1])
+                ax.imshow(img)
+                ax.axis("off")
+                ax.set_title(png.name, fontsize=9)
+                pdf.savefig(fig)
+                plt.close(fig)
+        print(f"All figures written. Combined PDF: {pdf_path} "
+              f"({len(pngs)} pages)")
 
 
 def run_climate_mode(argv) -> None:
