@@ -289,6 +289,7 @@ VAR_FILE_DEFAULTS = {
     "orography":         "orog",
     "land_sea_mask":     "lsm",
     "tp":                "tp",
+    "tp_startday":       "tp_startday",
     "relative_humidity": "2r",
     "surface_pressure":  "sp",
     "wind_speed":        "10si",
@@ -1750,7 +1751,13 @@ PRECIP_VARS = {"tp", "pr", "precip", "precipitation", "rr", "tot_prec",
 
 
 def is_precip(*names):
-    return any(str(n).lower() in PRECIP_VARS for n in names if n)
+    for n in names:
+        if not n:
+            continue
+        n = str(n).lower()
+        if n in PRECIP_VARS or any(n.startswith(p + "_") for p in PRECIP_VARS):
+            return True
+    return False
 
 
 def is_spei(*names):
