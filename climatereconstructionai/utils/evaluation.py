@@ -306,6 +306,15 @@ def get_batch_size(parameters, n_samples, image_sizes):
     return int(np.ceil(n_samples / partitions))
 
 
+def eval_batch_size(parameters, n_samples, image_sizes):
+    # Evaluate sample by sample unless batching was explicitly requested
+    # (--partitions > 1 or --maxmem): samples are independent, so batch size 1
+    # is exact and keeps each forward pass small enough to fit the GPU.
+    if cfg.maxmem is not None or cfg.partitions > 1:
+        return get_batch_size(parameters, n_samples, image_sizes)
+    return 1
+
+
 def _model_forward(model, image, mask):
     """Forward pass that splits the time axis on CUDA OOM.
 

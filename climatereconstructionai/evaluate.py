@@ -7,7 +7,7 @@ from .model.asymmetric_net import AsymmetricNet
 from .model.paper_unet import PaperUNet
 from .utils.evaluation import (
     infill,
-    get_batch_size,
+    eval_batch_size,
     get_xr_dss,
 )
 from .utils.io import load_ckpt, load_model
@@ -220,7 +220,7 @@ def evaluate(arg_file=None, prog_func=None):
             if "cuda" in str(cfg.device):
                 torch.cuda.empty_cache()
             model.eval()
-            batch_size = get_batch_size(model.parameters(), n_samples, image_sizes)
+            batch_size = eval_batch_size(model.parameters(), n_samples, image_sizes)
             iterator_val = iter(
                 DataLoader(
                     dataset_val,
