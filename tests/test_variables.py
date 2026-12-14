@@ -197,7 +197,10 @@ def test_experiment_config_default_is_the_working_set(monkeypatch):
     main = {"vpd-ger16-daily-joint-asym-q-vpdloss-boxland-era5",
             "t2m-td-ger16-daily-joint-asym-q-vpdloss-boxland-era5",
             "tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5",
-            "rzwc-ger16-daily-aggtd-asym-boxland-era5"}
+            "rzwc-ger16-daily-aggtd-asym-boxland-era5",
+            "vpd-ger16-daily-joint-asym-largescale-vpdloss-boxland-era5",
+            "vpd-ger16-daily-joint-asym-cordex-vpdloss-boxland-era5",
+            "vpd-ger16-daily-joint-asym-drivers-vpdloss-boxland-era5"}
     assert set(ns["EXPERIMENTS"]) == main | {f"{k}-smoke" for k in main}
 
 

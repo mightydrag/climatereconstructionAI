@@ -553,6 +553,28 @@ TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
 
+# Literature predictor sets for the same three targets (ablations of the
+# working-set inputs VPD_INPUTS_Q): 1) DeepSD-style large-scale only -- upper-air,
+# mslp and 10 m wind, no near-surface fields; 2) the CORDEX ML benchmark block
+# (near-surface + upper-air + humidity aloft) with local monthly standardisation
+# as in Rossby-UNet; 3) the repo's near-surface DRIVERS baseline. Same box,
+# model, constraints and loss as the working-set VPD run.
+VPD_LIT_LARGESCALE = UPPER_AIR_PR + ["u", "v"]
+VPD_LIT_CORDEX = list(dict.fromkeys(DRIVERS + UPPER_AIR_PR + UPPER_ATMO_Q))
+add(f"vpd-{VPD_BOX}-daily-joint-asym-largescale-vpdloss-boxland",
+    exp(VPD_TARGETS, VPD_LIT_LARGESCALE, box=VPD_BOX, method="l1", window=(1, 1),
+        steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    era5="only")
+add(f"vpd-{VPD_BOX}-daily-joint-asym-cordex-vpdloss-boxland",
+    exp(VPD_TARGETS, VPD_LIT_CORDEX, box=VPD_BOX, method="l1", window=(1, 1),
+        steady_region="boxland", local_norm="monthly",
+        **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    era5="only")
+add(f"vpd-{VPD_BOX}-daily-joint-asym-drivers-vpdloss-boxland",
+    exp(VPD_TARGETS, DRIVERS, box=VPD_BOX, method="l1", window=(1, 1),
+        steady_region="boxland", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS),
+    era5="only")
+
 
 # -----------------------------------------------------------------------------
 # 3.2 Precipitation
