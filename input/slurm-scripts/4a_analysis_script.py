@@ -57,8 +57,25 @@ SEASONAL (--seasonal): pooled verification statistics per meteorological
   and the FGC use the points where NN, reference and coarse input are all
   valid (as the main FGC). 4a_slurm_evaluation.sh always passes --seasonal.
 
+PAPER METRICS (--paper-metrics 1, default): additionally computes the metrics
+of Wang & Tian (2024, doi:10.1007/s00382-024-07406-9) for comparison with that
+paper: pooled KGE / KSS / RMSE, RMSE/KGE/KSS stratified by observation
+percentile bins (--paper-percentiles, default 1,33,66,99), a per-cell KGE map,
+the map correlation of the day-of-year climatology between NN and reference,
+and for SPEI variables the per-cell drought intensity (SPEI <= -1 events) and
+moderate/severe/extreme drought-category frequencies. Results are printed,
+written into <var>_stats_<y0>-<y1>.txt and <var>_paper_metrics.json, and the
+KGE / drought maps into <var>_maps_<y0>-<y1>.nc and *.png.
+
+MAP DISPLAY: --map-zoom valid (default) crops every map panel to the bounding
+box of the non-NaN cells (regions removed by the steady mask no longer shrink
+the plotted region), and --map-aspect auto (default) sets the y/x aspect to
+1/cos(mean latitude of the valid cells) so mid-latitude domains are not
+squeezed vertically.
+
 Outputs (into --output-dir):
-  <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt, *.png
+  <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt,
+  <var>_paper_metrics.json, *.png
 
 POINT / AREA STATISTICS (default: Hamburg at 53.5511N/9.9937E,
 see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
@@ -177,6 +194,85 @@ matplotlib.use("Agg")  # headless: MUST come before pyplot import on compute nod
 import matplotlib.pyplot as plt
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
+
+# Wang & Tian (2024, doi:10.1007/s00382-024-07406-9) paper-comparable metrics
+# (PR #147), loaded directly from the repo file so the compute node does not
+# have to import the whole package (torch) just for these NumPy functions.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+pm = None
+try:
+    _pm_spec = importlib.util.spec_from_file_location(
+        "paper_metrics",
+        REPO_ROOT / "climatereconstructionai" / "utils" / "paper_metrics.py")
+    pm = importlib.util.module_from_spec(_pm_spec)
+    _pm_spec.loader.exec_module(pm)
+except Exception as exc:
+    print(f"WARNING: could not load paper_metrics ({exc}); "
+          "--paper-metrics output will be skipped")
+
+DROUGHT_METRIC_NAMES = (
+    ["intensity_nn", "intensity_ref"]
+    + [f"freq_{c}_{s}" for s in ("nn", "ref")
+       for c in ("moderate", "severe", "extreme")]
+)
+
+# One-line "what this metric says" footnotes for the figures (map_and_hist keys
+# and the standalone figures); metric_note() falls back to a generic text.
+METRIC_DESCRIPTIONS = {
+    "mse": "MSE per cell: average squared NN-reference error; dominated by large errors, 0 = perfect.",
+    "bias": "Mean error per cell: positive = NN too high, negative = too low; 0 = unbiased.",
+    "rmse": "RMSE per cell: typical error magnitude in variable units; 0 = perfect.",
+    "ubrmse": "Unbiased RMSE per cell: RMSE after removing the mean bias, i.e. the pure random error.",
+    "correlation": "Pearson correlation per cell: 1 = perfect co-variation in time, 0 = none, -1 = inverted.",
+    "r2": "R2 per cell (squared Pearson correlation): share of the reference variance co-explained.",
+    "spearman": "Spearman rank correlation per cell: strength of monotone agreement, robust to outliers.",
+    "kge": "KGE per cell (Wang & Tian 2024): 1 = perfect match of correlation, variability and bias combined.",
+    "explained_variance": "Explained variance per cell: 1 = perfect, 0 = no better than predicting the mean.",
+    "variance_ratio": "Variance ratio (NN / reference) per cell: 1 = correct variability, >1 = too variable.",
+    "fraction_gap_closed": "FGC per cell vs the coarse input: 1 = full gap closed, 0 = no gain, <0 = worse than coarse.",
+    "error_quantiles_hist": "Distribution across cells of per-cell error quantiles: where typical-to-extreme errors sit.",
+    "roc": "ROC curves for exceeding reference quantiles: closer to the top-left corner = better event detection (AUC/ROCSS/PSS in the stats file).",
+    "qq": "Q-Q plot of pooled NN vs reference values: points on the 1:1 line = matching distributions.",
+    "seasonal": "Pooled verification metrics per season: how the NN skill varies across the year (JJA highlighted).",
+    "fgc_metrics": "Fraction of gap closed per metric vs the coarse input: 1 = gap fully closed for that metric.",
+    "value_distribution": "Histograms and CDF of pooled NN and reference values: overlap = matching distribution.",
+    "value_summary": "Pooled metrics per year (diamonds) against the multi-year mean: year-to-year consistency.",
+    "reliability": "Reliability diagram of exceedance probabilities: close to the diagonal = well calibrated.",
+    "timeseries": "Area-mean NN vs reference time series and their error over time.",
+}
+
+
+def metric_note(fname):
+    """Short description of what the figure `fname` shows."""
+    if fname in METRIC_DESCRIPTIONS:
+        return METRIC_DESCRIPTIONS[fname]
+    if fname.startswith("q") and fname[1:].isdigit():
+        return (f"Per-cell q{int(fname[1:]):02d} of the error (NN - reference): "
+                "the error level exceeded only 1-q of the time; near 0 = small errors.")
+    if fname.startswith("pct_bias_"):
+        return ("Percentile bias per cell (P_q(NN) - P_q(reference)): "
+                "0 = the q-th percentile of the distribution matches exactly.")
+    if fname.startswith("rocss_"):
+        return ("ROCSS per cell for events above the reference quantile: "
+                "1 = perfect detection, 0 = no skill.")
+    if fname.startswith("wet_freq_change_rel"):
+        return "Relative change in wet-day frequency (NN vs reference) in %: 0 = unchanged."
+    if fname.startswith("wet_freq_change"):
+        return "Change in wet-day frequency (NN minus reference) in percentage points: 0 = unchanged."
+    if fname.startswith("rocss_wet"):
+        return "ROCSS per cell for wet-day occurrence: 1 = perfect, 0 = no skill."
+    if fname.startswith("drought_intensity"):
+        return ("Mean SPEI of drought months (SPEI <= -1) per cell: more negative = stronger drought "
+                "(Wang & Tian 2024).")
+    if fname.startswith("drought_freq"):
+        cat = fname.split("_")[2]
+        return (f"Fraction of months in the {cat} drought category per cell "
+                f"(Wang & Tian 2024): higher = more frequent {cat} drought.")
+    if fname.endswith("_anomaly"):
+        base = fname[: -len("_anomaly")]
+        base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
+        return metric_note(base) + " Computed after removing the day-of-year climatology."
+    return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
 
 
 # ------------------------------------------------------------------
@@ -453,6 +549,32 @@ def parse_args() -> argparse.Namespace:
                         "'both': keep the continuous map and add *_thr.png")
     p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
                    help="Two colours 'below,above' for the threshold maps")
+    # --- Wang & Tian (2024) paper-comparable metrics ---------------------
+    p.add_argument("--paper-metrics", default="1",
+                   help="1 (default): also compute KGE, KSS, percentile-binned "
+                        "RMSE/KGE/KSS, the map correlation of the day-of-year "
+                        "climatology and (for SPEI variables) drought intensity "
+                        "and category frequencies (written to "
+                        "<tag>_paper_metrics.json); 0 disables")
+    p.add_argument("--paper-percentiles", default="1,33,66,99",
+                   help="Observation-percentile bin edges for the binned "
+                        "RMSE/KGE/KSS (comma-separated)")
+    # --- map display ------------------------------------------------------
+    p.add_argument("--map-zoom", choices=("valid", "none"), default="valid",
+                   help="'valid' (default): crop each map to the bounding box "
+                        "of the non-NaN cells (the steady-masked-out regions "
+                        "are excluded, so e.g. Germany fills the panel); "
+                        "'none': keep the full grid extent")
+    p.add_argument("--map-aspect", default="auto",
+                   help="Map aspect (y-unit per x-unit). 'auto' (default): "
+                        "1/cos(mean latitude of the valid cells), stretching "
+                        "the y axis so mid-latitude domains are not squeezed; "
+                        "'equal' or a float for a fixed aspect")
+    p.add_argument("--figures-pdf", default="1",
+                   help="1 (default): after all figures are written, combine "
+                        "every <tag>_*.png in the output dir into "
+                        "<tag>_figures.pdf (one page per figure, sorted by "
+                        "name); 0 disables")
     return p.parse_args()
 
 
@@ -1631,6 +1753,21 @@ def is_precip(*names):
     return any(str(n).lower() in PRECIP_VARS for n in names if n)
 
 
+def is_spei(*names):
+    return any("spei" in str(n).lower() for n in names if n)
+
+
+def cell_drought_stats(nn, ref):
+    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
+    mean intensity of drought events (SPEI <= -1) and the frequency of the
+    moderate / severe / extreme categories, for NN and reference."""
+    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
+    for series, suffix in ((nn, "nn"), (ref, "ref")):
+        for name, f in pm.drought_category_frequency(series).items():
+            out.append(float(f))
+    return np.array(out, dtype="float64")
+
+
 def resolve_wet_threshold(spec, var, var_file, unit):
     """Wet-day threshold in the file unit, or None when disabled.
     'auto' -> 1 mm/day for precipitation variables only."""
@@ -2039,6 +2176,8 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             ax.set_title(f"Reliability, {tag}")
             ax.legend(title="threshold")
             fig.tight_layout()
+            fig.text(0.99, 0.005, METRIC_DESCRIPTIONS["reliability"], ha="right",
+                     va="bottom", fontsize=7.5, style="italic", color="0.35")
             fig.savefig(out_dir / f"{tag}_reliability.png", dpi=150)
             plt.close(fig)
 
@@ -2261,6 +2400,10 @@ def main() -> None:
     fgc_mom_maps = []  # per-year moment sums for the multi-year bias/var FGC
     rank_maps = []  # per-year cell_rank_stats (dim 'metric')
     q_maps = {q: [] for q in error_quantiles}
+    kge_maps = []  # per-year per-cell KGE (Wang & Tian 2024)
+    drought_maps = []  # per-year per-cell SPEI drought stats (dim 'metric')
+    paper_nn_parts, paper_ref_parts = [], []  # full-year pooled samples
+    spei_on = pm is not None and is_spei(var, var_file)
     nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
     sum_err = 0.0
     sum_sq = 0.0
@@ -2308,6 +2451,20 @@ def main() -> None:
         corr_y = (nn_anom * ref_anom).mean("time") / (
             nn_anom.std("time") * ref_anom.std("time")
         )
+
+        # per-cell KGE (Wang & Tian 2024): 1 - sqrt((r-1)^2+(a-1)^2+(b-1)^2);
+        # undefined where the reference has no variance or a ~0 mean
+        # (e.g. temperature in degC), like the EV / variance-ratio maps
+        nn_std_y = nn.std("time")
+        ref_std_y = ref.std("time")
+        nn_mean_y = nn.mean("time")
+        ref_mean_y = ref.mean("time")
+        kge_y = xr.where(
+            (ref_std_y > 1e-12) & (np.abs(ref_mean_y) > 1e-12),
+            1 - np.sqrt((corr_y - 1) ** 2
+                        + (nn_std_y / ref_std_y - 1) ** 2
+                        + (nn_mean_y / ref_mean_y - 1) ** 2),
+            np.nan)
 
         # distribution matching: variance ratio and fraction of gap closed
         # (gap = MAE of the coarse input around the ref; without coarse input
@@ -2366,6 +2523,17 @@ def main() -> None:
             dask_gufunc_kwargs={"output_sizes": {"metric": len(rank_names)}},
         ).assign_coords(metric=rank_names)
 
+        # per-cell drought characteristics for SPEI variables (Wang & Tian 2024)
+        drought_y = None
+        if spei_on:
+            drought_y = xr.apply_ufunc(
+                cell_drought_stats, nn.chunk({"time": -1}), ref.chunk({"time": -1}),
+                input_core_dims=[["time"], ["time"]],
+                output_core_dims=[["metric"]],
+                dask="parallelized", output_dtypes=[np.float64],
+                dask_gufunc_kwargs={"output_sizes": {"metric": len(DROUGHT_METRIC_NAMES)}},
+            ).assign_coords(metric=DROUGHT_METRIC_NAMES)
+
         err_q = err.isel(time=slice(None, None, args.quantile_stride))
         q_y = {}
         for q in error_quantiles:
@@ -2388,6 +2556,9 @@ def main() -> None:
             "mse": mse_y,
             "ev": ev_y,
             "corr": corr_y,
+            "kge": kge_y,
+            "nn_full": nn,
+            "ref_full": ref,
             "var_ratio": var_ratio_y,
             "fgc": fgc_y,
             "fgc_num": fgc_num_y,
@@ -2398,6 +2569,7 @@ def main() -> None:
             **({f"fgcm_{k}": v for k, v in fgc_mom_y.items()}
                if fgc_mom_y is not None else {}),
             "rank_stats": rank_y,
+            **({"drought_stats": drought_y} if drought_y is not None else {}),
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
             "sse": sse,
@@ -2438,15 +2610,16 @@ def main() -> None:
         # time axes and fails for cftime (object) axes, e.g. calendar
         # "noleap" (AttributeError: 'IndexVariable' object has no
         # attribute 'dayofyear'). .dt.dayofyear supports both.
-        if deseasonalize:
-            doy = ref["time"].dt.dayofyear
-            stats_members["doy_sum_ref"] = ref.groupby(doy).sum()
-            stats_members["doy_cnt_ref"] = ref.groupby(doy).count()
-            stats_members["doy_sum_nn"] = nn.groupby(doy).sum()
-            stats_members["doy_cnt_nn"] = nn.groupby(doy).count()
-            if coarse is not None:
-                stats_members["doy_sum_coarse"] = coarse.groupby(doy).sum()
-                stats_members["doy_cnt_coarse"] = coarse.groupby(doy).count()
+        # day-of-year sums: always for NN/reference (needed for the map
+        # correlation of the DOY climatology), coarse only when deseasonalizing
+        doy = ref["time"].dt.dayofyear
+        stats_members["doy_sum_ref"] = ref.groupby(doy).sum()
+        stats_members["doy_cnt_ref"] = ref.groupby(doy).count()
+        stats_members["doy_sum_nn"] = nn.groupby(doy).sum()
+        stats_members["doy_cnt_nn"] = nn.groupby(doy).count()
+        if deseasonalize and coarse is not None:
+            stats_members["doy_sum_coarse"] = coarse.groupby(doy).sum()
+            stats_members["doy_cnt_coarse"] = coarse.groupby(doy).count()
 
         if fgc_mom_y is not None:
             stats_members.update({f"fgc_mom_{k}": v
@@ -2517,6 +2690,11 @@ def main() -> None:
                                  for k in stats.variables
                                  if k.startswith("fgc_mom_")})
         rank_maps.append(stats["rank_stats"])
+        kge_maps.append(stats["kge"])
+        if "drought_stats" in stats.variables:
+            drought_maps.append(stats["drought_stats"])
+        paper_nn_parts.append(stats["nn_full"].values.ravel().astype("float64"))
+        paper_ref_parts.append(stats["ref_full"].values.ravel().astype("float64"))
         for q in error_quantiles:
             q_maps[q].append(stats[f"q{int(q * 100)}"])
         sum_err += float(stats["se"])
@@ -2543,12 +2721,11 @@ def main() -> None:
             pt_ref_mean.append(stats["pt_ref_mean"])
         print(f"    valid points: {int(stats['cnt'])}")
 
-        if deseasonalize:
-            for k in doy_acc:
-                if k not in stats:
-                    continue
-                v = stats[k].astype("float64")
-                doy_acc[k] = v if doy_acc[k] is None else doy_acc[k] + v
+        for k in doy_acc:
+            if k not in stats:
+                continue
+            v = stats[k].astype("float64")
+            doy_acc[k] = v if doy_acc[k] is None else doy_acc[k] + v
         if args.seasonal:
             for k in SEASONAL_KEYS:
                 if k not in stats:
@@ -2666,6 +2843,49 @@ def main() -> None:
         wet_rel_map = xr.where(wet_ref_map > 0,
                                100 * (wet_nn_map / wet_ref_map - 1), np.nan)
         rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+
+    # ---- Wang & Tian (2024) paper-comparable metrics ----------------------
+    kge_map = mean_over_years(kge_maps) if kge_maps else None
+    drought_mean = mean_over_years(drought_maps) if drought_maps else None
+    paper = {}
+    if pm is not None and str(args.paper_metrics) == "1":
+        nn_paper = np.concatenate(paper_nn_parts)
+        ref_paper = np.concatenate(paper_ref_parts)
+        paper["rmse"] = pm.rmse(nn_paper, ref_paper)
+        paper["kge"] = pm.kge(nn_paper, ref_paper)
+        paper["kss"] = pm.ks_statistic(nn_paper, ref_paper)
+        paper["kge_map_mean"] = (float(kge_map.mean()) if kge_map is not None
+                                 else float("nan"))
+        pcts = tuple(float(x) for x in args.paper_percentiles.split(",")
+                     if x.strip())
+        if pcts and kge_map is not None:
+            lat_n, lon_n = detect_spatial_names(kge_map)
+            ngrid = kge_map.sizes[lat_n] * kge_map.sizes[lon_n]
+            shape = (-1, kge_map.sizes[lat_n], kge_map.sizes[lon_n])
+            binned = pm.percentile_binned_skill(
+                nn_paper[: ngrid * (nn_paper.size // ngrid)].reshape(shape),
+                ref_paper[: ngrid * (ref_paper.size // ngrid)].reshape(shape),
+                percentiles=pcts)
+            paper["percentile_bins"] = binned
+        if doy_acc["doy_sum_nn"] is not None and doy_acc["doy_sum_ref"] is not None:
+            clim_nn = doy_acc["doy_sum_nn"] / doy_acc["doy_cnt_nn"]
+            clim_ref = doy_acc["doy_sum_ref"] / doy_acc["doy_cnt_ref"]
+            doy_dim = clim_nn.dims[0]
+            corrs = [pm.map_correlation(clim_nn.isel({doy_dim: d}),
+                                        clim_ref.isel({doy_dim: d}))
+                     for d in range(clim_nn.sizes[doy_dim])]
+            paper["map_correlation_doy_climatology"] = float(np.nanmean(corrs))
+        if drought_mean is not None:
+            for m in DROUGHT_METRIC_NAMES:
+                paper[f"drought_{m}"] = float(drought_mean.sel(metric=m, drop=True).mean())
+        print("\nWang & Tian (2024) paper metrics (pooled over all years/cells):")
+        for k, v in paper.items():
+            if k == "percentile_bins":
+                for b, mv in v.items():
+                    print(f"  {b:<10s} RMSE={mv['rmse']:.4f} KGE={mv['kge']:.4f} "
+                          f"KSS={mv['kss']:.4f} (n={mv['n']})")
+            else:
+                print(f"  {k}: {v:.6f}" if isinstance(v, float) else f"  {k}: {v}")
 
     # ---------------- scalar stats (raw fields) --------------------------
     bias_scalar = sum_err / n_total
@@ -3124,6 +3344,9 @@ def main() -> None:
         "fraction_gap_closed_varratio": fgc_vr_map,
         **{f"error_q{int(q * 100):02d}": q_maps_mean[q] for q in error_quantiles},
         "spearman": spearman_map,
+        **({"kge": kge_map} if kge_map is not None else {}),
+        **({f"drought_{m}": drought_mean.sel(metric=m, drop=True)
+            for m in DROUGHT_METRIC_NAMES} if drought_mean is not None else {}),
         "ref_mean": ref_mean_map,
         **{f"pct_bias_{qlabel(q)}": pct_maps[q] for q in pct_qs},
         **{f"pct_bias_abs_{qlabel(q)}": pct_abs_maps[q] for q in pct_qs},
@@ -3150,6 +3373,12 @@ def main() -> None:
     nc_path = out_dir / f"{tag}_maps.nc"
     maps_ds.to_netcdf(nc_path)
     print(f"Maps written to {nc_path}")
+
+    if paper:
+        paper_path = out_dir / f"{tag}_paper_metrics.json"
+        with paper_path.open("w") as f:
+            json.dump(paper, f, indent=2)
+        print(f"Paper metrics written to {paper_path}")
 
     stats_path = out_dir / f"{tag}_stats.txt"
     with stats_path.open("w") as f:
@@ -3214,6 +3443,18 @@ def main() -> None:
                         f.write(f"  {label:<12s} {pooled:.6f}\n")
                 else:
                     f.write(f"  {label:<12s} {pooled:.6f}\n")
+        if paper:
+            f.write("\nWang & Tian (2024, doi:10.1007/s00382-024-07406-9) "
+                    "paper metrics (pooled over all years/cells):\n")
+            for k, v in paper.items():
+                if k == "percentile_bins":
+                    f.write("  percentile bins (RMSE / KGE / KSS):\n")
+                    for b, mv in v.items():
+                        f.write(f"    {b:<10s} RMSE={mv['rmse']:.6f} "
+                                f"KGE={mv['kge']:.6f} KSS={mv['kss']:.6f} "
+                                f"(n={mv['n']})\n")
+                else:
+                    f.write(f"  {k}: {v}\n")
         f.write("\nVALUE-style metrics (pooled samples | mean of grid cells):\n")
         f.write(f"  Spearman correlation:        {spearman_scalar:.6f} | "
                 f"{float(spearman_map.mean()):.6f}\n")
@@ -3311,6 +3552,11 @@ def main() -> None:
     def with_meta(title):
         return f"{title}\n{meta_line}"
 
+    def fig_note(fig, text):
+        """Short 'what this figure says' footer on every plot."""
+        fig.text(0.99, 0.005, text, ha="right", va="bottom", fontsize=7.5,
+                 style="italic", color="0.35")
+
     from matplotlib.colors import BoundaryNorm, ListedColormap
 
     used_thr_keys = set()
@@ -3322,21 +3568,46 @@ def main() -> None:
         if not binary:
             da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
                     cbar_kwargs={"label": unit_label})
-            return ""
-        thr, use_abs = map_thresholds[key]
-        val = np.abs(da) if use_abs else da
-        above = xr.where(val.notnull(), (val >= thr).astype("float64"), np.nan)
-        im = above.plot(ax=ax, cmap=ListedColormap(thr_colors),
-                        norm=BoundaryNorm([-0.5, 0.5, 1.5], 2),
-                        add_colorbar=False)
-        lab = f"|{unit_label}|" if use_abs else unit_label
-        cb = plt.colorbar(im, ax=ax, ticks=[0, 1])
-        cb.ax.set_yticklabels([f"< {thr:g}", f"\u2265 {thr:g}"])
-        cb.set_label(lab)
-        n_valid = int(above.notnull().sum())
-        frac = float(above.sum()) / n_valid if n_valid else np.nan
-        return (f"\n{100 * frac:.1f} % of cells with "
-                f"{'|value|' if use_abs else 'value'} \u2265 {thr:g}")
+            extra = ""
+        else:
+            thr, use_abs = map_thresholds[key]
+            val = np.abs(da) if use_abs else da
+            above = xr.where(val.notnull(), (val >= thr).astype("float64"), np.nan)
+            im = above.plot(ax=ax, cmap=ListedColormap(thr_colors),
+                            norm=BoundaryNorm([-0.5, 0.5, 1.5], 2),
+                            add_colorbar=False)
+            lab = f"|{unit_label}|" if use_abs else unit_label
+            cb = plt.colorbar(im, ax=ax, ticks=[0, 1])
+            cb.ax.set_yticklabels([f"< {thr:g}", f"\u2265 {thr:g}"])
+            cb.set_label(lab)
+            n_valid = int(above.notnull().sum())
+            frac = float(above.sum()) / n_valid if n_valid else np.nan
+            extra = (f"\n{100 * frac:.1f} % of cells with "
+                     f"{'|value|' if use_abs else 'value'} \u2265 {thr:g}")
+        # crop the panel to the valid (non-NaN, i.e. not steady-masked) cells
+        # so the region of interest fills the map, and stretch the y axis by
+        # 1/cos(mean latitude) so mid-latitude domains are not squeezed
+        if args.map_zoom == "valid" and da.notnull().any():
+            lat_name, lon_name = detect_spatial_names(da)
+            lat_vals = da[lat_name].values
+            lon_vals = da[lon_name].values
+            lat_any = da.notnull().any(dim=lon_name).values
+            lon_any = da.notnull().any(dim=lat_name).values
+            if lat_any.any() and lon_any.any():
+                lat_sel = lat_vals[lat_any]
+                lon_sel = lon_vals[lon_any]
+                pad_lat = 0.02 * max(float(lat_sel.max() - lat_sel.min()), 0.5)
+                pad_lon = 0.02 * max(float(lon_sel.max() - lon_sel.min()), 0.5)
+                ax.set_xlim(float(lon_sel.min()) - pad_lon,
+                            float(lon_sel.max()) + pad_lon)
+                ax.set_ylim(float(lat_sel.min()) - pad_lat,
+                            float(lat_sel.max()) + pad_lat)
+                mean_lat = float(np.mean(lat_sel))
+                if args.map_aspect == "auto":
+                    ax.set_aspect(1.0 / np.cos(np.radians(mean_lat)))
+                elif args.map_aspect != "equal":
+                    ax.set_aspect(float(args.map_aspect))
+        return extra
 
     def map_styles(key):
         """[(binary?, file suffix)] for the map `key`."""
@@ -3384,6 +3655,7 @@ def main() -> None:
             if ax_hist.get_legend_handles_labels()[1]:
                 ax_hist.legend(frameon=False)
             plt.tight_layout()
+            fig_note(fig, metric_note(fname))
             fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
             plt.close(fig)
 
@@ -3431,6 +3703,7 @@ def main() -> None:
     ax.set_title(with_meta(f"Per-cell error quantiles, {ylab}"))
     ax.legend(frameon=False)
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["error_quantiles_hist"])
     fig.savefig(out_dir / f"{tag}_error_quantiles_hist.png", dpi=150)
     plt.close(fig)
 
@@ -3452,6 +3725,18 @@ def main() -> None:
                  "Spearman correlation", "spearman",
                  f"Spearman rank correlation per grid cell, {ylab}",
                  zero_line=None)
+    if kge_map is not None:
+        map_and_hist(kge_map, "RdBu_r", -1, 1, "KGE (1 = perfect)",
+                     "KGE", "kge",
+                     f"KGE per grid cell, {ylab} (Wang & Tian 2024)",
+                     zero_line=None)
+    if drought_mean is not None:
+        for m in DROUGHT_METRIC_NAMES:
+            dm = drought_mean.sel(metric=m, drop=True)
+            map_and_hist(dm, "viridis", None, None, m, m, f"drought_{m}",
+                         f"Drought {m} per grid cell, {ylab} "
+                         f"(Wang & Tian 2024)", mean_line=False,
+                         hist_title=f"Distribution of per-cell {m}")
 
     # --- percentile biases ----------------------------------------------------
     pct_unit = "relative to ref. mean" if norm_pct else (unit or "variable units")
@@ -3576,6 +3861,7 @@ def main() -> None:
                                "0 = no gain over coarse input, <0 = worse)"))
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["fgc_metrics"])
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
         plt.close(fig)
 
@@ -3612,6 +3898,7 @@ def main() -> None:
             ax.axis("off")
         fig.suptitle(with_meta(f"Seasonal statistics (JJA = summer, red), {ylab}"))
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["seasonal"])
         fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
 
@@ -3630,6 +3917,7 @@ def main() -> None:
         ax.set_title(with_meta("ROC curves for exceedance events"))
         ax.legend(frameon=False, fontsize=8, loc="lower right")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["roc"])
         fig.savefig(out_dir / f"{tag}_roc.png", dpi=150)
         plt.close(fig)
 
@@ -3647,6 +3935,7 @@ def main() -> None:
     ax.set_title(with_meta(f"Pooled QQ plot, {ylab}"))
     ax.legend(frameon=False)
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["qq"])
     fig.savefig(out_dir / f"{tag}_qq.png", dpi=150)
     plt.close(fig)
 
@@ -3682,6 +3971,7 @@ def main() -> None:
     ax_cdf.legend(frameon=False)
 
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["value_distribution"])
     fig.savefig(out_dir / f"{tag}_value_distribution.png", dpi=150)
     plt.close(fig)
 
@@ -3714,6 +4004,7 @@ def main() -> None:
         ax_err.set_ylabel("Error (NN - reference, area mean)")
         ax_err.set_xlabel("time")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["timeseries"])
         fig.savefig(out_dir / f"{tag}_{kind}_{pname}_timeseries.png",
                     dpi=150)
         plt.close(fig)
@@ -3793,6 +4084,7 @@ def main() -> None:
                fontsize=8)
     fig.suptitle(with_meta("Evaluation summary over grid cells"), fontsize=10)
     plt.tight_layout(rect=(0, 0.07, 1, 0.9))
+    fig_note(fig, METRIC_DESCRIPTIONS["value_summary"])
     fig.savefig(out_dir / f"{tag}_value_summary.png", dpi=150)
     plt.close(fig)
     pd.DataFrame(summary_rows).to_csv(out_dir / f"{tag}_value_summary.csv",
@@ -3803,7 +4095,23 @@ def main() -> None:
         print(f"WARNING: --map-thresholds keys without a matching map: "
               f"{sorted(unknown)}")
 
-    print("All figures written.")
+    # ---- collect all written figures into one PDF -------------------------
+    pngs = sorted(out_dir.glob(f"{tag}_*.png")) if str(args.figures_pdf) == "1" else []
+    if pngs:
+        from matplotlib.backends.backend_pdf import PdfPages
+        pdf_path = out_dir / f"{tag}_figures.pdf"
+        with PdfPages(pdf_path) as pdf:
+            for png in pngs:
+                img = plt.imread(png)
+                fig = plt.figure(figsize=(11, 8.5))
+                ax = fig.add_axes([0, 0, 1, 1])
+                ax.imshow(img)
+                ax.axis("off")
+                ax.set_title(png.name, fontsize=9)
+                pdf.savefig(fig)
+                plt.close(fig)
+        print(f"All figures written. Combined PDF: {pdf_path} "
+              f"({len(pngs)} pages)")
 
 
 def run_climate_mode(argv) -> None:
