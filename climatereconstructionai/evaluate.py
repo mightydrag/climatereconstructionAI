@@ -41,6 +41,17 @@ def resolve_model_name(model_dir, name):
     return name
 
 
+def _to_cpu(obj):
+    # move every tensor in a (possibly nested) checkpoint entry to the CPU
+    if isinstance(obj, torch.Tensor):
+        return obj.cpu()
+    if isinstance(obj, dict):
+        return {k: _to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_to_cpu(v) for v in obj)
+    return obj
+
+
 def evaluate(arg_file=None, prog_func=None):
     cfg.set_evaluate_args(arg_file, prog_func)
 
@@ -205,9 +216,7 @@ def evaluate(arg_file=None, prog_func=None):
             for lab in ckpt_dict["labels"]:
                 for key in ("model", "optimizer"):
                     if key in ckpt_dict[lab]:
-                        ckpt_dict[lab][key] = {
-                            k: v.cpu() for k, v in ckpt_dict[lab][key].items()
-                        }
+                        ckpt_dict[lab][key] = _to_cpu(ckpt_dict[lab][key])
             if "cuda" in str(cfg.device):
                 torch.cuda.empty_cache()
             model.eval()
