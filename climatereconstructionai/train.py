@@ -274,6 +274,7 @@ def train(arg_file=None):
                     dataset_val,
                     "{:s}/images/iter_{:d}".format(cfg.snapshot_dir, n_iter),
                     train_stats,
+                    steady_mask=steady_mask,
                 )
 
             if cfg.lr_scheduler_patience is not None:

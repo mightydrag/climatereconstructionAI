@@ -20,7 +20,69 @@ from tqdm import tqdm
 plt.rcParams.update({"font.size": 16})
 
 
-def create_snapshot_image(model, dataset, filename, data_stats=None):
+def _snapshot_weights(gt, steady_mask):
+    """Per-pixel weights (N, C, H, W) for the snapshot scores: 1 inside the
+    steady mask (loss region) where the target is finite, else 0."""
+    n, _, c, h, w = gt.shape
+    weight = torch.isfinite(gt[:, 0]).float()
+    if steady_mask is not None:
+        sm = torch.as_tensor(steady_mask, dtype=torch.float32).cpu()
+        if sm.dim() == 2:                      # (H, W): one mask for all targets
+            sm = sm.expand(c, h, w)
+        elif sm.dim() == 3 and sm.shape[0] != c:
+            # (time, H, W) of a single target: the step that is scored
+            sm = sm[min(cfg.recurrent_steps, sm.shape[0] - 1)].expand(c, h, w)
+        elif sm.dim() == 4:                    # (C, time, H, W)
+            sm = sm[:, min(cfg.recurrent_steps, sm.shape[1] - 1)]
+        if tuple(sm.shape) == (c, h, w):
+            weight = weight * torch.nan_to_num(sm, nan=0.0).unsqueeze(0)
+    return weight
+
+
+def snapshot_scores(output, gt, steady_mask=None):
+    """RMSE, bias (output - target) and MAE per sample and target channel in
+    the units of the plotted fields, over the steady-mask region.
+
+    output, gt: (N, 1, C, H, W). Returns {(sample, channel): dict} or {} when
+    output and target do not have the same channels (e.g. the raw parameters
+    of a hurdle head)."""
+    if output.shape != gt.shape:
+        return {}
+    weight = _snapshot_weights(gt, steady_mask)
+    diff = torch.nan_to_num(output[:, 0] - gt[:, 0], nan=0.0)
+    scores = {}
+    for j in range(diff.shape[0]):
+        for c in range(diff.shape[1]):
+            w = weight[j, c]
+            n = w.sum()
+            if n < 1:
+                continue
+            d = diff[j, c]
+            scores[(j, c)] = {
+                "rmse": float(torch.sqrt((w * d ** 2).sum() / n)),
+                "bias": float((w * d).sum() / n),
+                "mae": float((w * d.abs()).sum() / n),
+            }
+    return scores
+
+
+def _native_extent(dataset, key, c):
+    """(H, W) to show of input channel c: the native coarse grid for the
+    fusion (e.g. 2 deg) inputs, which the loader zero-pads to the target grid
+    only to stack them; None for every other entry."""
+    if key not in ("image", "mask") or getattr(dataset, "fusion_size", None) is None:
+        return None
+    n_inputs = len(cfg.data_types) - cfg.n_target_data
+    if getattr(dataset, "n_highres", 1) <= c < n_inputs:
+        return tuple(dataset.fusion_size)
+    return None
+
+
+def create_snapshot_image(model, dataset, filename, data_stats=None, steady_mask=None):
+    """Snapshot of cfg.eval_timesteps: inputs, masks, targets and outputs.
+    Coarse (native-grid) inputs are shown on their own grid, not padded; each
+    output panel carries RMSE / bias / MAE against the target in physical
+    units over the steady-mask region (steady_mask as passed to the loss)."""
     data_dict = {}
     data_dict["image"], data_dict["mask"], data_dict["gt"], index = zip(
         *[dataset[int(i)] for i in cfg.eval_timesteps]
@@ -91,6 +153,11 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
     for key in keys:
         data_dict[key] = data_dict[key].to(torch.device("cpu"))
 
+    scores = snapshot_scores(
+        data_dict["output"], data_dict["gt"],
+        steady_mask.cpu() if torch.is_tensor(steady_mask) else steady_mask,
+    ) if cfg.n_target_data > 0 else {}
+
     # set mask
     data_dict["mask"] = 1 - data_dict["mask"]
     data_dict["image"] = np.ma.masked_array(data_dict["image"], data_dict["mask"])
@@ -114,9 +181,11 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
     for key in keys:
         for c in range(data_dict[key].shape[2]):
 
+            extent = _native_extent(dataset, key, c)
+            hh, ww = extent if extent else data_dict[key].shape[-2:]
             if cfg.vlim is None:
-                vmin = data_dict[key][:, :, c, :, :].min().item()
-                vmax = data_dict[key][:, :, c, :, :].max().item()
+                vmin = data_dict[key][:, :, c, :hh, :ww].min().item()
+                vmax = data_dict[key][:, :, c, :hh, :ww].max().item()
             else:
                 vmin = cfg.vlim[0]
                 vmax = cfg.vlim[1]
@@ -140,10 +209,19 @@ def create_snapshot_image(model, dataset, filename, data_stats=None):
             for j in range(n_cols):
                 axes[k, j].axis("off")
                 axes[k, j].imshow(
-                    np.squeeze(data_dict[key][j][0, c, :, :]),
+                    np.squeeze(data_dict[key][j][0, c, :hh, :ww]),
                     vmin=vmin,
                     vmax=vmax,
                 )
+                sc = scores.get((j, c)) if key == "output" else None
+                if sc is not None:
+                    axes[k, j].text(
+                        0.02, 0.02,
+                        "RMSE {rmse:.3g}\nbias {bias:+.3g}\nMAE {mae:.3g}".format(**sc),
+                        size=14, color="white", va="bottom", ha="left",
+                        transform=axes[k, j].transAxes,
+                        bbox=dict(facecolor="black", alpha=0.6, edgecolor="none"),
+                    )
 
             k += 1
 
