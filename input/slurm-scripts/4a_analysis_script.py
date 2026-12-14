@@ -216,6 +216,64 @@ DROUGHT_METRIC_NAMES = (
        for c in ("moderate", "severe", "extreme")]
 )
 
+# One-line "what this metric says" footnotes for the figures (map_and_hist keys
+# and the standalone figures); metric_note() falls back to a generic text.
+METRIC_DESCRIPTIONS = {
+    "mse": "MSE per cell: average squared NN-reference error; dominated by large errors, 0 = perfect.",
+    "bias": "Mean error per cell: positive = NN too high, negative = too low; 0 = unbiased.",
+    "rmse": "RMSE per cell: typical error magnitude in variable units; 0 = perfect.",
+    "ubrmse": "Unbiased RMSE per cell: RMSE after removing the mean bias, i.e. the pure random error.",
+    "correlation": "Pearson correlation per cell: 1 = perfect co-variation in time, 0 = none, -1 = inverted.",
+    "r2": "R2 per cell (squared Pearson correlation): share of the reference variance co-explained.",
+    "spearman": "Spearman rank correlation per cell: strength of monotone agreement, robust to outliers.",
+    "kge": "KGE per cell (Wang & Tian 2024): 1 = perfect match of correlation, variability and bias combined.",
+    "explained_variance": "Explained variance per cell: 1 = perfect, 0 = no better than predicting the mean.",
+    "variance_ratio": "Variance ratio (NN / reference) per cell: 1 = correct variability, >1 = too variable.",
+    "fraction_gap_closed": "FGC per cell vs the coarse input: 1 = full gap closed, 0 = no gain, <0 = worse than coarse.",
+    "error_quantiles_hist": "Distribution across cells of per-cell error quantiles: where typical-to-extreme errors sit.",
+    "roc": "ROC curves for exceeding reference quantiles: closer to the top-left corner = better event detection (AUC/ROCSS/PSS in the stats file).",
+    "qq": "Q-Q plot of pooled NN vs reference values: points on the 1:1 line = matching distributions.",
+    "seasonal": "Pooled verification metrics per season: how the NN skill varies across the year (JJA highlighted).",
+    "fgc_metrics": "Fraction of gap closed per metric vs the coarse input: 1 = gap fully closed for that metric.",
+    "value_distribution": "Histograms and CDF of pooled NN and reference values: overlap = matching distribution.",
+    "value_summary": "Pooled metrics per year (diamonds) against the multi-year mean: year-to-year consistency.",
+    "reliability": "Reliability diagram of exceedance probabilities: close to the diagonal = well calibrated.",
+    "timeseries": "Area-mean NN vs reference time series and their error over time.",
+}
+
+
+def metric_note(fname):
+    """Short description of what the figure `fname` shows."""
+    if fname in METRIC_DESCRIPTIONS:
+        return METRIC_DESCRIPTIONS[fname]
+    if fname.startswith("q") and fname[1:].isdigit():
+        return (f"Per-cell q{int(fname[1:]):02d} of the error (NN - reference): "
+                "the error level exceeded only 1-q of the time; near 0 = small errors.")
+    if fname.startswith("pct_bias_"):
+        return ("Percentile bias per cell (P_q(NN) - P_q(reference)): "
+                "0 = the q-th percentile of the distribution matches exactly.")
+    if fname.startswith("rocss_"):
+        return ("ROCSS per cell for events above the reference quantile: "
+                "1 = perfect detection, 0 = no skill.")
+    if fname.startswith("wet_freq_change_rel"):
+        return "Relative change in wet-day frequency (NN vs reference) in %: 0 = unchanged."
+    if fname.startswith("wet_freq_change"):
+        return "Change in wet-day frequency (NN minus reference) in percentage points: 0 = unchanged."
+    if fname.startswith("rocss_wet"):
+        return "ROCSS per cell for wet-day occurrence: 1 = perfect, 0 = no skill."
+    if fname.startswith("drought_intensity"):
+        return ("Mean SPEI of drought months (SPEI <= -1) per cell: more negative = stronger drought "
+                "(Wang & Tian 2024).")
+    if fname.startswith("drought_freq"):
+        cat = fname.split("_")[2]
+        return (f"Fraction of months in the {cat} drought category per cell "
+                f"(Wang & Tian 2024): higher = more frequent {cat} drought.")
+    if fname.endswith("_anomaly"):
+        base = fname[: -len("_anomaly")]
+        base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
+        return metric_note(base) + " Computed after removing the day-of-year climatology."
+    return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
+
 
 # ------------------------------------------------------------------
 # Arguments
@@ -2113,6 +2171,8 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             ax.set_title(f"Reliability, {tag}")
             ax.legend(title="threshold")
             fig.tight_layout()
+            fig.text(0.99, 0.005, METRIC_DESCRIPTIONS["reliability"], ha="right",
+                     va="bottom", fontsize=7.5, style="italic", color="0.35")
             fig.savefig(out_dir / f"{tag}_reliability.png", dpi=150)
             plt.close(fig)
 
@@ -3487,6 +3547,11 @@ def main() -> None:
     def with_meta(title):
         return f"{title}\n{meta_line}"
 
+    def fig_note(fig, text):
+        """Short 'what this figure says' footer on every plot."""
+        fig.text(0.99, 0.005, text, ha="right", va="bottom", fontsize=7.5,
+                 style="italic", color="0.35")
+
     from matplotlib.colors import BoundaryNorm, ListedColormap
 
     used_thr_keys = set()
@@ -3585,6 +3650,7 @@ def main() -> None:
             if ax_hist.get_legend_handles_labels()[1]:
                 ax_hist.legend(frameon=False)
             plt.tight_layout()
+            fig_note(fig, metric_note(fname))
             fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
             plt.close(fig)
 
@@ -3632,6 +3698,7 @@ def main() -> None:
     ax.set_title(with_meta(f"Per-cell error quantiles, {ylab}"))
     ax.legend(frameon=False)
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["error_quantiles_hist"])
     fig.savefig(out_dir / f"{tag}_error_quantiles_hist.png", dpi=150)
     plt.close(fig)
 
@@ -3789,6 +3856,7 @@ def main() -> None:
                                "0 = no gain over coarse input, <0 = worse)"))
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["fgc_metrics"])
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
         plt.close(fig)
 
@@ -3825,6 +3893,7 @@ def main() -> None:
             ax.axis("off")
         fig.suptitle(with_meta(f"Seasonal statistics (JJA = summer, red), {ylab}"))
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["seasonal"])
         fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
 
@@ -3843,6 +3912,7 @@ def main() -> None:
         ax.set_title(with_meta("ROC curves for exceedance events"))
         ax.legend(frameon=False, fontsize=8, loc="lower right")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["roc"])
         fig.savefig(out_dir / f"{tag}_roc.png", dpi=150)
         plt.close(fig)
 
@@ -3860,6 +3930,7 @@ def main() -> None:
     ax.set_title(with_meta(f"Pooled QQ plot, {ylab}"))
     ax.legend(frameon=False)
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["qq"])
     fig.savefig(out_dir / f"{tag}_qq.png", dpi=150)
     plt.close(fig)
 
@@ -3895,6 +3966,7 @@ def main() -> None:
     ax_cdf.legend(frameon=False)
 
     plt.tight_layout()
+    fig_note(fig, METRIC_DESCRIPTIONS["value_distribution"])
     fig.savefig(out_dir / f"{tag}_value_distribution.png", dpi=150)
     plt.close(fig)
 
@@ -3927,6 +3999,7 @@ def main() -> None:
         ax_err.set_ylabel("Error (NN - reference, area mean)")
         ax_err.set_xlabel("time")
         plt.tight_layout()
+        fig_note(fig, METRIC_DESCRIPTIONS["timeseries"])
         fig.savefig(out_dir / f"{tag}_{kind}_{pname}_timeseries.png",
                     dpi=150)
         plt.close(fig)
@@ -4006,6 +4079,7 @@ def main() -> None:
                fontsize=8)
     fig.suptitle(with_meta("Evaluation summary over grid cells"), fontsize=10)
     plt.tight_layout(rect=(0, 0.07, 1, 0.9))
+    fig_note(fig, METRIC_DESCRIPTIONS["value_summary"])
     fig.savefig(out_dir / f"{tag}_value_summary.png", dpi=150)
     plt.close(fig)
     pd.DataFrame(summary_rows).to_csv(out_dir / f"{tag}_value_summary.csv",
