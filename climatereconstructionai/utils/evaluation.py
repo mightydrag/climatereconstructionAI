@@ -663,7 +663,10 @@ def create_outputs(
                 dims=xr_dss[i_data][2],
                 coords=xr_dss[i_data][3],
             )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
 
             ds = reformat_dataset(
                 xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format
@@ -708,7 +711,10 @@ def create_outputs(
                     prm[:, p_idx], dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
                     attrs={"long_name": long_name, "units": p_units},
                 )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
             # 1: wet amounts = hurdle_threshold + Gamma(gamma_shape, wet_mean)
             # 0: wet amounts = Gamma(gamma_shape, wet_mean)
@@ -729,7 +735,10 @@ def create_outputs(
             ds = xr_dss[i_data][1].copy()
             ds[data_type] = xr.DataArray(samples[j].numpy(), dims=xr_dss[i_data][2],
                                          coords=xr_dss[i_data][3])
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds = reformat_dataset(xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format)
             ds.attrs["history"] = ("One random draw from the CRAI predictive "
                                    "distribution (--write-sample)\n")
@@ -750,7 +759,10 @@ def create_outputs(
                        "(Gaussian head); the mean is the output file",
                        "units": units},
             )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds.attrs["history"] = (
                 "Gaussian head sigma from CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"
