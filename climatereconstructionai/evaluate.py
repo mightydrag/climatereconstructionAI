@@ -259,7 +259,7 @@ def evaluate(arg_file=None, prog_func=None):
                 dss[-1] = dss[-1].assign_coords({"member": i_model})
 
             if len(dss) == 1:
-                ds = dss[-1].drop("member")
+                ds = dss[-1].drop_vars("member")
             else:
                 ds = xr.concat(dss, dim="member")
 
