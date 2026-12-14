@@ -280,39 +280,24 @@ def metric_note(fname):
 # ------------------------------------------------------------------
 # variable name used in file names / config-name  ->  NetCDF variable name
 # inside the data files. Used when --var-file is not given explicitly.
-VAR_FILE_DEFAULTS = {
-    "t2m":               "2t",
-    "t2max":             "2tmax",
-    "t2min":             "2tmin",
-    "dewpoint":          "dewpoint",
-    "vpd":               "vpd",
-    "orography":         "orog",
-    "land_sea_mask":     "lsm",
-    "tp":                "tp",
-    "tp_startday":       "tp_startday",
-    "relative_humidity": "2r",
-    "surface_pressure":  "sp",
-    "wind_speed":        "10si",
-    "wind_direction":    "10wdir",
-    "tciwv":             "tciwv",
-    "rzwc":              "vsw",
-    "mslp":              "msl",
-    "geopot700":         "z700",
-    "geopot500":         "z",
-    "z700":              "z700",
-    "z500":              "z500",
-    "rh850":             "rh850",
-    "t850":              "t850",
-    "u850":              "u850",
-    "v850":              "v850",
-    "rh700":             "rh700",
-    "t700":              "t700",
-    "u700":              "u700",
-    "v700":              "v700",
-    "dewpoint850":       "dewpoint850",
-}
+VAR_SPEC = importlib.util.spec_from_file_location(
+    "crai_variables",
+    Path(__file__).resolve().parents[2] / "climatereconstructionai" / "variables.py")
+_vars_mod = importlib.util.module_from_spec(VAR_SPEC)
+VAR_SPEC.loader.exec_module(_vars_mod)
+VAR_FILE_DEFAULTS = {k: v["short"] for k, v in _vars_mod.VARIABLES.items()}
 # generic fallback candidates if the mapping misses
 VAR_CANDIDATES = ["2t", "t2m", "tas", "air_temperature"]
+
+# Derived targets, computed on the fly from component files instead of read
+# from a dedicated NN/reference file (FAO-56 via climatereconstructionai/utils/
+# humidity.py). Each entry lists component tuples tried in order; the first
+# whose NN output files all exist is used:
+#   vpd <- (t2max, t2min, dewpoint): (e0(Tmax)+e0(Tmin))/2 - e0(Td)
+#   vpd <- (t2m, dewpoint):          e0(T) - e0(Td)
+DERIVED_COMPONENTS = {
+    "vpd": [("t2max", "t2min", "dewpoint"), ("t2m", "dewpoint")],
+}
 
 # per-variable remap/land tag ({tag} token) of the newest CERRA product file
 # names, cerra_dm_{var}_{year}_{tag}_ger_{res}.nc
@@ -758,15 +743,16 @@ def resolve_inputs(args):
 
         region = cfg_get("region") or "ger"
 
-        def template_file(tpl, year=None):
+        def template_file(tpl, year=None, v=None):
             """Resolve a config file template to a path: relative paths resolve
-            against the args file, tokens are substituted, glob chars are
-            expanded (first sorted match; the literal pattern is kept when
-            nothing matches so check_files can report it)."""
+            against the args file, tokens are substituted (variable v, default
+            the run's own), glob chars are expanded (first sorted match; the
+            literal pattern is kept when nothing matches so check_files can
+            report it)."""
             t = str(tpl)
             if not Path(t).is_absolute():
                 t = str(base / t)
-            t = subst_tokens(t, var, year=year, reg=region)
+            t = subst_tokens(t, var if v is None else v, year=year, reg=region)
             if any(c in t for c in "*?["):
                 m = sorted(glob.glob(t))
                 if m:
@@ -839,7 +825,41 @@ def resolve_inputs(args):
             files = {y: v for y, v in files.items() if y >= int(y0)}
         if y1 is not None:
             files = {y: v for y, v in files.items() if y <= int(y1)}
-        if not files:
+        derived_files = {}
+        if var in DERIVED_COMPONENTS:
+            comp_names = {c for tup in DERIVED_COMPONENTS[var] for c in tup}
+            comp_refs = {}
+            for comp in sorted(comp_names):
+                refs = {}
+                c_jsons = [t for t in var_jsons if t.split("/")[0] == comp]
+                if c_jsons:
+                    for rf in read_data_list(resolve_rel(c_jsons[-1], "test")):
+                        yy = extract_year(rf)
+                        if yy is not None:
+                            refs[yy] = Path(rf)
+                elif ref_template and y0 is not None and y1 is not None:
+                    for yy in range(int(y0), int(y1) + 1):
+                        refs[yy] = Path(template_file(ref_template, year=yy, v=comp))
+                comp_refs[comp] = refs
+            if files:
+                years_src = sorted(files)
+            elif y0 is not None and y1 is not None:
+                years_src = list(range(int(y0), int(y1) + 1))
+            else:
+                years_src = sorted({y for refs in comp_refs.values() for y in refs})
+            for y in years_src:
+                for tup in DERIVED_COMPONENTS[var]:
+                    nn_map = {c: pattern_path(path_nn, args.file_pattern_nn, c, y, reg=region)
+                              for c in tup}
+                    if not all(Path(str(p)).is_file() for p in nn_map.values()):
+                        continue
+                    derived_files[y] = {"comps": tup, "nn": nn_map,
+                                        "ref": {c: comp_refs[c].get(y) for c in tup}}
+                    break
+            if derived_files:
+                print(f"derived {var}: from {derived_files[sorted(derived_files)[0]]['comps']} "
+                      f"component files ({len(derived_files)} years)")
+        if not files and not derived_files:
             raise ValueError("No reference files with a year in their name")
 
         # ---- coarse input files (gap baseline for the fraction of gap
@@ -902,7 +922,10 @@ def resolve_inputs(args):
             print(f"coarse grid : {len(coarse_grid_files)} years from {cg_template} "
                   "(bilinear interpolation onto the target grid)")
 
-        path_original = str(Path(ref_files[0]).parent)
+        if not ref_files:
+            ref_files = [str(p) for y in sorted(derived_files)
+                         for p in derived_files[y]["ref"].values() if p]
+        path_original = str(Path(ref_files[0]).parent) if ref_files else str(path_nn)
 
         # ---- mask: CLI --mask-file > --steady-mask-file (template) >
         # --steady-masks (first listed file) > --static-mask-template >
@@ -931,12 +954,12 @@ def resolve_inputs(args):
         if not mask_file:
             tpl = cfg_get("mask-file-template")
             if tpl:
-                mask_file = template_file(tpl, year=sorted(files)[0])
-                mask_src = f"--mask-file-template (year {sorted(files)[0]})"
+                mask_file = template_file(tpl, year=sorted(files or derived_files)[0])
+                mask_src = f"--mask-file-template (year {sorted(files or derived_files)[0]})"
         if mask_file:
             print(f"mask file : {mask_file} (from {mask_src})")
         return (var, path_original, str(path_nn), files, mask_file, config_name,
-                coarse_files, coarse_grid_files)
+                coarse_files, coarse_grid_files, derived_files)
 
     # ---------------- manual mode ----------------
     missing = [k for k, v in [("--path-original", args.path_original),
@@ -980,8 +1003,20 @@ def resolve_inputs(args):
         print(f"coarse grid : {len(coarse_grid_files)} years, pattern "
               f"'{args.file_pattern_coarse_grid}' (bilinear interpolation onto "
               "the target grid)")
+    derived_files = {}
+    if args.var in DERIVED_COMPONENTS:
+        for y in years:
+            for tup in DERIVED_COMPONENTS[args.var]:
+                nn_map = {c: pattern_path(args.path_nn, args.file_pattern_nn, c, y)
+                          for c in tup}
+                if all(Path(str(p)).is_file() for p in nn_map.values()):
+                    derived_files[y] = {
+                        "comps": tup, "nn": nn_map,
+                        "ref": {c: pattern_path(args.path_original, args.file_pattern_ref, c, y)
+                                for c in tup}}
+                    break
     return (args.var, args.path_original, args.path_nn, files, args.mask_file,
-            None, coarse_files, coarse_grid_files)
+            None, coarse_files, coarse_grid_files, derived_files)
 
 
 # ------------------------------------------------------------------
@@ -1929,7 +1964,8 @@ def contingency(pred, obs, valid):
 
 def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_files,
                            clon, clat, chunks, var_file, var_file_nn,
-                           var_file_coarse, keep_mask, out_dir, tag, unit=""):
+                           var_file_coarse, keep_mask, out_dir, tag, unit="",
+                           derived_files=None):
     """PASS 3 (per year): probabilistic scores of the hurdle-gamma predictive
     distribution (CRPS, Brier score, reliability) and wet/dry spell metrics,
     each next to the coarse input. Returns the lines for the stats file and
@@ -1944,7 +1980,8 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
         print(s)
         lines.append(s)
 
-    param_files = {y: hurdle_params_file(files[y][0], args.hurdle_params_suffix)
+    param_files = {y: (hurdle_params_file(files[y][0], args.hurdle_params_suffix)
+                       if files.get(y) else None)
                    for y in years}
     have_params = all(f is not None and f.exists() for f in param_files.values())
     if args.prob_metrics == "on" and not have_params:
@@ -2002,9 +2039,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     rel = {t: np.zeros((3, nb)) for t in brier_thr}  # count, sum p, sum obs
     for iy, year in enumerate(years):
         print(f"--- year {year} (pass 3: probabilistic / spell metrics) ---")
-        nn, ref = load_pair(str(files[year][0]), str(files[year][1]), chunks, var_file,
-                            var_file_nn=var_file_nn, keep_mask=keep_mask,
-                            rename_nn=args.rename_nn)
+        nn, ref = load_target(var, year, files, derived_files or {}, chunks, var_file,
+                              var_file_nn=var_file_nn, keep_mask=keep_mask,
+                              rename_nn=args.rename_nn)
         coarse = None
         if year in coarse_grid_files:
             coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat, ref,
@@ -2269,6 +2306,83 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     return lines, fgc_extra
 
 
+_HUMIDITY = None
+
+
+def _load_humidity():
+    """climatereconstructionai/utils/humidity.py, loaded by path (numpy-only,
+    no package/torch import)."""
+    global _HUMIDITY
+    if _HUMIDITY is None:
+        spec = importlib.util.spec_from_file_location(
+            "crai_humidity",
+            Path(__file__).resolve().parents[2]
+            / "climatereconstructionai" / "utils" / "humidity.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _HUMIDITY = mod
+    return _HUMIDITY
+
+
+def _to_celsius(da):
+    u = str(da.attrs.get("units", "")).strip().lower()
+    return da - 273.15 if (u in ("k", "kelvin") or "kelvin" in u) else da
+
+
+def _combine_derived(var, parts):
+    """parts: [(component, DataArray), ...] in file units -> derived DataArray."""
+    hum = _load_humidity()
+    temps, tdew = [], None
+    for comp, da in parts:
+        if comp == "dewpoint":
+            tdew = _to_celsius(da)
+        else:
+            temps.append(_to_celsius(da))
+    out = hum.vapour_pressure_deficit(temps, tdew)
+    out.name = var
+    out.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
+                 "method": "FAO-56, derived from " + "+".join(c for c, _ in parts)}
+    return out
+
+
+def load_target(var, year, files, derived_files, chunks, var_file,
+                var_file_nn=None, keep_mask=None, rename_nn=""):
+    """Load the (nn, ref) pair for one year. Derived targets (DERIVED_COMPONENTS)
+    are computed from their component files when no direct NN/reference file
+    exists (e.g. vpd from the t2max/t2min/dewpoint outputs vs a CERRA vpd file);
+    each component pair goes through load_pair, so time alignment, masking and
+    ocean masking apply exactly as for a plain variable."""
+    entry = files.get(year)
+    nn_path, ref_path = entry if entry else (None, None)
+    if (var not in DERIVED_COMPONENTS or not derived_files.get(year)
+            or (nn_path and ref_path
+                and Path(str(nn_path)).is_file() and Path(str(ref_path)).is_file())):
+        return load_pair(str(nn_path), str(ref_path), chunks, var_file,
+                         var_file_nn=var_file_nn, keep_mask=keep_mask,
+                         rename_nn=rename_nn)
+    df = derived_files[year]
+    comps = df["comps"]
+    ref_direct = ref_path is not None and Path(str(ref_path)).is_file()
+    nn_parts, ref_parts, ref_c = [], [], None
+    for c in comps:
+        cf = VAR_FILE_DEFAULTS.get(c, c)
+        ref_file = str(ref_path) if ref_direct else (
+            str(df["ref"][c]) if df["ref"].get(c) else None)
+        if ref_file is None:
+            raise FileNotFoundError(
+                f"year {year}: no reference file for component '{c}' of the "
+                f"derived variable '{var}'")
+        nn_c, ref_c = load_pair(str(df["nn"][c]), ref_file, chunks, cf,
+                                var_file_nn=cf, keep_mask=keep_mask,
+                                rename_nn=rename_nn)
+        nn_parts.append((c, nn_c))
+        if not ref_direct:
+            ref_parts.append((c, ref_c))
+    nn = _combine_derived(var, nn_parts)
+    ref = ref_c if ref_direct else _combine_derived(var, ref_parts)
+    return nn, ref
+
+
 def main() -> None:
     args = parse_args()
     global NN_SUFFIX
@@ -2288,7 +2402,7 @@ def main() -> None:
 
     # ---- resolve inputs (config file or manual) ------------------------
     var, path_original, path_nn, files, mask_file, config_name, coarse_files, \
-        coarse_grid_files = resolve_inputs(args)
+        coarse_grid_files, derived_files = resolve_inputs(args)
 
     # ---- output directory: --output-dir, else the experiment's evaluation
     # directory (<evaluation-dirs>/<config-name>/<run-name>/<output-subdir>,
@@ -2312,7 +2426,7 @@ def main() -> None:
     if mask_file and "{" in str(mask_file):
         mask_file = subst_tokens(mask_file, var)
         print(f"mask file : {mask_file}")
-    years = sorted(files)
+    years = sorted(files) if files else sorted(derived_files)
     tag = f"{var}_{years[0]}-{years[-1]}" + ("" if NN_SUFFIX == "output" else f"_{NN_SUFFIX}")
     print(f"=== Evaluation: {tag} ===")
     print(f"years     : {years}")
@@ -2325,16 +2439,38 @@ def main() -> None:
                  if coarse_grid_files else ""))
 
     # ---- sanity checks & auto-detection (fail fast, clear messages) ----
-    check_files([f for pair in files.values() for f in pair]
-                + [str(c) for c in coarse_files.values()]
-                + [str(c) for c in coarse_grid_files.values()])
-    var_file = detect_var_file(args, files[years[0]][1])
-    print(f"variable  : {var_file}")
-    var_file_nn = detect_var_file_nn(args, str(files[years[0]][0]), var_file)
+    derived = var in DERIVED_COMPONENTS and bool(derived_files)
+    direct0 = bool(files) and Path(str(files[years[0]][0])).is_file() \
+        and Path(str(files[years[0]][1])).is_file()
+    if derived and not direct0:
+        check_files([str(p) for y in derived_files.values() for p in y["nn"].values()
+                     if Path(str(p)).is_file()]
+                    + [str(f) for pair in files.values() for f in pair
+                       if Path(str(f)).is_file()])
+    else:
+        check_files([f for pair in files.values() for f in pair]
+                    + [str(c) for c in coarse_files.values()]
+                    + [str(c) for c in coarse_grid_files.values()])
+    ref0 = str(files[years[0]][1]) if files else next(
+        (str(p) for p in derived_files[years[0]]["ref"].values() if p), None)
+    if ref0 is None:
+        raise FileNotFoundError(
+            f"No reference file for '{var}' (neither a direct file nor component "
+            f"reference files of {derived_files[years[0]]['comps']} were found)")
+    if derived and not direct0:
+        var_file = var_file_nn = var
+        unit = "kPa"
+        print(f"variable  : {var_file} (derived from "
+              f"{'+'.join(derived_files[years[0]]['comps'])}; FAO-56, units kPa)")
+    else:
+        var_file = detect_var_file(args, ref0)
+        print(f"variable  : {var_file}")
+        var_file_nn = detect_var_file_nn(args, str(files[years[0]][0]), var_file)
     var_file_coarse = args.var_file_coarse or var_file
     # physical unit of the variable (for the plot metadata), if stored
-    with xr.open_dataset(str(files[years[0]][1])) as ds0:
-        unit = str(ds0[var_file].attrs.get("units", "")).strip()
+    if not (derived and not direct0):
+        with xr.open_dataset(ref0) as ds0:
+            unit = str(ds0[var_file].attrs.get("units", "")).strip()
     if unit:
         print(f"unit      : {unit}")
 
@@ -2366,7 +2502,7 @@ def main() -> None:
         deseasonalize = False
 
     # ---- optional cell mask from a file -------------------------------
-    keep_mask = build_keep_mask(args, mask_file, str(files[years[0]][1]))
+    keep_mask = build_keep_mask(args, mask_file, ref0)
 
     # ---- point / area (default Hamburg; all cells within radius) -------
     point_stats_on = not args.no_point_stats
@@ -2374,7 +2510,7 @@ def main() -> None:
     point_n_cells = 0
     point_cell = None  # (sel_lat, sel_lon) of the nearest cell (radius 0)
     if point_stats_on:
-        with xr.open_dataset(str(files[years[0]][1])) as ds0:
+        with xr.open_dataset(ref0) as ds0:
             p_lat, p_lon = detect_spatial_names(ds0)
             point_mask = build_point_mask(ds0, p_lat, p_lon,
                                           args.point_lat, args.point_lon,
@@ -2434,9 +2570,9 @@ def main() -> None:
         print(f"--- year {year} (pass 1) ---")
         # FIX (rev. 1): this call previously passed an undefined name
         # ('seasonalize') as a positional argument -> NameError.
-        nn, ref = load_pair(str(files[year][0]), str(files[year][1]),
-                            chunks, var_file, var_file_nn=var_file_nn,
-                            keep_mask=keep_mask, rename_nn=args.rename_nn)
+        nn, ref = load_target(var, year, files, derived_files, chunks, var_file,
+                              var_file_nn=var_file_nn, keep_mask=keep_mask,
+                              rename_nn=args.rename_nn)
         coarse = None
         if year in coarse_grid_files:
             coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat,
@@ -3080,7 +3216,7 @@ def main() -> None:
     prob_lines, prob_fgc = prob_and_spell_metrics(
         args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
         chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag,
-        unit=unit)
+        unit=unit, derived_files=derived_files)
     # CRPS, Brier, spell scores join the per-metric FGC table and heatmap
     if prob_fgc and show_c:
         fgc_rows.extend(prob_fgc)
@@ -3123,9 +3259,9 @@ def main() -> None:
 
         for year in years:
             print(f"--- year {year} (pass 2, deseasonalized) ---")
-            nn, ref = load_pair(str(files[year][0]), str(files[year][1]),
-                                chunks, var_file, var_file_nn=var_file_nn,
-                                keep_mask=keep_mask, rename_nn=args.rename_nn)
+            nn, ref = load_target(var, year, files, derived_files, chunks, var_file,
+                                  var_file_nn=var_file_nn, keep_mask=keep_mask,
+                                  rename_nn=args.rename_nn)
             coarse = None
             if year in coarse_grid_files:
                 coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon,

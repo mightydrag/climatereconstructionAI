@@ -114,6 +114,15 @@ else
     TARGET_VARS=("${VAR}")
 fi
 
+# Derived targets are evaluated automatically when all their components are
+# among the run's targets; the analysis script computes them from the
+# component outputs (vpd from t2max+t2min+dewpoint or t2m+dewpoint, FAO-56).
+if [[ " ${TARGET_VARS[*]} " == *" dewpoint "* ]] \
+   && { [[ " ${TARGET_VARS[*]} " == *" t2max "* && " ${TARGET_VARS[*]} " == *" t2min "* ]] \
+        || [[ " ${TARGET_VARS[*]} " == *" t2m "* ]]; }; then
+    [[ " ${TARGET_VARS[*]} " == *" vpd "* ]] || TARGET_VARS+=("vpd")
+fi
+
 if [[ ! -f "${PYTHON_SCRIPT}" ]]; then
     echo "ERROR: Python script not found: ${PYTHON_SCRIPT}" >&2
     exit 1

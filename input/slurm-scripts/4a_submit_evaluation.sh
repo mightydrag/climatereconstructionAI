@@ -50,47 +50,20 @@ set -euo pipefail
 # 1. DATA: variable, names and locations of the files
 # --------------------------------------------------------------------
 # Mapping: directory/short name  ->  variable name inside the files.
-declare -A VAR_FILE_MAP=(
-    ["t2m"]="2t"
-    ["orography"]="orog"
-    ["land_sea_mask"]="lsm"
-    ["tp"]="tp"
-    ["tp_startday"]="tp_startday"
-    ["relative_humidity"]="2r"
-    ["surface_pressure"]="sp"
-    ["wind_speed"]="10si"
-    ["wind_direction"]="10wdir"
-    ["tciwv"]="tciwv"
-    ["rzwc"]="vsw"
-    ["u"]="u"
-    ["v"]="v"
-    ["mslp"]="msl"
-    ["dewpoint"]="dewpoint"
-    ["t2max"]="2tmax"
-    ["t2min"]="2tmin"
-    ["vpd"]="vpd"
-    ["geopot700"]="z700"
-    ["geopot500"]="z"
-    ["z700"]="z700"
-    ["z500"]="z500"
-    ["z850"]="z850"
-    ["rh850"]="rh850"
-    ["t850"]="t850"
-    ["u850"]="u850"
-    ["v850"]="v850"
-    ["rh700"]="rh700"
-    ["t700"]="t700"
-    ["u700"]="u700"
-    ["v700"]="v700"
-    ["dewpoint850"]="dewpoint850"
-)
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"  # folder of this script
 
-list_known_vars() {  # print the VAR_FILE_MAP as "key -> file-var" lines (stderr)
-    for key in "${!VAR_FILE_MAP[@]}"; do
-        echo "  ${key} -> ${VAR_FILE_MAP[${key}]}" >&2
-    done
+VARIABLES_PY="${SCRIPT_DIR}/../../climatereconstructionai/variables.py"
+
+var_file_of() {
+    python3 "${VARIABLES_PY}" shorts "$1" 2>/dev/null || true
+}
+
+key_of() {
+    python3 "${VARIABLES_PY}" keys "$1" 2>/dev/null || printf '%s' "$1"
+}
+
+list_known_vars() {
+    python3 "${VARIABLES_PY}" table | tail -n +2 >&2
 }
 
 # STANDARD DIRECTORY that holds your config files:
@@ -135,7 +108,7 @@ usage() {
     echo "                     reference files (last --test-names JSON) and mask"
     echo "                     from it (VAR = --config-name, DATA_TAG = --run-name)"
     echo "  --no-config       ignore the standard config file"
-    echo "  --var NAME        variable to evaluate, one of: ${!VAR_FILE_MAP[*]}"
+    echo "  --var NAME        variable to evaluate (a key of ${VARIABLES_PY}; list: 'python3 ${VARIABLES_PY} table')"
     echo "  --data-tag TAG    dataset tag of the NN reconstruction"
     echo "  --year-min YEAR   first year to evaluate"
     echo "  --year-max YEAR   last year to evaluate"
@@ -261,10 +234,8 @@ if [[ -n "${CONFIG_FILE}" ]]; then
         data_types="$(cfg_get --data-types)"
         if [[ -n "${data_types}" ]]; then
             var_file_cfg="${data_types##*,}"          # e.g. "tp"
-            for key in "${!VAR_FILE_MAP[@]}"; do
-                [[ "${VAR_FILE_MAP[${key}]}" == "${var_file_cfg}" ]] && { VAR="${key}"; break; }
-            done
-            if [[ -z "${VAR}" ]]; then
+            VAR="$(key_of "${var_file_cfg}")"
+            if [[ -z "$(var_file_of "${VAR}")" ]]; then
                 echo "ERROR: the last --data-types entry '${var_file_cfg}' is not a known variable." >&2
                 echo "       Known variables:" >&2
                 list_known_vars
@@ -284,7 +255,7 @@ DATA_TAG="${DATA_TAG:-${DEFAULT_DATA_TAG}}"
 YEAR_MIN="${YEAR_MIN:-${DEFAULT_YEAR_MIN}}"
 YEAR_MAX="${YEAR_MAX:-${DEFAULT_YEAR_MAX}}"
 
-VAR_FILE="${VAR_FILE_MAP[${VAR}]:-}"       # looked up from the map above
+VAR_FILE="$(var_file_of "${VAR}")"
 
 if [[ -z "${VAR_FILE}" ]]; then
     echo "ERROR: unknown VAR '${VAR}'. Known variables:" >&2
