@@ -281,6 +281,8 @@ EXAMPLES
     process_era5.py sd   1985-2020 --no-005                # snow water equiv. [m]; x 1000 = snw
     process_era5.py tp   1985-2020 --no-005                # pr, MPI-GE flux kg m-2 s-1
     process_era5.py tp   1985-2020 --stat sum --no-005     # daily total precipitation, mm
+  Vapour pressure deficit [kPa], FAO-56 from 2t + 2d (codes 167, 168):
+    process_era5.py vpd  1985-2020 --vpd-from 167,168 --no-005   # era5_dm_vpd_*, field vpd
   Root-zone soil water, optionally quantile-mapped onto CERRA-Land SWI:
     process_era5.py rzwc 1985-2020 --land-only --no-005
     process_era5.py rzwc 1985-2020 --land-only --no-005 \
@@ -324,6 +326,8 @@ Differences to the bash version (all deliberate):
     Without the python netCDF4 module the cleanup is skipped with a note.
   * Not ported (not requested / not applicable): --01deg, --uv-from,
     --dewpoint-from, --depth-average, --mask-only (see process_cerra.py).
+    VPD is derived instead via --vpd-from CODE_T,CODE_TD (FAO-56
+    e0(T)-e0(Td), computed per timestep before the daily aggregation).
  
 Needs: cdo, NCO (ncwa, ncks, ncatted) and python3; python netCDF4 is
 optional (axis cleanup only); --swi-qm needs numpy + netCDF4.
@@ -460,6 +464,10 @@ def channel_attrs(c) -> str:
     if c.var == "rzwc":
         return (f"{ch}@units=m3 m-3,"
                 f"{ch}@long_name=Root-zone (0-1 m) volumetric soil water content")
+    if c.var == "vpd":
+        return (f"{ch}@units=kPa,"
+                f"{ch}@long_name=Vapour pressure deficit (FAO-56: e0(T) - e0(Td), "
+                "from 2m temperature and 2m dewpoint)")
     return ""
 PL_CODES = {60, 75, 76, 129, 130, 131, 132, 133, 135, 138, 155, 157, 203, 246, 247, 248}
 NAME_OF = {code: name for name, code in CODE_OF.items()}
@@ -811,6 +819,7 @@ class Cfg:
     stat: str = "mean"
     roll: tuple = ()            # --roll N[,N...]: trailing N-day windows (phase 2)
     comps: tuple = ()            # derived variable: ((code, weight), ...)
+    vpd_from: tuple = ()          # --vpd-from CODE_T,CODE_TD: derive VPD from these codes
     channel: str = ""            # netCDF variable + file-name stem (t2max, pr, ...)
     subdaily: bool = False
     interval_h: int = 0
@@ -1019,6 +1028,24 @@ class YearJob:
         terms = " + ".join(f"{w:g}*c{code:03d}" for code, w, _ in self.comp_files)
         return cdo(f"{label}: {c.var} = {terms}", args, [], out, self.pre)
  
+    def _vpd_expr(self, f_t: Path, f_td: Path, out: Path, label: str) -> bool:
+        """FAO-56 vapour pressure deficit [kPa] from the temperature and
+        dewpoint intermediates (K): vpd = max(e0(T) - e0(Td), 0) with
+        e0(x) = 0.6108*exp(17.27*x/(x+237.3)), x in degC."""
+        tv = first_name(f_t) or "t2"
+        dv = first_name(f_td) or "d2"
+        k = 273.15
+        e0t = f"0.6108*exp(17.27*(({tv}-{k:g}))/(({tv}-{k:g})+237.3))"
+        e0d = f"0.6108*exp(17.27*(({dv}-{k:g}))/(({dv}-{k:g})+237.3))"
+        expr = f"{self.c.channel}=max({e0t}-{e0d},0)"
+        mg = out.with_name(out.name.replace("_vpd_", "_mg_"))
+        rm(mg)
+        if not cdo(f"{label}: merge temperature + dewpoint", ["-merge"], [f_t, f_td], mg, self.pre):
+            return False
+        ok = cdo(f"{label}: vpd=max(e0(T)-e0(Td),0) [kPa]", [f"-expr,{expr}"], [mg], out, self.pre)
+        rm(mg)
+        return ok
+
     # ---- main
     def run(self) -> bool:
         c, y, t0 = self.c, self.year, time.time()
@@ -1083,6 +1110,19 @@ class YearJob:
                 self.comp_files.append((code, w, fs))
             self.log(f"derived {c.var}: " + " + ".join(
                 f"{w:g} x code {code:03d} ({len(fs)} files)" for code, w, fs in self.comp_files))
+        td_files = []
+        if c.vpd_from:
+            tdcode = c.vpd_from[1]
+            for m in months:
+                mf = find_month_files(c.in_main, f"{tdcode:03d}", y, m)
+                if not mf and alt_ok:
+                    mf = find_month_files(c.in_alt, f"{tdcode:03d}", y, m)
+                if not mf:
+                    self.issue(f"vpd: dewpoint code {tdcode:03d} lacks month {m} -- year skipped")
+                    return False
+                td_files += mf
+            self.log(f"derived vpd: e0(code {c.vpd_from[0]:03d}) - e0(code {tdcode:03d}) "
+                     f"({len(td_files)} dewpoint file(s))")
         self.log(f"input: {len(files)} file(s) over {len(months)} month(s), code {c.code3} "
                  f"({c.in_main}/{c.code3})")
         if len(months) < 12:
@@ -1327,7 +1367,51 @@ class YearJob:
                     self.issue("step 2 failed (land mask 0.05deg)")
                     return False
             src005 = self.msk05 if c.land_only else self.in005
- 
+
+        # ---- derived VPD (--vpd-from CODE_T,CODE_TD): per-timestep FAO-56
+        # vpd = max(e0(T) - e0(Td), 0) [kPa] on the native-grid intermediates,
+        # BEFORE the temporal aggregation (daily product = mean subdaily VPD)
+        if c.vpd_from:
+            tdcode = c.vpd_from[1]
+            base_v = f"era5_{c.var}{c.levt}_{y}_{c.ntag}"
+            td025 = t / f"era5_c{tdcode:03d}{c.levt}_{y}_{c.ntag}_025deg.nc"
+            vpd025 = t / f"{base_v}_vpd_025deg.nc"
+            if not self.remap_native(c.g025, td025,
+                                     f"remap dewpoint code {tdcode:03d} -> 0.25deg (VPD source)",
+                                     td_files, thresh) \
+               or not self._vpd_expr(self.in025, td025, vpd025, "0.25deg"):
+                self.issue("vpd: 0.25deg derivation failed")
+                return False
+            src025 = vpd025
+            if c.land_only:
+                rm(self.msk25)
+                if not cdo("land mask on 0.25deg VPD (ifthen)", ["ifthen"],
+                           [c.mask025, vpd025], self.msk25, self.pre):
+                    self.issue("vpd: land mask 0.25deg failed")
+                    return False
+                src025 = self.msk25
+            self.tmp_parts += [td025, vpd025]
+            if not c.no_005:
+                td005 = t / f"era5_c{tdcode:03d}{c.levt}_{y}_{c.ntag}_005deg.nc"
+                vpd005 = t / f"{base_v}_vpd_005deg.nc"
+                if not self.remap_native(c.g005, td005,
+                                         f"remap dewpoint code {tdcode:03d} -> 0.05deg (VPD source)",
+                                         td_files, thresh) \
+                   or not self._vpd_expr(self.in005, td005, vpd005, "0.05deg"):
+                    self.issue("vpd: 0.05deg derivation failed")
+                    return False
+                src005 = vpd005
+                if c.land_only:
+                    rm(self.msk05)
+                    if not cdo("land mask on 0.05deg VPD (ifthen)", ["ifthen"],
+                               [c.mask005, vpd005], self.msk05, self.pre):
+                        self.issue("vpd: land mask 0.05deg failed")
+                        return False
+                    src005 = self.msk05
+                self.tmp_parts += [td005, vpd005]
+            self.log(f"   derived vpd on native grids: {vpd025.name}"
+                     + (f", {vpd005.name}" if not c.no_005 else ""))
+
         # ---- step 3/5: fine products (0.25deg + 0.05deg families)
         # Short chains from the intermediates; the FIRST token is the MAIN
         # operator, every operator after it must be dash-prefixed.
@@ -1789,6 +1873,12 @@ def parse_args() -> tuple:
     ap.add_argument("--daily-only", action="store_true",
                     help="write only the daily product (era5_dm_*/era5_day_*); overrides "
                          "--subdaily / --interval")
+    ap.add_argument("--vpd-from", default="", metavar="CODE_T,CODE_TD",
+                    help="derive VPD [kPa] after FAO-56 from temperature and dewpoint "
+                         "(positional VAR must be 'vpd'; codes e.g. 167,168 = 2t,2d). "
+                         "VPD is computed per input timestep, so the daily product is "
+                         "the mean of the subdaily VPD (with 1D input: from the daily "
+                         "means e0(T)-e0(Td))")
     ap.add_argument("--roll", default="", metavar="N[,N...]",
                     help="after all years: trailing N-day windows of the daily product "
                          "(coarse grids) across year boundaries, e.g. 7,30,90 -> "
@@ -1907,9 +1997,22 @@ def parse_args() -> tuple:
     if not years:
         die("no years given")
     var = names[0]
- 
+
+    # ---- --vpd-from CODE_T,CODE_TD: derived VPD (positional VAR = "vpd")
+    vpd_from = ()
+    if a.vpd_from:
+        if var != "vpd":
+            die("--vpd-from requires the positional variable 'vpd' "
+                "(e.g. process_era5.py vpd 1985-2020 --vpd-from 167,168)")
+        pair = [p.strip() for p in a.vpd_from.split(",")]
+        if len(pair) != 2 or not all(p.isdigit() for p in pair):
+            die("--vpd-from expects CODE_T,CODE_TD (e.g. --vpd-from 167,168)")
+        vpd_from = (int(pair[0]), int(pair[1]))
+
     # ---- resolve short name <-> DKRZ parameter code
-    if re.fullmatch(r"\d+", var):
+    if vpd_from:
+        code = vpd_from[0]                           # primary tree: the temperature code
+    elif re.fullmatch(r"\d+", var):
         code = int(var)
         var = NAME_OF.get(code, f"c{code:03d}")
     elif var in DERIVED:
@@ -2079,7 +2182,7 @@ def parse_args() -> tuple:
         remap=remap, native_remap=native_remap, no_005=a.no_005, no_1deg=a.no_1deg,
         no_lowres=a.no_lowres,
         ger_only=a.germany_only, daily_only=a.daily_only, stat=stat, roll=a.roll, channel=channel,
-        comps=DERIVED.get(var, ()),
+        comps=DERIVED.get(var, ()), vpd_from=vpd_from,
         subdaily=a.subdaily, interval_h=a.interval,
         force=a.force, keep_tmp=a.keep_intermediate, heavy_par=a.parallel_heavy,
         swi_qm=a.swi_qm, swi_cal=swi_cal, swi_res=swi_res, swi_by=a.swi_qm_by,
