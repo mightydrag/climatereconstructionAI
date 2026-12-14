@@ -1,5 +1,7 @@
 import os
 
+import torch
+
 from .model.net import CRAINet
 from .model.asymmetric_net import AsymmetricNet
 from .model.paper_unet import PaperUNet
@@ -196,6 +198,18 @@ def evaluate(arg_file=None, prog_func=None):
             count += 1
             label = ckpt_dict["labels"][k]
             load_model(ckpt_dict, model, label=label)
+            # the checkpoint was loaded onto cfg.device; its weights and
+            # optimizer states are no longer needed once copied into the
+            # model, so move them back to the CPU to free GPU memory for
+            # the forward pass (train_stats etc. are kept)
+            for lab in ckpt_dict["labels"]:
+                for key in ("model", "optimizer"):
+                    if key in ckpt_dict[lab]:
+                        ckpt_dict[lab][key] = {
+                            k: v.cpu() for k, v in ckpt_dict[lab][key].items()
+                        }
+            if "cuda" in str(cfg.device):
+                torch.cuda.empty_cache()
             model.eval()
             batch_size = get_batch_size(model.parameters(), n_samples, image_sizes)
             iterator_val = iter(

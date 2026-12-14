@@ -49,20 +49,21 @@ class PConvBlock(nn.Module):
         pad_input = self.trans_pad(input, self.padding)
         pad_mask = self.trans_pad(mask, self.padding)
 
-        output = self.input_conv(pad_input * pad_mask)
+        # in-place on the freshly padded tensors: keeps the peak memory of
+        # the mask-weighted conv at one activation instead of two
+        output = self.input_conv(pad_input.mul_(pad_mask))
 
         if self.input_conv.bias is not None:
-            output_bias = self.input_conv.bias.view(1, -1, 1, 1).expand_as(output)
-        else:
-            output_bias = torch.zeros_like(output)
-
+            output.sub_(self.input_conv.bias.view(1, -1, 1, 1))
         with torch.no_grad():
             output_mask = self.mask_conv(pad_mask)
 
         no_update_holes = output_mask == 0
         mask_sum = output_mask.masked_fill_(no_update_holes, 1.0)
-        output_pre = (output - output_bias) / mask_sum + output_bias
-        output = output_pre.masked_fill_(no_update_holes, 0.0)
+        output.div_(mask_sum)
+        if self.input_conv.bias is not None:
+            output.add_(self.input_conv.bias.view(1, -1, 1, 1))
+        output = output.masked_fill_(no_update_holes, 0.0)
 
         new_mask = torch.ones_like(output)
         new_mask = new_mask.masked_fill_(no_update_holes, 0.0)
