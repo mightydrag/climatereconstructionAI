@@ -3557,7 +3557,15 @@ def main() -> None:
                  + f", {ylab}, config: {config_name or 'manual mode'}")
 
     def with_meta(title):
-        return f"{title}\n{meta_line}"
+        return title
+
+    def fig_meta(fig):
+        """Metadata line (variable, unit, years, config) as a figure-level
+        header: inside an axes title the long config name would stick out to
+        the left of the leftmost panel and tight_layout would widen the left
+        figure margin (white band on the left of the saved figure)."""
+        fig.text(0.5, 0.985, meta_line, ha="center", va="top", fontsize=8,
+                 color="0.35")
 
     def fig_note(fig, text):
         """Short 'what this figure says' footer on every plot."""
@@ -3661,7 +3669,8 @@ def main() -> None:
                 ax_hist.set_title(hist_title)
             if ax_hist.get_legend_handles_labels()[1]:
                 ax_hist.legend(frameon=False)
-            plt.tight_layout()
+            plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+            fig_meta(fig)
             fig_note(fig, metric_note(fname))
             fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
             plt.close(fig)
@@ -3709,7 +3718,8 @@ def main() -> None:
     ax.set_ylabel("Number of grid cells")
     ax.set_title(with_meta(f"Per-cell error quantiles, {ylab}"))
     ax.legend(frameon=False)
-    plt.tight_layout()
+    plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+    fig_meta(fig)
     fig_note(fig, METRIC_DESCRIPTIONS["error_quantiles_hist"])
     fig.savefig(out_dir / f"{tag}_error_quantiles_hist.png", dpi=150)
     plt.close(fig)
@@ -3867,7 +3877,8 @@ def main() -> None:
                                "(cell = mean ± std; 1 = gap fully closed, "
                                "0 = no gain over coarse input, <0 = worse)"))
         fig.colorbar(im, ax=ax, label="Fraction of gap closed")
-        plt.tight_layout()
+        plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+        fig_meta(fig)
         fig_note(fig, METRIC_DESCRIPTIONS["fgc_metrics"])
         fig.savefig(out_dir / f"{tag}_fgc_metrics.png", dpi=150)
         plt.close(fig)
@@ -3904,7 +3915,8 @@ def main() -> None:
         for ax in axes.ravel()[len(metrics):]:
             ax.axis("off")
         fig.suptitle(with_meta(f"Seasonal statistics (JJA = summer, red), {ylab}"))
-        plt.tight_layout()
+        plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+        fig_meta(fig)
         fig_note(fig, METRIC_DESCRIPTIONS["seasonal"])
         fig.savefig(out_dir / f"{tag}_seasonal.png", dpi=150)
         plt.close(fig)
@@ -3923,7 +3935,8 @@ def main() -> None:
         ax.set_ylim(0, 1)
         ax.set_title(with_meta("ROC curves for exceedance events"))
         ax.legend(frameon=False, fontsize=8, loc="lower right")
-        plt.tight_layout()
+        plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+        fig_meta(fig)
         fig_note(fig, METRIC_DESCRIPTIONS["roc"])
         fig.savefig(out_dir / f"{tag}_roc.png", dpi=150)
         plt.close(fig)
@@ -3941,7 +3954,8 @@ def main() -> None:
     ax.set_ylabel("NN quantiles")
     ax.set_title(with_meta(f"Pooled QQ plot, {ylab}"))
     ax.legend(frameon=False)
-    plt.tight_layout()
+    plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+    fig_meta(fig)
     fig_note(fig, METRIC_DESCRIPTIONS["qq"])
     fig.savefig(out_dir / f"{tag}_qq.png", dpi=150)
     plt.close(fig)
@@ -3977,7 +3991,8 @@ def main() -> None:
     ax_cdf.set_title(with_meta(f"Empirical CDF, {ylab}"))
     ax_cdf.legend(frameon=False)
 
-    plt.tight_layout()
+    plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+    fig_meta(fig)
     fig_note(fig, METRIC_DESCRIPTIONS["value_distribution"])
     fig.savefig(out_dir / f"{tag}_value_distribution.png", dpi=150)
     plt.close(fig)
@@ -4010,7 +4025,8 @@ def main() -> None:
         ax_err.axhline(0, color="k", lw=1)
         ax_err.set_ylabel("Error (NN - reference, area mean)")
         ax_err.set_xlabel("time")
-        plt.tight_layout()
+        plt.tight_layout(rect=(0, 0.05, 1, 0.93))
+        fig_meta(fig)
         fig_note(fig, METRIC_DESCRIPTIONS["timeseries"])
         fig.savefig(out_dir / f"{tag}_{kind}_{pname}_timeseries.png",
                     dpi=150)
@@ -4091,6 +4107,7 @@ def main() -> None:
                fontsize=8)
     fig.suptitle(with_meta("Evaluation summary over grid cells"), fontsize=10)
     plt.tight_layout(rect=(0, 0.07, 1, 0.9))
+    fig_meta(fig)
     fig_note(fig, METRIC_DESCRIPTIONS["value_summary"])
     fig.savefig(out_dir / f"{tag}_value_summary.png", dpi=150)
     plt.close(fig)
