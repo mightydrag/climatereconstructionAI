@@ -306,6 +306,29 @@ def get_batch_size(parameters, n_samples, image_sizes):
     return int(np.ceil(n_samples / partitions))
 
 
+def _model_forward(model, image, mask):
+    """Forward pass that splits the time axis on CUDA OOM.
+
+    The nets fold the time dimension into the batch (sequence_to_batch), so
+    a long window can exhaust the GPU even with batch size 1. Time steps are
+    independent unless a recurrent layer or time pooling is used; in those
+    cases (or when no time steps are left to split) the error is re-raised.
+    """
+    try:
+        return model(image, mask)
+    except torch.cuda.OutOfMemoryError:
+        recurrent = getattr(cfg, "recurrent_steps", 0) or getattr(cfg, "n_recurrent_steps", 0)
+        pooling = getattr(cfg, "time_pooling", "none")
+        if image.shape[1] <= 1 or recurrent or pooling not in (None, "none"):
+            raise
+        if image.is_cuda:
+            torch.cuda.empty_cache()
+        half = image.shape[1] // 2
+        out1 = _model_forward(model, image[:, :half], mask[:, :half])
+        out2 = _model_forward(model, image[:, half:], mask[:, half:])
+        return torch.cat([out1, out2], dim=1)
+
+
 def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model):
     if not os.path.exists(cfg.evaluation_dirs[0]):
         os.makedirs("{:s}".format(cfg.evaluation_dirs[0]))
@@ -336,20 +359,14 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             writer.add_graph(model, [data_dict["image"], data_dict["mask"]])
             writer.close()
 
-        # get results from trained network; on CUDA OOM, release the cached
-        # memory and retry once (batch size is already minimal at eval time)
+        # get results from trained network (time-chunked on CUDA OOM, see
+        # _model_forward; batch size is already minimal at eval time)
         with torch.no_grad():
-            try:
-                data_dict["output"] = model(
-                    data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
-                )
-            except torch.cuda.OutOfMemoryError:
-                if "cuda" not in str(cfg.device):
-                    raise
-                torch.cuda.empty_cache()
-                data_dict["output"] = model(
-                    data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
-                )
+            data_dict["output"] = _model_forward(
+                model,
+                data_dict["image"].to(cfg.device),
+                data_dict["mask"].to(cfg.device),
+            )
 
         # Choose time step, if lstm applied?
         aggregation = getattr(cfg, "target_aggregation", "none")
