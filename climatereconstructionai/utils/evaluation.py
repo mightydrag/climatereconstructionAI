@@ -336,11 +336,20 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             writer.add_graph(model, [data_dict["image"], data_dict["mask"]])
             writer.close()
 
-        # get results from trained network
+        # get results from trained network; on CUDA OOM, release the cached
+        # memory and retry once (batch size is already minimal at eval time)
         with torch.no_grad():
-            data_dict["output"] = model(
-                data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
-            )
+            try:
+                data_dict["output"] = model(
+                    data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
+                )
+            except torch.cuda.OutOfMemoryError:
+                if "cuda" not in str(cfg.device):
+                    raise
+                torch.cuda.empty_cache()
+                data_dict["output"] = model(
+                    data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
+                )
 
         # Choose time step, if lstm applied?
         aggregation = getattr(cfg, "target_aggregation", "none")
