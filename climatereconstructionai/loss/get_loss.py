@@ -239,6 +239,18 @@ class loss_criterion(torch.nn.Module):
                     self.criterions.append(DTRLoss(train_stats,
                                                    valid=(loss == 'dtr_valid')).to(cfg.device))
 
+        self.learned_weights = bool(getattr(cfg, 'learned_loss_weights', False))
+        if self.learned_weights:
+            # one trainable log-variance s_i per active loss term (Kendall & Gal
+            # 2017): total = sum(exp(-s_i) * lambda_i * L_i + s_i). At s_i = 0
+            # this is exactly the fixed-lambda total.
+            self.log_variances = torch.nn.ParameterDict()
+            for loss, lambda_ in lambda_dict.items():
+                if lambda_ > 0:
+                    self.log_variances[loss] = torch.nn.Parameter(
+                        torch.zeros(1, device=cfg.device)
+                    )
+
     def forward(self, img_mask, loss_mask, output, gt):
 
         data_dict = prepare_data_dict(img_mask, loss_mask, output, gt, self.tensors)
@@ -250,7 +262,11 @@ class loss_criterion(torch.nn.Module):
         loss_dict["total"] = 0
         for loss, lambda_value in cfg.lambda_dict.items():
             if lambda_value > 0 and loss in loss_dict.keys():
-                loss_w_lambda = loss_dict[loss] * lambda_value
+                if self.learned_weights and loss in self.log_variances:
+                    s = self.log_variances[loss]
+                    loss_w_lambda = torch.exp(-s) * loss_dict[loss] * lambda_value + s
+                else:
+                    loss_w_lambda = loss_dict[loss] * lambda_value
                 loss_dict["total"] += loss_w_lambda
                 loss_dict[loss] = loss_w_lambda.item()
 

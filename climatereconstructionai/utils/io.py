@@ -12,7 +12,7 @@ def get_state_dict_on_cpu(obj):
     return state_dict
 
 
-def save_ckpt(ckpt_name, train_stats, savelist):
+def save_ckpt(ckpt_name, train_stats, savelist, loss_comp=None):
     ckpt_dict = {"labels": [], "train_stats": train_stats}
     for label, iter, model, optimizer in savelist:
         if model is not None:
@@ -22,6 +22,9 @@ def save_ckpt(ckpt_name, train_stats, savelist):
                 "model": get_state_dict_on_cpu(model),
                 "optimizer": optimizer.state_dict(),
             }
+            if loss_comp is not None:
+                # learned per-term loss weights (--learned-loss-weights)
+                ckpt_dict[label]["loss_comp"] = get_state_dict_on_cpu(loss_comp)
     if ckpt_dict["labels"]:
         torch.save(ckpt_dict, ckpt_name)
 
@@ -46,7 +49,7 @@ def remap_state_dict_keys(state_dict):
     return remapped
 
 
-def load_model(ckpt_dict, model, optimizer=None, label=None):
+def load_model(ckpt_dict, model, optimizer=None, label=None, loss_comp=None):
     assert isinstance(model, nn.Module)
     if label is None:
         label = ckpt_dict["labels"][-1]
@@ -55,4 +58,6 @@ def load_model(ckpt_dict, model, optimizer=None, label=None):
     model.load_state_dict(ckpt_dict[label]["model"])
     if optimizer is not None:
         optimizer.load_state_dict(ckpt_dict[label]["optimizer"])
+    if loss_comp is not None and "loss_comp" in ckpt_dict[label]:
+        loss_comp.load_state_dict(ckpt_dict[label]["loss_comp"])
     return ckpt_dict[label]["n_iter"]
