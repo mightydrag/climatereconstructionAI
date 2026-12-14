@@ -259,6 +259,14 @@ def get_xr_dss(xr_dss_paths, data_types):
                     "--input-months requires a 'time' dimension in {:s}".format(path)
                 )
             ds = ds.isel(time=input_month_mask(ds["time"], input_months, path))
+        if data_type not in ds.data_vars:
+            # same convention as nc_loadchecker: a reference file whose only
+            # gridded field carries its own name (e.g. rzwc instead of the
+            # channel name vsw) is renamed to the channel name
+            fields = [v for v in ds.data_vars if ds[v].ndim >= 2]
+            if len(fields) == 1:
+                ds = ds.rename({fields[0]: data_type})
+
         ds1 = ds.copy()
 
         # ds = ds.drop_vars(data_type)
