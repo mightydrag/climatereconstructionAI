@@ -189,6 +189,30 @@ DROUGHT_CATEGORIES = {
 }
 
 
+def drought_event_stats(spei, threshold=-1.0):
+    """Drought event statistics along axis 0 of a SPEI series (one grid cell):
+    (n_events, max_duration, mean_duration) of consecutive runs with
+    SPEI <= threshold (durations in time steps, e.g. months). NaN months
+    count as non-drought and break a run."""
+    spei = np.asarray(spei, dtype=float)
+    in_d = spei <= threshold
+    n = in_d.shape[0]
+    durations = []
+    i = 0
+    while i < n:
+        if in_d[i]:
+            j = i
+            while j + 1 < n and in_d[j + 1]:
+                j += 1
+            durations.append(j - i + 1)
+            i = j + 1
+        else:
+            i += 1
+    if not durations:
+        return 0, 0, float("nan")
+    return len(durations), int(max(durations)), float(np.mean(durations))
+
+
 def drought_category_frequency(spei, categories=None):
     """Fraction of months in each drought category per grid cell.
 

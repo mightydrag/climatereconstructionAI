@@ -15,7 +15,8 @@
 # Settings can be overridden per submission, e.g.
 #   SSP=ssp245 MEMBERS=1-10 sbatch input/slurm-scripts/qdm-mpige.sh preprocess
 #   PRE_VARS=t2m,tp,tp_30dsum sbatch ...   (config keys; names come from the
-#                                           shared table climatereconstructionai/variables.py)
+#                                           shared table climatereconstructionai/variables.py;
+#                                           PRE_VARS= for none, ERA5-only)
 #   ERA5_VARS=q850,tp_era5 sbatch ...       inputs trained on ERA5, corrected against
 #                                           ERA5 instead of CERRA (default: all keys
 #                                           with an era5 source; ERA5_VARS= for none)
@@ -79,7 +80,7 @@ DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
 DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
 # Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1)
 # -> ERA5_VARS: fitted one by one against their ERA5 product (variables.py era5ref)
-PRE_VARS="${PRE_VARS:-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp
+PRE_VARS="${PRE_VARS-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp; empty = none
 TRACE=0.1                                   # mm (per day / per window)
 
 HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
@@ -116,6 +117,9 @@ FIT_VARS="$(python3 $VARTAB shorts "$PRE_VARS")"   # e.g. t2m -> 2t, mslp -> msl
 ERA5_VARS="${ERA5_VARS-$(python3 $VARTAB era5keys)}"
 ERA5_REFS="$( [ -n "$ERA5_VARS" ] && python3 $VARTAB era5ref "$ERA5" "$REG" "$ERA5_VARS" )"
 ERA5_SHORTS="$(awk '{print $2}' <<< "$ERA5_REFS" | paste -sd, -)"
+ALL_VARS="$PRE_VARS${ERA5_VARS:+${PRE_VARS:+,}$ERA5_VARS}"       # preprocess --vars
+APPLY_VARS="$FIT_VARS${ERA5_SHORTS:+${FIT_VARS:+,}$ERA5_SHORTS}"  # apply loop
+[ -n "$ALL_VARS" ] || { echo "PRE_VARS and ERA5_VARS are both empty -- nothing to do" >&2; exit 1; }
 QDM_ERA5="$QDM/era5"                                 # their transfer functions
 
 case "$STAGE" in
@@ -124,22 +128,24 @@ preprocess)
     python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
         --experiments "historical:${HIST_START}-2014" "${SSP}:2015-2100" \
-        --vars "$PRE_VARS${ERA5_VARS:+,$ERA5_VARS}" --members "$MEMBERS" --jobs "$JOBS" \
+        --vars "$ALL_VARS" --members "$MEMBERS" --jobs "$JOBS" \
         ${DRY_RUN:+--dry-run}
     ;;
 
 fit)
     mkdir -p "$QDM"
-    common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
-            --ratio-vars auto --period "$CAL" --group-by-month
-            --precip-trace "$TRACE" --time-floor D)
-    # historical members: EQM on the calibration climate
-    python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
-        --out "$QDM/qdm_hist.npz"
-    # scenario: QDM in 30-year windows (2015-2044 ... 2071-2100)
-    python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
-        --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
-        --out "$QDM/qdm_${SSP}.npz"
+    if [ -n "$FIT_VARS" ]; then
+        common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
+                --ratio-vars auto --period "$CAL" --group-by-month
+                --precip-trace "$TRACE" --time-floor D)
+        # historical members: EQM on the calibration climate
+        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
+            --out "$QDM/qdm_hist.npz"
+        # scenario: QDM in 30-year windows (2015-2044 ... 2071-2100)
+        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
+            --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
+            --out "$QDM/qdm_${SSP}.npz"
+    fi
     # ERA5-trained inputs: one fit per variable against its ERA5 product; the
     # dry-day trace only for precipitation (not for humidity, kg/kg)
     mkdir -p "$QDM_ERA5"
@@ -159,7 +165,7 @@ fit)
     ;;
 
 apply)
-    IFS=, read -ra vars <<< "$FIT_VARS${ERA5_SHORTS:+,$ERA5_SHORTS}"
+    IFS=, read -ra vars <<< "$APPLY_VARS"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
         key="$(python3 $VARTAB keys "$v")"   # output folder = config key, as for CERRA
