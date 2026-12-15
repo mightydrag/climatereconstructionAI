@@ -1366,6 +1366,17 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         "day-by-day values, 'auto' (default) = yearly for tas, daily for "
         "every other target variable",
     )
+    arg_parser.add_argument(
+        "--eval-batch-mode",
+        choices=("auto", "daily", "file"),
+        default="auto",
+        help="Batching of the infill loop in crai-evaluate: 'daily' processes "
+        "the test file day by day (many small batches, safe for large "
+        "experiments such as precipitation), 'file' loads the whole test "
+        "file into one batch (single forward pass, for smaller variables), "
+        "'auto' (default) = daily when a target is a precipitation variable, "
+        "file otherwise",
+    )
 
     arg_parser.add_argument(
         "--eval-format",
