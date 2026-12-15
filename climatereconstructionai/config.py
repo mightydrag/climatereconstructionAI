@@ -1338,6 +1338,16 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         default=None,
         help="Leadyear used for hindcast postprocessing infilling",
     )
+    arg_parser.add_argument(
+        "--eval-time-aggregation",
+        choices=("auto", "daily", "yearly"),
+        default="auto",
+        help="Time aggregation of the reference data in the skill "
+        "evaluations (evaluate_pp_skill / evaluate_spei_skill): 'yearly' "
+        "resamples the reference to annual means, 'daily' keeps the "
+        "day-by-day values, 'auto' (default) = yearly for tas, daily for "
+        "every other target variable",
+    )
 
     arg_parser.add_argument(
         "--eval-format",
