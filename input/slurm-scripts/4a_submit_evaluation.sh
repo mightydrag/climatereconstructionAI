@@ -55,6 +55,7 @@ declare -A VAR_FILE_MAP=(
     ["orography"]="orog"
     ["land_sea_mask"]="lsm"
     ["tp"]="tp"
+    ["tp_startday"]="tp_startday"
     ["relative_humidity"]="2r"
     ["surface_pressure"]="sp"
     ["wind_speed"]="10si"

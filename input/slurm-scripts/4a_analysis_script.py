@@ -310,6 +310,7 @@ VAR_FILE_DEFAULTS = {
     "orography":         "orog",
     "land_sea_mask":     "lsm",
     "tp":                "tp",
+    "tp_startday":       "tp_startday",
     "relative_humidity": "2r",
     "surface_pressure":  "sp",
     "wind_speed":        "10si",
@@ -1776,7 +1777,28 @@ PRECIP_VARS = {"tp", "pr", "precip", "precipitation", "rr", "tot_prec",
 
 
 def is_precip(*names):
-    return any(str(n).lower() in PRECIP_VARS for n in names if n)
+    for n in names:
+        if not n:
+            continue
+        n = str(n).lower()
+        if n in PRECIP_VARS or any(n.startswith(p + "_") for p in PRECIP_VARS):
+            return True
+    return False
+
+
+def is_spei(*names):
+    return any("spei" in str(n).lower() for n in names if n)
+
+
+def cell_drought_stats(nn, ref):
+    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
+    mean intensity of drought events (SPEI <= -1) and the frequency of the
+    moderate / severe / extreme categories, for NN and reference."""
+    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
+    for series, suffix in ((nn, "nn"), (ref, "ref")):
+        for name, f in pm.drought_category_frequency(series).items():
+            out.append(float(f))
+    return np.array(out, dtype="float64")
 
 
 def is_spei(*names):

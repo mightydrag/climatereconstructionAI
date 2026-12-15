@@ -259,6 +259,14 @@ def get_xr_dss(xr_dss_paths, data_types):
                     "--input-months requires a 'time' dimension in {:s}".format(path)
                 )
             ds = ds.isel(time=input_month_mask(ds["time"], input_months, path))
+        if data_type not in ds.data_vars:
+            # same convention as nc_loadchecker: a reference file whose only
+            # gridded field carries its own name (e.g. rzwc instead of the
+            # channel name vsw) is renamed to the channel name
+            fields = [v for v in ds.data_vars if ds[v].ndim >= 2]
+            if len(fields) == 1:
+                ds = ds.rename({fields[0]: data_type})
+
         ds1 = ds.copy()
 
         # ds = ds.drop_vars(data_type)
@@ -298,6 +306,38 @@ def get_batch_size(parameters, n_samples, image_sizes):
     return int(np.ceil(n_samples / partitions))
 
 
+def eval_batch_size(parameters, n_samples, image_sizes):
+    # Evaluate sample by sample unless batching was explicitly requested
+    # (--partitions > 1 or --maxmem): samples are independent, so batch size 1
+    # is exact and keeps each forward pass small enough to fit the GPU.
+    if cfg.maxmem is not None or cfg.partitions > 1:
+        return get_batch_size(parameters, n_samples, image_sizes)
+    return 1
+
+
+def _model_forward(model, image, mask):
+    """Forward pass that splits the time axis on CUDA OOM.
+
+    The nets fold the time dimension into the batch (sequence_to_batch), so
+    a long window can exhaust the GPU even with batch size 1. Time steps are
+    independent unless a recurrent layer or time pooling is used; in those
+    cases (or when no time steps are left to split) the error is re-raised.
+    """
+    try:
+        return model(image, mask)
+    except torch.cuda.OutOfMemoryError:
+        recurrent = getattr(cfg, "recurrent_steps", 0) or getattr(cfg, "n_recurrent_steps", 0)
+        pooling = getattr(cfg, "time_pooling", "none")
+        if image.shape[1] <= 1 or recurrent or pooling not in (None, "none"):
+            raise
+        if image.is_cuda:
+            torch.cuda.empty_cache()
+        half = image.shape[1] // 2
+        out1 = _model_forward(model, image[:, :half], mask[:, :half])
+        out2 = _model_forward(model, image[:, half:], mask[:, half:])
+        return torch.cat([out1, out2], dim=1)
+
+
 def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model):
     if not os.path.exists(cfg.evaluation_dirs[0]):
         os.makedirs("{:s}".format(cfg.evaluation_dirs[0]))
@@ -328,10 +368,13 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             writer.add_graph(model, [data_dict["image"], data_dict["mask"]])
             writer.close()
 
-        # get results from trained network
+        # get results from trained network (time-chunked on CUDA OOM, see
+        # _model_forward; batch size is already minimal at eval time)
         with torch.no_grad():
-            data_dict["output"] = model(
-                data_dict["image"].to(cfg.device), data_dict["mask"].to(cfg.device)
+            data_dict["output"] = _model_forward(
+                model,
+                data_dict["image"].to(cfg.device),
+                data_dict["mask"].to(cfg.device),
             )
 
         # Choose time step, if lstm applied?
@@ -629,7 +672,10 @@ def create_outputs(
                 dims=xr_dss[i_data][2],
                 coords=xr_dss[i_data][3],
             )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
 
             ds = reformat_dataset(
                 xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format
@@ -674,7 +720,10 @@ def create_outputs(
                     prm[:, p_idx], dims=xr_dss[i_data][2], coords=xr_dss[i_data][3],
                     attrs={"long_name": long_name, "units": p_units},
                 )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds.attrs["hurdle_threshold"] = float(getattr(cfg, "hurdle_threshold", 0.1))
             # 1: wet amounts = hurdle_threshold + Gamma(gamma_shape, wet_mean)
             # 0: wet amounts = Gamma(gamma_shape, wet_mean)
@@ -695,7 +744,10 @@ def create_outputs(
             ds = xr_dss[i_data][1].copy()
             ds[data_type] = xr.DataArray(samples[j].numpy(), dims=xr_dss[i_data][2],
                                          coords=xr_dss[i_data][3])
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds = reformat_dataset(xr_dss[i_data][0], ds, data_type, format_name=cfg.eval_format)
             ds.attrs["history"] = ("One random draw from the CRAI predictive "
                                    "distribution (--write-sample)\n")
@@ -716,7 +768,10 @@ def create_outputs(
                        "(Gaussian head); the mean is the output file",
                        "units": units},
             )
-            ds["time"] = xr_dss[i_data][0]["time"].values[index]
+            # assign a 1-element coordinate along the existing 'time' dim;
+            # a plain scalar assignment is rejected by current xarray
+            # ("dimension 'time' already exists as a scalar variable")
+            ds["time"] = ("time", xr_dss[i_data][0]["time"].values[index : index + 1])
             ds.attrs["history"] = (
                 "Gaussian head sigma from CRAI (Climate Reconstruction AI: "
                 "https://github.com/FREVA-CLINT/climatereconstructionAI)\n"

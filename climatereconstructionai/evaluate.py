@@ -1,11 +1,13 @@
 import os
 
+import torch
+
 from .model.net import CRAINet
 from .model.asymmetric_net import AsymmetricNet
 from .model.paper_unet import PaperUNet
 from .utils.evaluation import (
     infill,
-    get_batch_size,
+    eval_batch_size,
     get_xr_dss,
 )
 from .utils.io import load_ckpt, load_model
@@ -37,6 +39,17 @@ def resolve_model_name(model_dir, name):
             name = max(candidates, key=int)
     print("Using model:", name)
     return name
+
+
+def _to_cpu(obj):
+    # move every tensor in a (possibly nested) checkpoint entry to the CPU
+    if isinstance(obj, torch.Tensor):
+        return obj.cpu()
+    if isinstance(obj, dict):
+        return {k: _to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_to_cpu(v) for v in obj)
+    return obj
 
 
 def evaluate(arg_file=None, prog_func=None):
@@ -196,6 +209,16 @@ def evaluate(arg_file=None, prog_func=None):
             count += 1
             label = ckpt_dict["labels"][k]
             load_model(ckpt_dict, model, label=label)
+            # the checkpoint was loaded onto cfg.device; its weights and
+            # optimizer states are no longer needed once copied into the
+            # model, so move them back to the CPU to free GPU memory for
+            # the forward pass (train_stats etc. are kept)
+            for lab in ckpt_dict["labels"]:
+                for key in ("model", "optimizer"):
+                    if key in ckpt_dict[lab]:
+                        ckpt_dict[lab][key] = _to_cpu(ckpt_dict[lab][key])
+            if "cuda" in str(cfg.device):
+                torch.cuda.empty_cache()
             model.eval()
             batch_size = get_batch_size(model.parameters(), n_samples, image_sizes)
             # --eval-batch-mode: file = whole test file in one batch (single
@@ -250,7 +273,7 @@ def evaluate(arg_file=None, prog_func=None):
                 dss[-1] = dss[-1].assign_coords({"member": i_model})
 
             if len(dss) == 1:
-                ds = dss[-1].drop("member")
+                ds = dss[-1].drop_vars("member")
             else:
                 ds = xr.concat(dss, dim="member")
 
