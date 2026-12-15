@@ -71,7 +71,7 @@ def set_lambdas():
         lambda_dict["prc"] = 0.05
         lambda_dict["style"] = 10.0
     elif loss_criterion == 3:
-        lambda_dict["valid"] = 1.0
+        lambda_dict["valid"] = 20.0
 
     elif loss_criterion == 4:
         # lambda_dict["valid"] = 7.0
@@ -158,8 +158,8 @@ def set_lambdas():
         # joint temperature/dewpoint targets: L1 on the valid region plus the
         # FAO-56 vapour pressure deficit derived from them
         # (requires --vpd-data-types)
-        lambda_dict["valid"] = 1.0
-        lambda_dict["vpd_valid"] = 1.0
+        lambda_dict["valid"] = 20.0
+        lambda_dict["vpd_valid"] = 20.0
 
     elif loss_criterion == 16:
         # Gaussian head on the valid region (requires --gauss-data-types):
