@@ -157,11 +157,20 @@ def dataset_formatter(ds, data_type, basename):
             ds = xe.Regridder(ds, grid, "nearest_s2d")(ds, keep_attrs=True)
 
         if ds[data_type].dtype != "float32":
-            logging.warning(
-                "Incorrect data type for {}.\nData type has been converted to float32.".format(
-                    basename
+            # --dtype-warnings: all = warn per file (default), large = only
+            # when the loaded variable is big, none = silent; the conversion
+            # itself always happens
+            mode = getattr(cfg, "dtype_warnings", "all")
+            if mode == "large":
+                size_mb = float(ds[data_type].nbytes) / 1e6
+                if size_mb < float(getattr(cfg, "dtype_warning_min_mb", 100.0)):
+                    mode = "none"
+            if mode != "none":
+                logging.warning(
+                    "Incorrect data type for {}.\nData type has been converted to float32.".format(
+                        basename
+                    )
                 )
-            )
             ds[data_type] = ds[data_type].astype(dtype=np.float32)
 
     return ds
