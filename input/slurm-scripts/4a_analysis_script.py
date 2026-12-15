@@ -3179,7 +3179,31 @@ def main() -> None:
                   "low by construction (members averaged); use --nn-suffix "
                   "sample for the distribution metrics.")
     else:
+        # No coarse input files: per-metric FGC against the climatology
+        # baseline (gap = ref - ref.mean, as for the main FGC). Bias and
+        # variance-ratio gaps are zero by construction -> NaN; p98 and EMD
+        # are still meaningful.
+        base = ref_all - ref_all.mean()
+        sd_r = float(np.std(ref_all))
+        m_gap = args.fgc_min_gap
         fgc_rows.append(("MAE", fgc_scalar, fgc_map, None))
+        fgc_rows.append(("Delta mean", np.nan, fgc_bias_map, None))
+        fgc_rows.append(("Var ratio", np.nan, fgc_vr_map, None))
+        p98_ref = float(np.quantile(ref_all, 0.98))
+        dp_nn = float(np.quantile(nn_all, 0.98)) - p98_ref
+        dp_c = float(np.quantile(base, 0.98)) - p98_ref
+        fgc_rows.append(("Delta p98",
+                         (1 - abs(dp_nn) / abs(dp_c))
+                         if abs(dp_c) >= m_gap * sd_r else np.nan, None, None))
+        emd_nn = w1_1d(nn_all, ref_all)
+        emd_c = w1_1d(base, ref_all)
+        fgc_rows.append(("EMD", (1 - emd_nn / emd_c) if emd_c > 1e-12 else np.nan,
+                         None, None))
+        print("Fraction of gap closed per metric (vs climatology baseline, "
+              "no coarse input files; bias/var-ratio gaps are zero by "
+              "construction):")
+        for label, pooled, _, _ in fgc_rows:
+            print(f"  {label:<12s} {pooled:.4f}")
 
     # VALUE-style pooled scalars (on the pooled QQ samples)
     sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr)
