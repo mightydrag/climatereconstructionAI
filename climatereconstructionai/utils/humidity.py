@@ -17,9 +17,15 @@ water; below 0 degC it differs slightly from saturation over ice.
 
 Command line (post-processing of evaluated output files):
 
+    # single file pair:
     python -m climatereconstructionai.utils.humidity \
         --temperature tmax_output.nc:tmax --temperature tmin_output.nc:tmin \
         --dewpoint dewpoint_output.nc:dewpoint --out vpd.nc --temperature-unit K
+
+    # whole folder (per-year files like cerra_dm_t2max_ger_2016_crai_output.nc):
+    python -m climatereconstructionai.utils.humidity --in-dir <output_dir> \
+        --tokens t2max,t2min,dewpoint --var-map t2max:2tmax,t2min:2tmin,dewpoint:dewpoint
+    # -> writes cerra_dm_vpd_ger_2016_crai_output.nc etc. next to the inputs
 """
 
 import argparse
@@ -96,6 +102,85 @@ def _split_spec(spec):
     return path, var
 
 
+def _write_vpd(temps, tdew, out_path):
+    """Align inputs, compute VPD and write it as variable 'vpd' (kPa)."""
+    import xarray as xr
+
+    *temps, tdew = xr.align(*temps, tdew, join="exact")
+    vpd = vapour_pressure_deficit(temps, tdew)
+    vpd.name = "vpd"
+    vpd.attrs = {
+        "units": "kPa",
+        "long_name": "vapour pressure deficit",
+        "method": "FAO-56 Eq. 11/14" if len(temps) == 1 else "FAO-56 Eq. 11/12/14",
+        "references": FAO56_REFERENCE,
+    }
+    vpd.to_dataset().to_netcdf(out_path)
+
+
+def _run_folder(args):
+    """Batch mode: compute VPD for every group of files in --in-dir.
+
+    Files are grouped by replacing the first --tokens entry in the file name;
+    a complete group has one file per token (last token = dewpoint). The
+    output file name replaces the first token with --out-token ('vpd').
+    """
+    import glob
+    import os
+
+    import xarray as xr
+
+    tokens = [t.strip() for t in args.tokens.split(",") if t.strip()]
+    if not tokens:
+        raise ValueError("--tokens must list at least one variable token")
+    var_map = {}
+    for kv in (args.var_map or "").split(","):
+        if kv.strip():
+            tok, _, var = kv.partition(":")
+            var_map[tok.strip()] = var.strip() or tok.strip()
+
+    in_dir = args.in_dir
+    out_dir = args.out_dir or in_dir
+    os.makedirs(out_dir, exist_ok=True)
+
+    done, skipped = 0, 0
+    for path in sorted(glob.glob(os.path.join(in_dir, "*" + tokens[0] + "*"))):
+        name = os.path.basename(path)
+        partners = {tokens[0]: path}
+        ok = True
+        for tok in tokens[1:]:
+            p = os.path.join(in_dir, name.replace(tokens[0], tok))
+            if not os.path.isfile(p):
+                ok = False
+                break
+            partners[tok] = p
+        if not ok:
+            print(f"SKIP (missing partner files): {name}")
+            skipped += 1
+            continue
+        out_path = os.path.join(out_dir, name.replace(tokens[0], args.out_token))
+        if os.path.isfile(out_path) and not args.force:
+            print(f"SKIP (exists, --force to overwrite): {out_path}")
+            skipped += 1
+            continue
+        temps = []
+        for tok in tokens[:-1]:
+            with xr.open_dataset(partners[tok]) as ds:
+                temps.append(ds[var_map.get(tok, tok)]
+                             - (KELVIN_OFFSET if args.temperature_unit == "K" else 0.0))
+        dew_tok = tokens[-1]
+        dew_unit = args.dewpoint_unit or args.temperature_unit
+        with xr.open_dataset(partners[dew_tok]) as ds:
+            tdew = ds[var_map.get(dew_tok, dew_tok)] - (
+                KELVIN_OFFSET if dew_unit == "K" else 0.0)
+        _write_vpd(temps, tdew, out_path)
+        print(f"WROTE {out_path}")
+        done += 1
+    print(f"folder mode: {done} VPD files written, {skipped} skipped "
+          f"(in {in_dir} -> {out_dir})")
+    return 0 if done or skipped else 1
+
+
 def main(argv=None):
     import xarray as xr
 
@@ -107,11 +192,39 @@ def main(argv=None):
     parser.add_argument(
         "--temperature",
         action="append",
-        required=True,
-        help="FILE:VARIABLE; give once (T) or twice (Tmax, then Tmin)",
+        default=None,
+        help="FILE:VARIABLE; give once (T) or twice (Tmax, then Tmin). "
+        "Not used with --in-dir",
     )
-    parser.add_argument("--dewpoint", required=True, help="FILE:VARIABLE")
-    parser.add_argument("--out", required=True, help="Output netCDF file")
+    parser.add_argument("--dewpoint", default=None, help="FILE:VARIABLE")
+    parser.add_argument("--out", default=None, help="Output netCDF file (single-file mode)")
+    parser.add_argument(
+        "--in-dir",
+        default=None,
+        help="Folder mode: compute VPD for every complete group of files in "
+        "this directory (see --tokens); implies batch processing",
+    )
+    parser.add_argument("--out-dir", default=None, help="Output folder (default: --in-dir)")
+    parser.add_argument(
+        "--tokens",
+        default="t2max,t2min,dewpoint",
+        help="Comma-separated variable tokens in the file names; the LAST one "
+        "is the dewpoint, the others the temperature(s). Default: "
+        "t2max,t2min,dewpoint (CERRA-style per-year output files)",
+    )
+    parser.add_argument(
+        "--out-token",
+        default="vpd",
+        help="Token the output file name gets instead of the first --tokens "
+        "entry (default 'vpd', so *_t2max_* -> *_vpd_*)",
+    )
+    parser.add_argument(
+        "--var-map",
+        default="",
+        help="Optional FILE token -> netCDF variable name map, e.g. "
+        "'t2max:2tmax,t2min:2tmin,dewpoint:dewpoint'",
+    )
+    parser.add_argument("--force", action="store_true", help="Overwrite existing outputs")
     parser.add_argument("--temperature-unit", choices=("K", "C"), default="K")
     parser.add_argument(
         "--dewpoint-unit",
@@ -120,6 +233,13 @@ def main(argv=None):
         help="Unit of the dewpoint file; default: same as --temperature-unit",
     )
     args = parser.parse_args(argv)
+
+    if args.in_dir:
+        return _run_folder(args)
+
+    if not args.temperature or not args.dewpoint or not args.out:
+        parser.error("single-file mode needs --temperature, --dewpoint and --out "
+                     "(or use --in-dir for folder mode)")
 
     offset = KELVIN_OFFSET if args.temperature_unit == "K" else 0.0
     temps = []
@@ -130,16 +250,7 @@ def main(argv=None):
     dew_unit = args.dewpoint_unit or args.temperature_unit
     tdew = xr.open_dataset(path)[var] - (KELVIN_OFFSET if dew_unit == "K" else 0.0)
 
-    *temps, tdew = xr.align(*temps, tdew, join="exact")
-    vpd = vapour_pressure_deficit(temps, tdew)
-    vpd.name = "vpd"
-    vpd.attrs = {
-        "units": "kPa",
-        "long_name": "vapour pressure deficit",
-        "method": "FAO-56 Eq. 11/14" if len(temps) == 1 else "FAO-56 Eq. 11/12/14",
-        "references": FAO56_REFERENCE,
-    }
-    vpd.to_dataset().to_netcdf(args.out)
+    _write_vpd(temps, tdew, args.out)
 
 
 if __name__ == "__main__":
