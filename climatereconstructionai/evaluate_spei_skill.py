@@ -18,8 +18,10 @@ def evaluate_spei_skill(arg_file=None, prog_func=None):
 
     eval_path = [f"{cfg.evaluation_dirs[0]}/data/{name}" for name in cfg.eval_names]
 
-    # Load reference data
-    if cfg.data_types[0] == "tas":
+    # Load reference data; --eval-time-aggregation yearly = annual means,
+    # daily = day-by-day values, auto = yearly for tas, daily otherwise
+    agg = getattr(cfg, "eval_time_aggregation", "auto")
+    if agg == "yearly" or (agg == "auto" and cfg.data_types[0] == "tas"):
         ref_data = xr.open_dataset(cfg.reference_data)
         ref_data = ref_data.resample(time="1Y").mean()
     else:
