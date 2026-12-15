@@ -23,11 +23,11 @@
 #     --jobs N         parallel cdo processes   (default: 32)
 #
 #   ./submit-qdm-mpige.sh -t 04:00:00 --mem=5000 -- preprocess
-#       job name : qdm-mpige-preprocess-ssp370-1985-2015
-#   ./submit-qdm-mpige.sh --dependency=afterok:12345 -- fit --ssp ssp370
-#       job name : qdm-mpige-fit-ssp370-1985-2015
-#   ./submit-qdm-mpige.sh -- apply --cal 1985-2019 --members 1-10
-#       job name : qdm-mpige-apply-ssp370-1985-2019-m1-10
+#       job name : qdm-mpige-preprocess-ssp370-1985-2015-ger
+#   ./submit-qdm-mpige.sh --dependency=afterok:12345 -- fit --ssp ssp370 --reg ger32
+#       job name : qdm-mpige-fit-ssp370-1985-2015-ger32
+#   ./submit-qdm-mpige.sh -- apply --cal 1985-2019 --members 1-10 --reg ger16
+#       job name : qdm-mpige-apply-ssp370-1985-2019-ger16-m1-10
 #
 # Chain the stages with --dependency (sbatch option before --), using the job
 # id printed by the previous submission:
@@ -105,7 +105,7 @@ export SSP CAL MEMBERS REG JOBS
 if [ -n "${QDM_JOB_TAG:-}" ]; then
     tag="$QDM_JOB_TAG"
 else
-    tag="$STAGE-$SSP-$CAL"
+    tag="$STAGE-$SSP-$CAL-$REG"
     [ "$MEMBERS" != "all" ] && tag+="-m${MEMBERS}"
 fi
 tag="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._+=-' '_')"
