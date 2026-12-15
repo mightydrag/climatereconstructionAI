@@ -73,6 +73,16 @@ the plotted region), and --map-aspect auto (default) sets the y/x aspect to
 1/cos(mean latitude of the valid cells) so mid-latitude domains are not
 squeezed vertically.
 
+ANNUAL INDICES (--annual-indices 1, default): per-cell ETCCDI-style annual
+indices RX1day / SDII (precipitation), TXx (t2max), TNn (t2min) plus the
+interannual variability ratio (variance of the annual means over the years),
+as NN / reference / bias / relative-bias maps in <tag>_maps.nc, figures and
+the stats file.
+
+FIGURES PDF (--figures-pdf 1, default): all <tag>_*.png are packed into
+<tag>_figures.pdf, several per landscape page when they fit (shelf packing,
+images keep their aspect ratio, sorted by file name).
+
 Outputs (into --output-dir):
   <var>_maps_<y0>-<y1>.nc, <var>_stats_<y0>-<y1>.txt,
   <var>_paper_metrics.json, *.png
@@ -268,6 +278,17 @@ def metric_note(fname):
         cat = fname.split("_")[2]
         return (f"Fraction of months in the {cat} drought category per cell "
                 f"(Wang & Tian 2024): higher = more frequent {cat} drought.")
+    if fname == "interannual_var_ratio" or fname.startswith("idx_"):
+        if fname == "interannual_var_ratio":
+            return IDX_DESCRIPTIONS["interannual_var_ratio"]
+        parts = fname.split("_")  # idx_<label>_<suffix>
+        label, suffix = parts[1], parts[2]
+        base = IDX_DESCRIPTIONS.get(label, f"Annual index {label}.")
+        if suffix == "bias":
+            return base + " Shown: bias map (NN - reference); 0 = unbiased."
+        if suffix == "relbias":
+            return base + " Shown: relative bias ((NN - ref)/|ref|); 0 = unbiased."
+        return base + f" Shown: {suffix} field per cell."
     if fname.endswith("_anomaly"):
         base = fname[: -len("_anomaly")]
         base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
@@ -574,8 +595,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--figures-pdf", default="1",
                    help="1 (default): after all figures are written, combine "
                         "every <tag>_*.png in the output dir into "
-                        "<tag>_figures.pdf (one page per figure, sorted by "
-                        "name); 0 disables")
+                        "<tag>_figures.pdf, packing several figures per page "
+                        "when they fit (sorted by name); 0 disables")
+    p.add_argument("--annual-indices", default="1",
+                   help="1 (default): also compute the per-cell annual ETCCDI-"
+                        "style indices RX1day / SDII (precip), TXx (t2max), "
+                        "TNn (t2min) and the interannual variability ratio "
+                        "(variance of annual means), as maps + stats; 0 disables")
     return p.parse_args()
 
 
@@ -1775,6 +1801,69 @@ def cell_drought_stats(nn, ref):
     return np.array(out, dtype="float64")
 
 
+def is_spei(*names):
+    return any("spei" in str(n).lower() for n in names if n)
+
+
+def cell_drought_stats(nn, ref):
+    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
+    mean intensity of drought events (SPEI <= -1) and the frequency of the
+    moderate / severe / extreme categories, for NN and reference."""
+    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
+    for series, suffix in ((nn, "nn"), (ref, "ref")):
+        for name, f in pm.drought_category_frequency(series).items():
+            out.append(float(f))
+    return np.array(out, dtype="float64")
+
+
+IDX_METRIC_NAMES = ["yearmean_nn", "yearmean_ref", "yearmax_nn", "yearmax_ref",
+                    "yearmin_nn", "yearmin_ref", "sdii_nn", "sdii_ref"]
+
+IDX_LABELS = {
+    # index label -> (source metric, applies-to predicate on var/var_file)
+    "rx1day": ("yearmax", lambda v: is_precip(v)),
+    "sdii": ("sdii", lambda v: is_precip(v)),
+    "txx": ("yearmax", lambda v: "t2max" in str(v).lower() or "tasmax" in str(v).lower()),
+    "tnn": ("yearmin", lambda v: "t2min" in str(v).lower() or "tasmin" in str(v).lower()),
+}
+
+IDX_DESCRIPTIONS = {
+    "rx1day": "RX1day: annual maximum of daily precipitation; bias = NN minus reference per cell.",
+    "sdii": "SDII: Simple Daily Intensity Index, mean precipitation on wet days; bias = NN minus reference.",
+    "txx": "TXx: annual maximum of daily maximum temperature; bias = NN minus reference.",
+    "tnn": "TNn: annual minimum of daily minimum temperature; bias = NN minus reference.",
+    "interannual_var_ratio": "Interannual variability ratio per cell: variance of annual means (NN / reference); 1 = correct.",
+}
+
+
+def cell_index_stats(nn, ref, wet_thr):
+    """Per-cell annual indices for one year (time axis last): annual mean,
+    annual max (RX1day/TXx), annual min (TNn) and SDII (mean of wet days),
+    for NN and reference."""
+    nn = np.asarray(nn, dtype="float64")
+    ref = np.asarray(ref, dtype="float64")
+    vn = np.isfinite(nn)
+    vr = np.isfinite(ref)
+
+    def mean_of(v, ok):
+        return float(np.mean(v[ok])) if ok.any() else np.nan
+
+    sdii_nn = sdii_ref = np.nan
+    if wet_thr is not None:
+        wn = vn & (nn >= wet_thr)
+        wr = vr & (ref >= wet_thr)
+        sdii_nn = mean_of(nn, wn)
+        sdii_ref = mean_of(ref, wr)
+    return np.array([
+        mean_of(nn, vn), mean_of(ref, vr),
+        float(np.max(nn[vn])) if vn.any() else np.nan,
+        float(np.max(ref[vr])) if vr.any() else np.nan,
+        float(np.min(nn[vn])) if vn.any() else np.nan,
+        float(np.min(ref[vr])) if vr.any() else np.nan,
+        sdii_nn, sdii_ref,
+    ])
+
+
 def resolve_wet_threshold(spec, var, var_file, unit):
     """Wet-day threshold in the file unit, or None when disabled.
     'auto' -> 1 mm/day for precipitation variables only."""
@@ -2409,6 +2498,8 @@ def main() -> None:
     q_maps = {q: [] for q in error_quantiles}
     kge_maps = []  # per-year per-cell KGE (Wang & Tian 2024)
     drought_maps = []  # per-year per-cell SPEI drought stats (dim 'metric')
+    idx_maps = []  # per-year per-cell annual indices (dim 'metric')
+    indices_on = str(args.annual_indices) == "1"
     paper_nn_parts, paper_ref_parts = [], []  # full-year pooled samples
     spei_on = pm is not None and is_spei(var, var_file)
     nn_qq_samples, ref_qq_samples, coarse_qq_samples = [], [], []
@@ -2541,6 +2632,18 @@ def main() -> None:
                 dask_gufunc_kwargs={"output_sizes": {"metric": len(DROUGHT_METRIC_NAMES)}},
             ).assign_coords(metric=DROUGHT_METRIC_NAMES)
 
+        # per-cell annual indices (RX1day/SDII/TXx/TNn + annual means), one year
+        idx_y = None
+        if indices_on:
+            idx_y = xr.apply_ufunc(
+                cell_index_stats, nn.chunk({"time": -1}), ref.chunk({"time": -1}),
+                kwargs={"wet_thr": wet_thr},
+                input_core_dims=[["time"], ["time"]],
+                output_core_dims=[["metric"]],
+                dask="parallelized", output_dtypes=[np.float64],
+                dask_gufunc_kwargs={"output_sizes": {"metric": len(IDX_METRIC_NAMES)}},
+            ).assign_coords(metric=IDX_METRIC_NAMES)
+
         err_q = err.isel(time=slice(None, None, args.quantile_stride))
         q_y = {}
         for q in error_quantiles:
@@ -2577,6 +2680,7 @@ def main() -> None:
                if fgc_mom_y is not None else {}),
             "rank_stats": rank_y,
             **({"drought_stats": drought_y} if drought_y is not None else {}),
+            **({"idx_stats": idx_y} if idx_y is not None else {}),
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
             "sse": sse,
@@ -2700,6 +2804,8 @@ def main() -> None:
         kge_maps.append(stats["kge"])
         if "drought_stats" in stats.variables:
             drought_maps.append(stats["drought_stats"])
+        if "idx_stats" in stats.variables:
+            idx_maps.append(stats["idx_stats"])
         paper_nn_parts.append(stats["nn_full"].values.ravel().astype("float64"))
         paper_ref_parts.append(stats["ref_full"].values.ravel().astype("float64"))
         for q in error_quantiles:
@@ -2850,6 +2956,34 @@ def main() -> None:
         wet_rel_map = xr.where(wet_ref_map > 0,
                                100 * (wet_nn_map / wet_ref_map - 1), np.nan)
         rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+
+    # ---- annual ETCCDI-style indices (RX1day/SDII/TXx/TNn + interannual) --
+    index_maps = {}
+    idx_labels = []
+    if idx_maps:
+        idx_mean = mean_over_years(idx_maps)
+        var_keys = (str(var).lower(), str(var_file).lower())
+        for label, (src, applies) in IDX_LABELS.items():
+            if not any(applies(v) for v in var_keys):
+                continue
+            idx_labels.append(label)
+            nn_m = idx_mean.sel(metric=f"{src}_nn", drop=True)
+            ref_m = idx_mean.sel(metric=f"{src}_ref", drop=True)
+            bias_m = nn_m - ref_m
+            rel_m = xr.where(np.abs(ref_m) > 1e-12, bias_m / np.abs(ref_m), np.nan)
+            index_maps[f"idx_{label}_nn"] = nn_m
+            index_maps[f"idx_{label}_ref"] = ref_m
+            index_maps[f"idx_{label}_bias"] = bias_m
+            index_maps[f"idx_{label}_relbias"] = rel_m
+        # interannual variability ratio: variance of the annual means over years
+        ym_nn = xr.concat([m.sel(metric="yearmean_nn", drop=True) for m in idx_maps],
+                          dim="year").assign_coords(year=years)
+        ym_ref = xr.concat([m.sel(metric="yearmean_ref", drop=True) for m in idx_maps],
+                           dim="year").assign_coords(year=years)
+        index_maps["interannual_var_ratio"] = xr.where(
+            ym_ref.var("year") > 1e-12,
+            ym_nn.var("year") / ym_ref.var("year"), np.nan)
+        print(f"Annual indices for {var}: {idx_labels + ['interannual_var_ratio']}")
 
     # ---- Wang & Tian (2024) paper-comparable metrics ----------------------
     kge_map = mean_over_years(kge_maps) if kge_maps else None
@@ -3354,6 +3488,7 @@ def main() -> None:
         **({"kge": kge_map} if kge_map is not None else {}),
         **({f"drought_{m}": drought_mean.sel(metric=m, drop=True)
             for m in DROUGHT_METRIC_NAMES} if drought_mean is not None else {}),
+        **index_maps,
         "ref_mean": ref_mean_map,
         **{f"pct_bias_{qlabel(q)}": pct_maps[q] for q in pct_qs},
         **{f"pct_bias_abs_{qlabel(q)}": pct_abs_maps[q] for q in pct_qs},
@@ -3450,6 +3585,16 @@ def main() -> None:
                         f.write(f"  {label:<12s} {pooled:.6f}\n")
                 else:
                     f.write(f"  {label:<12s} {pooled:.6f}\n")
+        if index_maps:
+            f.write("\nAnnual ETCCDI-style indices (mean over grid cells, "
+                    "NN | ref | bias NN-ref):\n")
+            for label in idx_labels:
+                nn_v = float(index_maps[f"idx_{label}_nn"].mean())
+                ref_v = float(index_maps[f"idx_{label}_ref"].mean())
+                b_v = float(index_maps[f"idx_{label}_bias"].mean())
+                f.write(f"  {label:<8s} {nn_v:.6g} | {ref_v:.6g} | {b_v:.6g}\n")
+            f.write(f"  interannual_var_ratio: "
+                    f"{float(index_maps['interannual_var_ratio'].mean()):.6f}\n")
         if paper:
             f.write("\nWang & Tian (2024, doi:10.1007/s00382-024-07406-9) "
                     "paper metrics (pooled over all years/cells):\n")
@@ -3744,6 +3889,30 @@ def main() -> None:
                          f"Drought {m} per grid cell, {ylab} "
                          f"(Wang & Tian 2024)", mean_line=False,
                          hist_title=f"Distribution of per-cell {m}")
+    for label in idx_labels:
+        for suffix, cmap, vm in (("bias", "RdBu_r", None), ("relbias", "BrBG", None),
+                                 ("nn", "viridis", None), ("ref", "viridis", None)):
+            m = index_maps[f"idx_{label}_{suffix}"]
+            if suffix in ("bias", "relbias"):
+                vv = float(np.nanmax(np.abs(m.values))) if np.isfinite(m.values).any() else 1.0
+                vv = vv if vv > 0 else 1.0
+                map_and_hist(m, cmap, -vv, vv, f"idx {label} {suffix}",
+                             f"{label} {suffix}", f"idx_{label}_{suffix}",
+                             f"Annual index {label} {suffix} per grid cell, {ylab}",
+                             mean_line=False)
+            else:
+                map_and_hist(m, cmap, None, None, f"idx {label} {suffix}",
+                             f"{label} {suffix}", f"idx_{label}_{suffix}",
+                             f"Annual index {label} ({suffix}) per grid cell, {ylab}",
+                             mean_line=False)
+    if "interannual_var_ratio" in index_maps:
+        m = index_maps["interannual_var_ratio"]
+        dev = float(np.nanpercentile(np.abs(m.values - 1), 95)) if np.isfinite(m.values).any() else 0.5
+        dev = dev if dev > 0 else 0.5
+        map_and_hist(m, "RdBu_r", 1 - dev, 1 + dev, "Interannual var. ratio",
+                     "var(annual means) NN / ref", "interannual_var_ratio",
+                     f"Interannual variability ratio per grid cell, {ylab}",
+                     zero_line=None)
 
     # --- percentile biases ----------------------------------------------------
     pct_unit = "relative to ref. mean" if norm_pct else (unit or "variable units")
@@ -4103,22 +4272,75 @@ def main() -> None:
               f"{sorted(unknown)}")
 
     # ---- collect all written figures into one PDF -------------------------
+    # several figures per landscape page when they fit (shelf packing:
+    # images keep their aspect ratio, new shelf when the width runs out,
+    # new page when the height runs out)
     pngs = sorted(out_dir.glob(f"{tag}_*.png")) if str(args.figures_pdf) == "1" else []
     if pngs:
         from matplotlib.backends.backend_pdf import PdfPages
         pdf_path = out_dir / f"{tag}_figures.pdf"
+        PW, PH = 11.0, 8.5          # landscape letter
+        M = 0.25                    # page margin (inches)
+        TITLE_H = 0.3               # page title strip
+        GAP = 0.15                  # gap between shelf images
         with PdfPages(pdf_path) as pdf:
+            fig = None
+            shelf_top = 0.0
+            x = 0.0
+            shelf_h = 0.0
+            n_pages = 0
+
+            def new_page():
+                nonlocal fig, shelf_top, x, shelf_h, n_pages
+                if fig is not None:
+                    pdf.savefig(fig)
+                    plt.close(fig)
+                fig = plt.figure(figsize=(PW, PH))
+                fig.suptitle(f"{tag} - evaluation figures "
+                             f"(page {n_pages + 1})", fontsize=10)
+                n_pages += 1
+                shelf_top = PH - M - TITLE_H
+                x = M
+                shelf_h = 0.0
+
             for png in pngs:
                 img = plt.imread(png)
-                fig = plt.figure(figsize=(11, 8.5))
-                ax = fig.add_axes([0, 0, 1, 1])
+                ih, iw = img.shape[:2]
+                if fig is None:
+                    new_page()
+                # place on the current shelf, starting a new shelf (or page)
+                # when the image does not fit; an image always fits a fresh
+                # shelf because it is scaled to the available box
+                for _ in range(4):
+                    avail_w = PW - M - x
+                    avail_h = shelf_top - M
+                    if avail_h <= 0:
+                        new_page()
+                        continue
+                    if avail_w <= 0 and x > M + 1e-9:
+                        shelf_top -= shelf_h + GAP
+                        x = M
+                        shelf_h = 0.0
+                        if shelf_top - M < 0.5:
+                            new_page()
+                        continue
+                    s = min(avail_w / iw, avail_h / ih)
+                    if s <= 0:
+                        new_page()
+                        continue
+                    dw, dh = min(iw * s, avail_w), min(ih * s, avail_h)
+                    break
+                ax = fig.add_axes([x / PW, (shelf_top - dh) / PH, dw / PW, dh / PH])
                 ax.imshow(img)
                 ax.axis("off")
-                ax.set_title(png.name, fontsize=9)
+                ax.set_title(png.name, fontsize=7)
+                x += dw + GAP
+                shelf_h = max(shelf_h, dh)
+            if fig is not None:
                 pdf.savefig(fig)
                 plt.close(fig)
         print(f"All figures written. Combined PDF: {pdf_path} "
-              f"({len(pngs)} pages)")
+              f"({len(pngs)} figures, {n_pages} pages)")
 
 
 def run_climate_mode(argv) -> None:

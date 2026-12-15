@@ -1059,6 +1059,24 @@ def set_common_args():
         "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
         "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
     )
+    arg_parser.add_argument(
+        "--dtype-warnings",
+        choices=("all", "large", "none"),
+        default="all",
+        help="When to warn about the 'Incorrect data type ... converted to "
+        "float32' messages of the netCDF loader: 'all' (default, current "
+        "behaviour) warns for every file, 'large' only when the loaded "
+        "variable is bigger than --dtype-warning-min-mb (for large input "
+        "datasets), 'none' silences them (the conversion itself always "
+        "happens)",
+    )
+    arg_parser.add_argument(
+        "--dtype-warning-min-mb",
+        type=float,
+        default=100.0,
+        help="Size threshold in MB for --dtype-warnings large: warn only "
+        "when the loaded variable exceeds this in-memory size",
+    )
     return arg_parser
 
 
@@ -1337,6 +1355,27 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         type=int,
         default=None,
         help="Leadyear used for hindcast postprocessing infilling",
+    )
+    arg_parser.add_argument(
+        "--eval-time-aggregation",
+        choices=("auto", "daily", "yearly"),
+        default="auto",
+        help="Time aggregation of the reference data in the skill "
+        "evaluations (evaluate_pp_skill / evaluate_spei_skill): 'yearly' "
+        "resamples the reference to annual means, 'daily' keeps the "
+        "day-by-day values, 'auto' (default) = yearly for tas, daily for "
+        "every other target variable",
+    )
+    arg_parser.add_argument(
+        "--eval-batch-mode",
+        choices=("auto", "daily", "file"),
+        default="auto",
+        help="Batching of the infill loop in crai-evaluate: 'daily' processes "
+        "the test file day by day (many small batches, safe for large "
+        "experiments such as precipitation), 'file' loads the whole test "
+        "file into one batch (single forward pass, for smaller variables), "
+        "'auto' (default) = daily when a target is a precipitation variable, "
+        "file otherwise",
     )
 
     arg_parser.add_argument(
