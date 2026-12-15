@@ -224,6 +224,7 @@ DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
     + [f"freq_{c}_{s}" for s in ("nn", "ref")
        for c in ("moderate", "severe", "extreme")]
+    + [f"{m}_{s}" for m in ("nevents", "maxdur", "meandur") for s in ("nn", "ref")]
 )
 
 # One-line "what this metric says" footnotes for the figures (map_and_hist keys
@@ -278,6 +279,12 @@ def metric_note(fname):
         cat = fname.split("_")[2]
         return (f"Fraction of months in the {cat} drought category per cell "
                 f"(Wang & Tian 2024): higher = more frequent {cat} drought.")
+    if fname.startswith("drought_nevents"):
+        return "Number of drought events (consecutive months with SPEI <= -1) per cell: higher = more events."
+    if fname.startswith("drought_maxdur"):
+        return "Longest drought event duration (months, SPEI <= -1) per cell: higher = longer droughts."
+    if fname.startswith("drought_meandur"):
+        return "Mean drought event duration (months, SPEI <= -1) per cell: higher = longer droughts."
     if fname == "interannual_var_ratio" or fname.startswith("idx_"):
         if fname == "interannual_var_ratio":
             return IDX_DESCRIPTIONS["interannual_var_ratio"]
@@ -1792,27 +1799,16 @@ def is_spei(*names):
 
 def cell_drought_stats(nn, ref):
     """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
-    mean intensity of drought events (SPEI <= -1) and the frequency of the
-    moderate / severe / extreme categories, for NN and reference."""
+    mean intensity of drought events (SPEI <= -1), frequency of the
+    moderate / severe / extreme categories, and event count / max / mean
+    duration (consecutive steps with SPEI <= -1), for NN and reference."""
     out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
     for series, suffix in ((nn, "nn"), (ref, "ref")):
         for name, f in pm.drought_category_frequency(series).items():
             out.append(float(f))
-    return np.array(out, dtype="float64")
-
-
-def is_spei(*names):
-    return any("spei" in str(n).lower() for n in names if n)
-
-
-def cell_drought_stats(nn, ref):
-    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
-    mean intensity of drought events (SPEI <= -1) and the frequency of the
-    moderate / severe / extreme categories, for NN and reference."""
-    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
     for series, suffix in ((nn, "nn"), (ref, "ref")):
-        for name, f in pm.drought_category_frequency(series).items():
-            out.append(float(f))
+        n_ev, max_d, mean_d = pm.drought_event_stats(series)
+        out.extend([float(n_ev), float(max_d), mean_d])
     return np.array(out, dtype="float64")
 
 
@@ -2498,6 +2494,7 @@ def main() -> None:
     q_maps = {q: [] for q in error_quantiles}
     kge_maps = []  # per-year per-cell KGE (Wang & Tian 2024)
     drought_maps = []  # per-year per-cell SPEI drought stats (dim 'metric')
+    drought_af = {"nn": [], "ref": []}  # per-year drought area fraction series
     idx_maps = []  # per-year per-cell annual indices (dim 'metric')
     indices_on = str(args.annual_indices) == "1"
     paper_nn_parts, paper_ref_parts = [], []  # full-year pooled samples
@@ -2631,6 +2628,11 @@ def main() -> None:
                 dask="parallelized", output_dtypes=[np.float64],
                 dask_gufunc_kwargs={"output_sizes": {"metric": len(DROUGHT_METRIC_NAMES)}},
             ).assign_coords(metric=DROUGHT_METRIC_NAMES)
+            # drought area fraction: share of valid cells with SPEI <= -1 per step
+            drought_y_af = {
+                "nn": (nn <= -1.0).where(nn.notnull()).mean(dim=[p_lat, p_lon]),
+                "ref": (ref <= -1.0).where(ref.notnull()).mean(dim=[p_lat, p_lon]),
+            }
 
         # per-cell annual indices (RX1day/SDII/TXx/TNn + annual means), one year
         idx_y = None
@@ -2680,6 +2682,8 @@ def main() -> None:
                if fgc_mom_y is not None else {}),
             "rank_stats": rank_y,
             **({"drought_stats": drought_y} if drought_y is not None else {}),
+            **({f"drought_af_{k}": v for k, v in drought_y_af.items()}
+               if spei_on else {}),
             **({"idx_stats": idx_y} if idx_y is not None else {}),
             **{f"q{int(q * 100)}": q_y[q] for q in error_quantiles},
             "se": se,
@@ -2804,6 +2808,9 @@ def main() -> None:
         kge_maps.append(stats["kge"])
         if "drought_stats" in stats.variables:
             drought_maps.append(stats["drought_stats"])
+            if spei_on:
+                drought_af["nn"].append(stats["drought_af_nn"].values)
+                drought_af["ref"].append(stats["drought_af_ref"].values)
         if "idx_stats" in stats.variables:
             idx_maps.append(stats["idx_stats"])
         paper_nn_parts.append(stats["nn_full"].values.ravel().astype("float64"))
@@ -3019,6 +3026,11 @@ def main() -> None:
         if drought_mean is not None:
             for m in DROUGHT_METRIC_NAMES:
                 paper[f"drought_{m}"] = float(drought_mean.sel(metric=m, drop=True).mean())
+            if drought_af["nn"]:
+                paper["drought_area_fraction_nn"] = float(
+                    np.nanmean(np.concatenate(drought_af["nn"])))
+                paper["drought_area_fraction_ref"] = float(
+                    np.nanmean(np.concatenate(drought_af["ref"])))
         print("\nWang & Tian (2024) paper metrics (pooled over all years/cells):")
         for k, v in paper.items():
             if k == "percentile_bins":

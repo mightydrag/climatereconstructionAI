@@ -113,6 +113,12 @@ def main(argv=None):
     parser.add_argument("--dewpoint", required=True, help="FILE:VARIABLE")
     parser.add_argument("--out", required=True, help="Output netCDF file")
     parser.add_argument("--temperature-unit", choices=("K", "C"), default="K")
+    parser.add_argument(
+        "--dewpoint-unit",
+        choices=("K", "C"),
+        default=None,
+        help="Unit of the dewpoint file; default: same as --temperature-unit",
+    )
     args = parser.parse_args(argv)
 
     offset = KELVIN_OFFSET if args.temperature_unit == "K" else 0.0
@@ -121,7 +127,8 @@ def main(argv=None):
         path, var = _split_spec(spec)
         temps.append(xr.open_dataset(path)[var] - offset)
     path, var = _split_spec(args.dewpoint)
-    tdew = xr.open_dataset(path)[var] - offset
+    dew_unit = args.dewpoint_unit or args.temperature_unit
+    tdew = xr.open_dataset(path)[var] - (KELVIN_OFFSET if dew_unit == "K" else 0.0)
 
     *temps, tdew = xr.align(*temps, tdew, join="exact")
     vpd = vapour_pressure_deficit(temps, tdew)
