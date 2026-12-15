@@ -1059,6 +1059,24 @@ def set_common_args():
         "VPD = (e0(Tmax) + e0(Tmin)) / 2 - e0(Td) "
         "(FAO-56, Allen et al. 1998, Eqs. 11, 12, 14)",
     )
+    arg_parser.add_argument(
+        "--dtype-warnings",
+        choices=("all", "large", "none"),
+        default="all",
+        help="When to warn about the 'Incorrect data type ... converted to "
+        "float32' messages of the netCDF loader: 'all' (default, current "
+        "behaviour) warns for every file, 'large' only when the loaded "
+        "variable is bigger than --dtype-warning-min-mb (for large input "
+        "datasets), 'none' silences them (the conversion itself always "
+        "happens)",
+    )
+    arg_parser.add_argument(
+        "--dtype-warning-min-mb",
+        type=float,
+        default=100.0,
+        help="Size threshold in MB for --dtype-warnings large: warn only "
+        "when the loaded variable exceeds this in-memory size",
+    )
     return arg_parser
 
 
