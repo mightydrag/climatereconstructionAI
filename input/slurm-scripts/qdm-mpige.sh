@@ -82,7 +82,7 @@ DEFAULT_VARS="t2m" #,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh8
 # Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1)
 # -> ERA5_VARS: fitted one by one against their ERA5 product (variables.py era5ref)
 PRE_VARS="${PRE_VARS-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp; empty = none
-TRACE=0.1                                   # mm (per day / per window)
+TRACE="${TRACE:-0.1}"                       # mm (per day / per window)
 
 HIST="$MPI/{key}/{key}_day_${MODEL}_historical_*.nc"
 SCEN="$MPI/{key}/{key}_day_${MODEL}_${SSP}_*.nc"
