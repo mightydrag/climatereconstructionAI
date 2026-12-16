@@ -21,6 +21,9 @@
 #     --era5-vars LIST ERA5-trained keys          (default: all, see ERA5_VARS=)
 #     --reg REG        region of the 2deg files  (default: ger)
 #     --jobs N         parallel cdo processes   (default: 32)
+#     --grid-from FILE 2deg remap-target file   (default: env GRID_FROM, else an
+#                          ERA5/CERRA t2m 2deg file of HIST_START and REG)
+#     --trace X        dry-day threshold, mm    (default: 0.1, see qdm-mpige.sh)
 #
 #   ./submit-qdm-mpige.sh -t 04:00:00 --mem=5000 -- preprocess
 #       job name : qdm-mpige-preprocess-ssp370-1985-2015-ger
@@ -83,7 +86,7 @@ n=${#STAGE_ARGS[@]}; i=0
 while [ $i -lt $n ]; do
     a="${STAGE_ARGS[$i]}"
     case "$a" in
-        --ssp|--cal|--members|--vars|--era5-vars|--reg|--jobs)
+        --ssp|--cal|--members|--vars|--era5-vars|--reg|--jobs|--grid-from|--trace)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
             case "$a" in
                 --ssp)       SSP="${STAGE_ARGS[$i]}" ;;
@@ -93,6 +96,8 @@ while [ $i -lt $n ]; do
                 --era5-vars) export ERA5_VARS="${STAGE_ARGS[$i]}" ;;
                 --reg)       REG="${STAGE_ARGS[$i]}" ;;
                 --jobs)      JOBS="${STAGE_ARGS[$i]}" ;;
+                --grid-from) export GRID_FROM="${STAGE_ARGS[$i]}" ;;
+                --trace)     export TRACE="${STAGE_ARGS[$i]}" ;;
             esac ;;
         *) echo "ERROR: unknown stage option '$a'" >&2; usage ;;
     esac
