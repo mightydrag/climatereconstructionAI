@@ -85,9 +85,14 @@ STAGE_ARGS=("${ARGS[@]:1}")
 n=${#STAGE_ARGS[@]}; i=0
 while [ $i -lt $n ]; do
     a="${STAGE_ARGS[$i]}"
+    # skip stray blank args (e.g. a '\ ' line continuation leaves a literal space)
+    [ -n "${a//[[:space:]]/}" ] || { i=$((i + 1)); continue; }
     case "$a" in
         --ssp|--cal|--members|--vars|--era5-vars|--reg|--jobs|--grid-from|--trace)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
+            case "${STAGE_ARGS[$i]}" in
+                --*) echo "ERROR: $a needs a value, got '${STAGE_ARGS[$i]}'" >&2; exit 2 ;;
+            esac
             case "$a" in
                 --ssp)       SSP="${STAGE_ARGS[$i]}" ;;
                 --cal)       CAL="${STAGE_ARGS[$i]}" ;;
