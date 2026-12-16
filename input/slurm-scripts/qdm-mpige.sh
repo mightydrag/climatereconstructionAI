@@ -108,6 +108,7 @@ fi
 set -u
 # the env's libstdc++ first: the system one in /lib64 lacks GLIBCXX_3.4.29
 # (needed by libLerc, loaded via Pillow/torchvision)
+LD_LIBRARY_PATH_PRE_CONDA="${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONUNBUFFERED=1       # progress lines appear in the log as they happen
 cd "$REPO"
@@ -125,9 +126,11 @@ QDM_ERA5="$QDM/era5"                                 # their transfer functions
 
 case "$STAGE" in
 preprocess)
+    # cdo is a spack binary: with the conda lib dir on LD_LIBRARY_PATH it loads
+    # the env's libicuuc, which needs a newer GLIBCXX than spack's libstdc++
+    # ("version `GLIBCXX_3.4.30' not found"). Run the cdo stage without it.
     echo "grid: $GRID_FROM"
-    unset LD_LIBRARY_PATH
-    python3 notebooks/mpige_preprocess.py \
+    LD_LIBRARY_PATH="$LD_LIBRARY_PATH_PRE_CONDA" python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
         --experiments "historical:${HIST_START}-2014" "${SSP}:2015-2100" \
         --vars "$ALL_VARS" --members "$MEMBERS" --jobs "$JOBS" \
