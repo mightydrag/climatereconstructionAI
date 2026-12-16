@@ -29,7 +29,7 @@
 #SBATCH -p compute
 #SBATCH --account=kd1418
 #SBATCH -c 32
-#SBATCH --mem=5000
+#SBATCH --mem=20000
 #SBATCH --time=04:00:00
 #SBATCH --output=logs/qdm-mpige_%j.out
 #SBATCH --error=logs/qdm-mpige_%j.err
@@ -37,7 +37,8 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 
 set -euo pipefail
-
+unset LD_LIBRARY_PATH
+module load cdo
 STAGE="${1:?usage: qdm-mpige.sh preprocess|fit|apply}"
 
 # ---- settings --------------------------------------------------------------
@@ -50,7 +51,7 @@ MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
 MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields
 SSP="${SSP:-ssp370}"
-MEMBERS="${MEMBERS:-all}"
+MEMBERS="${MEMBERS:-r*i1p1f1}"
 CAL="${CAL:-1985-2015}"                     # calibration period (hist + SSP years)
 HIST_START="${CAL%-*}"
 JOBS="${JOBS:-32}"                          # parallel cdo processes
@@ -60,24 +61,24 @@ MODEL=MPI-ESM1-2-LR
 # (2deg files are named like the 0.1deg ones with _2deg instead of _01deg)
 if [ -z "${GRID_FROM:-}" ]; then
     shopt -s nullglob
-    grid_files=("$CERRA"/t2m/cerra_dm_t2m_"${HIST_START}"_*_"${REG}"_2deg.nc)
+    grid_files=("$ERA5"/2t/era5_dm_2t_"${HIST_START}"_*_"${REG}"_2deg.nc)
     shopt -u nullglob
     [ ${#grid_files[@]} -gt 0 ] || { echo "no 2deg CERRA t2m file for $HIST_START" >&2; exit 1; }
     GRID_FROM="${grid_files[0]}"
 fi
 # 2deg CERRA reference; '*' folder because u/v live in uv/, the year pattern
 # keeps t2m from matching t2m_10dmean
-REF="$CERRA/*/cerra_dm_{key}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
+REF="$ERA5/*/era5_dm_{key}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
 
 # config keys (folder names) to process. Everything else -- CERRA names, folder
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
-DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
-DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
+DEFAULT_VARS="t2m" #,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
+#DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 # root-zone soil moisture (JSBACH mrsol over 0-1 m) and its memory windows,
 # next-day predictors of the start-day precipitation runs (CERRA --leads 1)
-DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
-DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
+#DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
+#DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
 # Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1)
 # -> ERA5_VARS: fitted one by one against their ERA5 product (variables.py era5ref)
 PRE_VARS="${PRE_VARS-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp; empty = none

@@ -26,8 +26,8 @@
 #SBATCH --job-name=cerra_py          # override at submit (-J <name>)
 #SBATCH --partition=compute
 #SBATCH --time=03:00:00
-#SBATCH --output=process_cerra_%j_comment.log   # override at submit (-o/-e)
-#SBATCH --error=process_cerra_%j_error.log
+#SBATCH --output=./cerra_slurm_output/process_cerra_%j_comment.log   # override at submit (-o/-e)
+#SBATCH --error=./cerra_slurm_output/process_cerra_%j_error.log
 #SBATCH --mail-type=START,END,FAIL   # add --mail-user=... at submit
 #SBATCH --account=uo1075
 #SBATCH --cpus-per-task=32

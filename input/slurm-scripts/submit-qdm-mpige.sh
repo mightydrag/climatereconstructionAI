@@ -44,7 +44,8 @@
 #   WORK CERRA ERA5 MPI QDM MPI_QDM REG ...   as read by qdm-mpige.sh
 # ============================================================================
 set -euo pipefail
-
+unset LD_LIBRARY_PATH
+module load cdo
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JOB_SCRIPT="$HERE/qdm-mpige.sh"
 LOG_DIR="${QDM_LOG_DIR:-$HERE/qdm_slurm_output}"
