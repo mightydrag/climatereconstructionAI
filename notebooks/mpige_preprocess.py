@@ -508,10 +508,11 @@ def main(argv=None):
     def work(job):
         for _, final in job["outputs"]:
             os.makedirs(os.path.dirname(final), exist_ok=True)
-        rc, log = 0, ""
+        rc, log, failed_cmd = 0, "", None
         for cmd in job["cmds"]:
             rc, log = run(cmd, args.dry_run)
             if rc:
+                failed_cmd = cmd
                 break
         if not args.dry_run:
             for tmp, final in job["outputs"]:
@@ -522,7 +523,7 @@ def main(argv=None):
             for f in job["cleanup"]:
                 if os.path.exists(f):
                     os.remove(f)
-        return job, rc, log
+        return job, rc, log, failed_cmd
 
     def show(cmd):
         return " ".join(shlex.quote(c) for c in cmd)
@@ -535,19 +536,20 @@ def main(argv=None):
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = [pool.submit(work, j) for j in jobs]
             for i, fut in enumerate(as_completed(futures), 1):
-                job, rc, log = fut.result()
+                job, rc, log, failed_cmd = fut.result()
                 status = "ok" if rc == 0 else "FAILED"
                 print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]))
                 if rc:
-                    failed.append((job, log))
+                    failed.append((job, log, failed_cmd))
 
     # ---- report ----
     for n in notes:
         print("NOTE: " + n)
     for m in missing:
         print("MISSING: " + m)
-    for job, log in failed:
-        print("FAILED: {} {} {}\n{}".format(*job["label"], log))
+    for job, log, failed_cmd in failed:
+        print("FAILED: {} {} {}\n  cmd: {}\n{}".format(
+            *job["label"], show(failed_cmd) if failed_cmd else "<unknown>", log))
 
     print("\n" + fit_hint(keys))
     return 1 if failed else 0
