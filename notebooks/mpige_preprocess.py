@@ -5,7 +5,8 @@ For every ensemble member, experiment and variable this script runs ONE cdo
 chain on the DKRZ CMIP6 pool:
 
     pick the files of the requested years (by the date range in the file name)
-    -> mergetime -> selyear -> sellevel (pressure-level variables)
+    -> sellevel first (pressure-level variables; all requested levels of one
+       raw variable in a single pass) -> mergetime -> selyear
     -> conservative remap onto the grid of the coarse CERRA inputs (and with it
        the cut to the region), using weights computed once
     -> unit conversion -> rename to the CERRA short name (--data-types name)
@@ -199,6 +200,9 @@ def build_cmd(spec, files, first, last, grid, weights, out_file, cdo, threads, s
     cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads)]
     if level is not None or spec.get("reduce_dim"):
         cmd.append("--reduce_dim")
+    if level is not None:
+        # before remap: remap a single level instead of the full 3D field
+        cmd.append("-sellevel,{}".format(level))
     if not spec.get("renamed_by_ops"):
         cmd.append("-setname,{}".format(spec["short"]))
     if spec.get("units"):
@@ -207,8 +211,6 @@ def build_cmd(spec, files, first, last, grid, weights, out_file, cdo, threads, s
     if settime:
         cmd.append("-settime,{}".format(settime))
     cmd.append("-remap,{},{}".format(grid, weights))
-    if level is not None:
-        cmd.append("-sellevel,{}".format(level))
     cmd.append("-selyear,{}/{}".format(first, last))
     cmd.append("-mergetime")
     cmd += files
@@ -229,6 +231,9 @@ def build_rolling_cmds(roll, base, files, spin, last, splits, grid, weights, con
     stamp = {"trailing": "last", "centered": "middle"}[align]
     cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads),
            "--timestat_date", stamp]
+    if base.get("level") is not None:
+        # before run*/remap: operate on a single level, not the full 3D field
+        cmd.append("-sellevel,{}".format(base["level"]))
     cmd.append("-setname,{}".format(roll["short"]))
     if base.get("units"):
         cmd.append("-setattribute,{}@units={}".format(roll["short"], base["units"]))
@@ -237,8 +242,6 @@ def build_rolling_cmds(roll, base, files, spin, last, splits, grid, weights, con
     cmd.append("-run{},{}".format(roll["stat"], roll["days"]))
     cmd += list(base.get("ops", []))
     cmd.append("-remap,{},{}".format(grid, weights))
-    if base.get("level") is not None:
-        cmd.append("-sellevel,{}".format(base["level"]))
     cmd.append("-selyear,{}/{}".format(spin, last))
     cmd.append("-mergetime")
     cmd += files
@@ -266,10 +269,11 @@ def build_lag_cmds(lag, base, files, spin, last, splits, grid, weights, cont,
     cmd = [cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4", "-P", str(threads)]
     if base.get("level") is not None or base.get("reduce_dim"):
         cmd.append("--reduce_dim")
+    if base.get("level") is not None:
+        # before remap: remap a single level instead of the full 3D field
+        cmd.append("-sellevel,{}".format(base["level"]))
     cmd += list(base.get("ops", []))
     cmd.append("-remap,{},{}".format(grid, weights))
-    if base.get("level") is not None:
-        cmd.append("-sellevel,{}".format(base["level"]))
     cmd.append("-selyear,{}/{}".format(spin, last))
     cmd.append("-mergetime")
     cmd += files
@@ -385,10 +389,25 @@ def main(argv=None):
 
     # ---- daily variables ----
     daily = [k for k in keys if k in VARIABLES]
+    # pressure-level keys that share one raw MPI variable (e.g. t850,t700,t500
+    # all read "ta"): extract all requested levels in ONE pass over the raw
+    # 3D files, then remap each level separately (cheap, 2D)
+    level_groups = {}
+    plain = []
+    for k in daily:
+        spec = VARIABLES[k]
+        if spec.get("level") is not None:
+            level_groups.setdefault((spec["mpi"], spec["table"]), []).append(k)
+        else:
+            plain.append(k)
+    multi = {g: ks for g, ks in level_groups.items() if len(ks) > 1}
+    grouped_keys = {k for ks in multi.values() for k in ks}
+    plain = [k for k in plain if k not in grouped_keys] + \
+            [k for g, ks in level_groups.items() if len(ks) == 1 for k in ks]
     for exp, first, last in experiments:
         members = parse_members(args.members, list_members(exp_dir(exp)))
         print("{}: {} members, {}-{}".format(exp, len(members), first, last))
-        for key in daily:
+        for key in plain:
             spec = VARIABLES[key]
             for mem in members:
                 files, version, n_versions, covered = find_files(
@@ -407,6 +426,53 @@ def main(argv=None):
                 jobs.append(dict(label=(exp, mem, key), cmds=[cmd],
                                  outputs=[(tmp, out_file)], cleanup=[],
                                  sample=(files[0], spec["mpi"])))
+        for (mpi_var, table), keys_g in multi.items():
+            spec0 = VARIABLES[keys_g[0]]
+            for mem in members:
+                files, version, n_versions, covered = find_files(
+                    exp_dir(exp), mem, table, mpi_var, first, last)
+                if files is None:
+                    missing.append("{} {} {} ({}/{})".format(
+                        exp, mem, "+".join(keys_g), table, mpi_var))
+                    continue
+                note_files(exp, mem, spec0, n_versions, version, covered, first, last)
+                outs = []
+                for key in keys_g:
+                    out_file = out_path(args.out, key, args.model, exp, mem, first, last)
+                    if wanted(out_file):
+                        outs.append((key, out_file, out_file + ".tmp"))
+                if not outs:
+                    continue
+                comb = os.path.join(args.out, keys_g[0],
+                                    ".{}_{}_{}_{}_{}_levels.nc.tmp".format(
+                                        keys_g[0], args.model, exp, mem, first, last))
+                levels = ",".join(str(VARIABLES[k]["level"]) for k, _, _ in outs)
+                extract = [args.cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
+                           "-P", str(args.cdo_threads), "--reduce_dim",
+                           "-sellevel,{}".format(levels),
+                           "-selyear,{}/{}".format(first, last), "-mergetime"]
+                extract += files + [comb]
+                cmds = [extract]
+                for key, out_file, tmp in outs:
+                    spec = VARIABLES[key]
+                    c = [args.cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
+                         "-P", str(args.cdo_threads), "--reduce_dim",
+                         "-sellevel,{}".format(spec["level"])]
+                    if not spec.get("renamed_by_ops"):
+                        c.append("-setname,{}".format(spec["short"]))
+                    if spec.get("units"):
+                        c.append("-setattribute,{}@units={}".format(spec["short"],
+                                                                      spec["units"]))
+                    c += list(spec.get("ops", []))
+                    if args.settime:
+                        c.append("-settime,{}".format(args.settime))
+                    c.append("-remap,{},{}".format(grid, weights))
+                    c += [comb, tmp]
+                    cmds.append(c)
+                jobs.append(dict(label=(exp, mem, "+".join(keys_g)), cmds=cmds,
+                                 outputs=[(tmp, out_file) for _, out_file, tmp in outs],
+                                 cleanup=[comb],
+                                 sample=(files[0], mpi_var)))
 
     # ---- rolling and lagged variables: continuous series per member and chain ----
     rolling = [k for k in keys if k in CHAINED]
@@ -508,10 +574,11 @@ def main(argv=None):
     def work(job):
         for _, final in job["outputs"]:
             os.makedirs(os.path.dirname(final), exist_ok=True)
-        rc, log = 0, ""
+        rc, log, failed_cmd = 0, "", None
         for cmd in job["cmds"]:
             rc, log = run(cmd, args.dry_run)
             if rc:
+                failed_cmd = cmd
                 break
         if not args.dry_run:
             for tmp, final in job["outputs"]:
@@ -522,7 +589,7 @@ def main(argv=None):
             for f in job["cleanup"]:
                 if os.path.exists(f):
                     os.remove(f)
-        return job, rc, log
+        return job, rc, log, failed_cmd
 
     def show(cmd):
         return " ".join(shlex.quote(c) for c in cmd)
@@ -535,19 +602,20 @@ def main(argv=None):
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = [pool.submit(work, j) for j in jobs]
             for i, fut in enumerate(as_completed(futures), 1):
-                job, rc, log = fut.result()
+                job, rc, log, failed_cmd = fut.result()
                 status = "ok" if rc == 0 else "FAILED"
                 print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]))
                 if rc:
-                    failed.append((job, log))
+                    failed.append((job, log, failed_cmd))
 
     # ---- report ----
     for n in notes:
         print("NOTE: " + n)
     for m in missing:
         print("MISSING: " + m)
-    for job, log in failed:
-        print("FAILED: {} {} {}\n{}".format(*job["label"], log))
+    for job, log, failed_cmd in failed:
+        print("FAILED: {} {} {}\n  cmd: {}\n{}".format(
+            *job["label"], show(failed_cmd) if failed_cmd else "<unknown>", log))
 
     print("\n" + fit_hint(keys))
     return 1 if failed else 0
