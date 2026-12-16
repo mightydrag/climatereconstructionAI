@@ -63,6 +63,9 @@ Examples
   # only a few variables / members, print the cdo commands
   python3 notebooks/mpige_preprocess.py --grid-from ... --out ... \\
       --vars t2m,tp,t850 --members 1-3 --dry-run
+  # only rXi1p1f1 members (a range like 1-50 would also match r1i2000p1f1):
+  python3 notebooks/mpige_preprocess.py --grid-from ... --out ... \\
+      --vars t2m --members 'r*i1p1f1' --dry-run
 """
 
 import argparse
@@ -130,21 +133,28 @@ def parse_experiments(items):
 
 
 def parse_members(spec, available):
-    """'all' | '1-10,15' (realization numbers) | 'r1i1p1f1,r2i1p1f1'"""
+    """'all' | '1-10,15' (realization numbers) | 'r1i1p1f1,r2i1p1f1'
+    | glob 'r*i1p1f1' (only members whose name matches, e.g. to drop r1i2000p1f1)"""
     if spec in (None, "all"):
         return available
-    wanted_r, wanted_names = set(), set()
+    wanted_r, wanted_names, patterns = set(), set(), []
     for item in spec.split(","):
         item = item.strip()
-        if MEMBER_DIR.match(item):
+        if not item:
+            continue
+        if "*" in item or "?" in item:
+            rx = re.escape(item).replace(r"\*", ".*").replace(r"\?", ".")
+            patterns.append(re.compile("^{}$".format(rx)))
+        elif MEMBER_DIR.match(item):
             wanted_names.add(item)
         elif "-" in item:
             a, b = item.split("-")
             wanted_r.update(range(int(a), int(b) + 1))
-        elif item:
+        else:
             wanted_r.add(int(item))
     return [m for m in available
-            if m in wanted_names or int(MEMBER_DIR.match(m).group(1)) in wanted_r]
+            if m in wanted_names or any(p.match(m) for p in patterns)
+            or int(MEMBER_DIR.match(m).group(1)) in wanted_r]
 
 
 def list_members(exp_dir):
