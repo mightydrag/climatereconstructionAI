@@ -73,12 +73,12 @@ REF="$ERA5/*/era5_dm_{key}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
 # config keys (folder names) to process. Everything else -- CERRA names, folder
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
-DEFAULT_VARS="t2m" #,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
+DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
 #DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 # root-zone soil moisture (JSBACH mrsol over 0-1 m) and its memory windows,
 # next-day predictors of the start-day precipitation runs (CERRA --leads 1)
 #DEFAULT_VARS+=",rzwc,tp_7dsum,tp_90dsum,t2m_30dmean"
-#DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
+DEFAULT_VARS+=",rh850_lead1,u850_lead1,v850_lead1,mslp_lead1"
 # Not here: inputs trained on ERA5 (q850, q850_lead1, *_era5, tp_era5_lag1/lead1)
 # -> ERA5_VARS: fitted one by one against their ERA5 product (variables.py era5ref)
 PRE_VARS="${PRE_VARS-$DEFAULT_VARS}"       # override the whole list, e.g. PRE_VARS=t2m,tp; empty = none
@@ -126,6 +126,7 @@ QDM_ERA5="$QDM/era5"                                 # their transfer functions
 case "$STAGE" in
 preprocess)
     echo "grid: $GRID_FROM"
+    unset LD_LIBRARY_PATH
     python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
         --experiments "historical:${HIST_START}-2014" "${SSP}:2015-2100" \
@@ -134,6 +135,7 @@ preprocess)
     ;;
 
 fit)
+    unset LD_LIBRARY_PATH
     mkdir -p "$QDM"
     if [ -n "$FIT_VARS" ]; then
         common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
@@ -166,6 +168,7 @@ fit)
     ;;
 
 apply)
+    unset LD_LIBRARY_PATH
     IFS=, read -ra vars <<< "$APPLY_VARS"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
