@@ -120,6 +120,12 @@ samples where BOTH fields are valid, then averaged over the years):
     frequency of NN and reference (value >= threshold, default 1 mm/day),
     the frequency change NN - ref (percentage points) and relative change
     (%), plus ROCSS for wet-day occurrence.
+  * lag-1 autocorrelation of NN and reference per cell (VALUE BAC1; bias
+    map bac1_bias), always.
+  * fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25) via
+    --thr-freq: 'auto' gives temperature variables days below 0 degC plus
+    days above 20 degC (t2min-like) / 25 degC (t2max-like), degC converted
+    to K for Kelvin data; maps freq_<label>_nn/_ref/_change (pp).
   * summary figure <var>_<y0>-<y1>_value_summary.png: one box per metric
     over all grid cells (pooled value as a dot); the dashed black line
     marks the observational reference (bias 0, correlation/R2/ROCSS 1).
@@ -166,7 +172,11 @@ PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   annual longest spell, and day-by-day hit rate / false alarms / CSI / PSS
   of 'inside a long spell' for the evaluated field, the most likely state
   of the distribution (P(wet) > 0.5) and the coarse input. Maps of all of
-  these -> <tag>_prob_spell_maps.nc.
+  these -> <tag>_prob_spell_maps.nc. VALUE AMS metrics (--ams-metrics):
+  the MEDIAN of the annual longest dry/wet spell (BDryAMS/BWetAMS) joins
+  the spell table, and for temperature variables cold/warm spells below /
+  above the per-cell 10th/90th reference percentile (BColdAMS/BWarmAMS) are
+  scored the same way.
 
 File-name patterns and --mask-file support these placeholders:
     {var}    -> the variable/config name, e.g. 'relative_humidity'
@@ -563,6 +573,22 @@ def parse_args() -> argparse.Namespace:
                         "for precipitation variables (tp/pr/precip...), "
                         "1 mm/day converted from the file unit; a number "
                         "forces it on; 'off' disables it")
+    p.add_argument("--thr-freq", default="auto",
+                   help="Fixed-threshold day frequencies (VALUE BFB0/BFA20/"
+                        "BFA25), per cell and pooled, as NN/ref/change maps. "
+                        "'auto' (default): temperature variables get days "
+                        "below 0 degC (bfb0) plus days above 20 degC (bfa20, "
+                        "t2min-like) / 25 degC (bfa25, t2max-like); degC are "
+                        "converted to K for Kelvin data. 'off' disables; "
+                        "else 'lt:<v>,ge:<v>,...' in file units")
+    p.add_argument("--ams-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="VALUE annual-maxima-of-spells: median of the annual "
+                        "longest dry/wet spell >= --spell-days days (precip: "
+                        "BDryAMS/BWetAMS) and cold/warm spells below/above "
+                        "the per-cell 10th/90th reference percentile "
+                        "(temperature: BColdAMS/BWarmAMS). 'auto' (default): on "
+                        "for precipitation and temperature; requires "
+                        "--spell-days > 0")
     p.add_argument("--map-thresholds", default="",
                    help="Draw these maps as binary above/below-threshold maps, "
                         "e.g. 'bias=0,r2=0.8,spearman=abs:0.9'. Keys = figure "
@@ -1738,7 +1764,23 @@ def _auc_from_ranks(score_ranks, events, valid):
     return np.where((n1 > 0) & (n0 > 0), auc, np.nan)
 
 
-def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
+def _lag1_autocorr(x, valid):
+    """Lag-1 autocorrelation along the last axis over consecutive sample
+    pairs where BOTH are valid (VALUE BAC1 input); NaN when n < 3."""
+    v = valid[..., :-1] & valid[..., 1:]
+    n = v.sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x0 = np.where(v, x[..., :-1], 0.0)
+        x1 = np.where(v, x[..., 1:], 0.0)
+        m0 = x0.sum(-1) / n
+        m1 = x1.sum(-1) / n
+        d0 = np.where(v, x[..., :-1] - m0[..., None], 0.0)
+        d1 = np.where(v, x[..., 1:] - m1[..., None], 0.0)
+        r = (d0 * d1).sum(-1) / np.sqrt((d0 ** 2).sum(-1) * (d1 ** 2).sum(-1))
+    return np.where(n >= 3, r, np.nan)
+
+
+def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr, thr_specs=None):
     """Per-cell (all leading axes) statistics along the LAST (time) axis,
     on the samples where BOTH fields are finite:
       [0]                spearman      rank correlation NN vs ref
@@ -1748,6 +1790,10 @@ def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
       then, if wet_thr is not None (NaN otherwise):
                          wet-day frequency NN, wet-day frequency ref,
                          AUC of NN for the events ref >= wet_thr
+      then:              lag-1 autocorrelation of NN and of ref (VALUE BAC1)
+      then, per entry (label, value, mode) in thr_specs (empty otherwise):
+                         frequency of days with value < / > the threshold,
+                         NN and ref (VALUE BFB0 / BFA20 / BFA25)
     Returns an array of shape leading_shape + (n_metrics,)."""
     nn = np.asarray(nn, dtype="float64")
     ref = np.asarray(ref, dtype="float64")
@@ -1776,6 +1822,15 @@ def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
         out.append(_auc_from_ranks(r_nn, wet_ref, valid))
     else:
         out.extend([nan, nan, nan])
+    out.append(_lag1_autocorr(np.where(valid, nn, np.nan), valid))
+    out.append(_lag1_autocorr(np.where(valid, ref, np.nan), valid))
+    n = valid.sum(-1)
+    for label, thr, mode in (thr_specs or []):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            hit_nn = valid & ((nn_v >= thr) if mode == "ge" else (nn_v < thr))
+            hit_ref = valid & ((ref_v >= thr) if mode == "ge" else (ref_v < thr))
+            out.append(np.where(n > 0, hit_nn.sum(-1) / n, np.nan))
+            out.append(np.where(n > 0, hit_ref.sum(-1) / n, np.nan))
     return np.stack(out, axis=-1)
 
 
@@ -1795,6 +1850,68 @@ def is_precip(*names):
 
 def is_spei(*names):
     return any("spei" in str(n).lower() for n in names if n)
+
+
+TEMP_VARS = {"t2m", "tas", "2t", "t2max", "tasmax", "tx", "t2min", "tasmin",
+             "tn", "tm", "tasmean", "temperature"}
+
+
+def is_temperature(*names):
+    for n in names:
+        if not n:
+            continue
+        n = str(n).lower()
+        if n in TEMP_VARS or n.startswith("2t") \
+                or any(n.startswith(p + "_") for p in TEMP_VARS):
+            return True
+    return False
+
+
+def _looks_like_kelvin(unit, ref_median):
+    u = str(unit).lower().strip()
+    if u in ("k", "kelvin", "degrees_k", "degree_k"):
+        return True
+    return ref_median is not None and np.isfinite(ref_median) and ref_median > 150.0
+
+
+def resolve_thr_specs(spec, var, var_file, unit, ref_median):
+    """Fixed-threshold day frequencies (VALUE BFB0 / BFA20 / BFA25).
+    Returns a list of (label, threshold in FILE units, mode 'ge'|'lt').
+    'off' -> []; 'auto' -> temperature variables get the VALUE thresholds
+    (below 0 degC = BFB0; above 20 degC = BFA20 for t2min-like; above
+    25 degC = BFA25 for t2max-like); anything else -> parsed from
+    'lt:<v>,ge:<v>,...' with values in file units (degC auto-converted
+    to K for Kelvin temperature data)."""
+    spec = str(spec).strip().lower()
+    if spec in ("", "off", "none"):
+        return []
+    temp = is_temperature(var, var_file)
+    c_to_k = 273.15 if (temp and _looks_like_kelvin(unit, ref_median)) else 0.0
+    if spec == "auto":
+        if not temp:
+            return []
+        v = str(var).lower() + " " + str(var_file).lower()
+        out = [("bfb0", 0.0 + c_to_k, "lt")]
+        if "t2min" in v or "tasmin" in v or "tn" in v.split():
+            out.append(("bfa20", 20.0 + c_to_k, "ge"))
+        if "t2max" in v or "tasmax" in v or "tx" in v.split():
+            out.append(("bfa25", 25.0 + c_to_k, "ge"))
+        return out
+    out = []
+    for tok in spec.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        mode, _, val = tok.partition(":")
+        mode = mode.strip().lower()
+        if mode not in ("lt", "ge", "gt", "le"):
+            raise ValueError(f"--thr-freq: cannot parse '{tok}' "
+                             "(expected lt:<v> or ge:<v>)")
+        mode = "lt" if mode in ("lt", "le") else "ge"
+        v = float(val) + c_to_k
+        lab = val.strip().replace(".", "p").replace("-", "m")
+        out.append((f"thr_{mode}_{lab}", v, mode))
+    return out
 
 
 def cell_drought_stats(nn, ref):
@@ -1989,11 +2106,15 @@ def spell_stats(state, value, min_len, year_idx, n_years):
     with np.errstate(invalid="ignore", divide="ignore"):
         mean_len = np.where(events > 0, days / events, np.nan)
     none = ~valid.any(0)  # cells without any valid day of this field
+    # VALUE AMS: median over the years of the annual longest spell (a year
+    # without a long spell contributes 0, like for the mean)
+    annmax_med = np.median(annmax, axis=0)
     annmax = annmax.mean(0)
-    for a in (events, days, annmax):
+    for a in (events, days, annmax, annmax_med):
         a[none] = np.nan
     return {"freq": freq, "events": events, "days": days,
-            "annmax": annmax, "mean_len": mean_len}, in_long
+            "annmax": annmax, "annmax_med": annmax_med,
+            "mean_len": mean_len}, in_long
 
 
 def contingency(pred, obs, valid):
@@ -2038,15 +2159,23 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
               f"(e.g. {missing[:2]}); probabilistic scores skipped.")
     do_prob = have_params and args.prob_metrics != "off"
     precip = is_precip(var, var_file)
+    temp_var = is_temperature(var, var_file)
+    # VALUE AMS metrics: median of the annual longest spell; dry/wet for
+    # precipitation (inside the dry/wet spell table), cold/warm (below/above
+    # the per-cell 10th/90th reference percentile) for temperature
+    do_ams = args.spell_days > 0 and args.ams_metrics != "off" \
+        and (precip or temp_var)
+    do_ams_temp = do_ams and temp_var
     do_spell = args.spell_days > 0 and (
         args.spell_metrics == "on"
-        or (args.spell_metrics == "auto" and (have_params or precip)))
+        or (args.spell_metrics == "auto" and (have_params or precip))
+        or (do_ams and precip))
     # 1 mm/day in the file unit (same conversion as --wet-threshold auto)
     mm_day = resolve_wet_threshold("auto", var, var_file, unit) if precip else None
     mm_day = mm_day or 1.0
     spell_thr = (mm_day if str(args.spell_threshold).strip().lower() == "auto"
                  else float(args.spell_threshold))
-    if not (do_prob or do_spell):
+    if not (do_prob or do_spell or do_ams_temp):
         return lines, fgc_extra
 
     thr = 0.1
@@ -2077,7 +2206,10 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     nn_label = f"NN {NN_SUFFIX}"
     fields = ["reference", nn_label] + (["NN P(wet)>0.5"] if do_prob else []) \
         + (["coarse input"] if have_coarse else [])
+    map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
+                 "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
     states = {f: [] for f in fields}
+    temp_series = {f: [] for f in fields}  # raw values for cold/warm spells
     year_idx = []
     cells = None
     grid = None
@@ -2149,7 +2281,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                 rel[t][0] += np.bincount(b, minlength=nb)
                 rel[t][1] += np.bincount(b, weights=prob[valid], minlength=nb)
                 rel[t][2] += np.bincount(b, weights=obs[valid], minlength=nb)
-        if do_spell:
+        if do_spell or do_ams_temp:
             st = spell_thr
             vals = {"reference": y, nn_label: x_nn}
             if do_prob:
@@ -2168,10 +2300,15 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             ok = np.isfinite(y)
             for f in fields:
                 v = vals[f]
-                s = np.where(ok & np.isfinite(v), (v >= st).astype(np.int8), -1).astype(np.int8)
-                if gap:
-                    states[f].append(np.full((1, cells.size), -1, dtype=np.int8))
-                states[f].append(s)
+                if do_ams_temp:
+                    if gap:
+                        temp_series[f].append(np.full((1, cells.size), np.nan))
+                    temp_series[f].append(v)
+                if do_spell:
+                    s = np.where(ok & np.isfinite(v), (v >= st).astype(np.int8), -1).astype(np.int8)
+                    if gap:
+                        states[f].append(np.full((1, cells.size), -1, dtype=np.int8))
+                    states[f].append(s)
             if gap:
                 year_idx.append(np.array([iy]))
             year_idx.append(np.full(T, iy))
@@ -2288,8 +2425,6 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             "threshold on drizzle days -> use --nn-suffix sample or the "
             "P(wet)>0.5 column for spells.")
         col_w = 16
-        map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
-                     "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
         out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
         spell_pss_fgc = []
         for kind, value in (("dry", 0), ("wet", 1)):
@@ -2300,7 +2435,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                     ("events", f"{kind} spells >= {L} d per year"),
                     ("days", f"days per year in {kind} spells >= {L} d"),
                     ("mean_len", f"mean length of {kind} spells >= {L} d"),
-                    ("annmax", f"mean annual longest {kind} spell (d)"))
+                    ("annmax", f"mean annual longest {kind} spell (d)"),
+                    ("annmax_med", f"median annual longest {kind} spell (d) "
+                                  f"({'BDryAMS' if kind == 'dry' else 'BWetAMS'})"))
             for key, label in rows:
                 with warnings.catch_warnings():  # all-NaN: no long spells at all
                     warnings.simplefilter("ignore", RuntimeWarning)
@@ -2341,6 +2478,47 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             out()
         if spell_pss_fgc:
             fgc_extra.append(("Spell PSS", float(np.mean(spell_pss_fgc)), None, spell_pss_fgc))
+
+    # ---- cold / warm spells for temperature (VALUE BColdAMS / BWarmAMS) ----
+    if do_ams_temp:
+        L = args.spell_days
+        yi = np.concatenate(year_idx)
+        rv = np.concatenate(temp_series["reference"])
+        ok = np.isfinite(rv)
+        with np.errstate(invalid="ignore"):
+            p10 = np.where(ok.any(0),
+                           np.nanquantile(np.where(ok, rv, np.nan), 0.10, axis=0),
+                           np.nan)
+            p90 = np.where(ok.any(0),
+                           np.nanquantile(np.where(ok, rv, np.nan), 0.90, axis=0),
+                           np.nan)
+        out()
+        out(f"=== Cold / warm spells (VALUE BColdAMS/BWarmAMS; long spell: >= {L} "
+            f"consecutive days; thresholds = per-cell 10th/90th percentile of the "
+            f"reference over {years[0]}-{years[-1]}) ===")
+        col_w = 16
+        out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
+        for kind, thr_arr, ams in (("cold", p10, "BColdAMS"), ("warm", p90, "BWarmAMS")):
+            res = {}
+            for f in fields:
+                v = np.concatenate(temp_series[f])
+                hit = (v < thr_arr) if kind == "cold" else (v > thr_arr)
+                s = np.where(ok & np.isfinite(v), hit.astype(np.int8), -1).astype(np.int8)
+                res[f], _ = spell_stats(s, 1, L, yi, len(years))
+            rows = (("freq", f"{kind}-day frequency"),
+                    ("events", f"{kind} spells >= {L} d per year"),
+                    ("days", f"days per year in {kind} spells >= {L} d"),
+                    ("mean_len", f"mean length of {kind} spells >= {L} d"),
+                    ("annmax", f"mean annual longest {kind} spell (d)"),
+                    ("annmax_med", f"median annual longest {kind} spell (d) ({ams})"))
+            for key, label in rows:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    out(f"{label + ':':46s}" + "".join(
+                        f"{np.nanmean(res[f][key]):{col_w}.3f}" for f in fields))
+                for f in fields:
+                    maps[f"{kind}_{key}_{map_names[f]}"] = to_map(res[f][key])
+            out()
 
     if maps:
         nc = out_dir / f"{tag}_prob_spell_maps.nc"
@@ -2430,6 +2608,16 @@ def main() -> None:
     wet_on = wet_thr is not None
     if wet_on:
         print(f"wet-day threshold: {wet_thr:g} {unit} (value >= threshold)")
+    # fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25); the median of
+    # the first reference file decides whether temperature data is in Kelvin
+    ref_med = None
+    if is_temperature(var, var_file) and str(args.thr_freq).lower() != "off":
+        with xr.open_dataset(str(files[years[0]][1])) as ds0:
+            ref_med = float(np.nanmedian(ds0[var_file].values))
+    thr_specs = resolve_thr_specs(args.thr_freq, var, var_file, unit, ref_med)
+    for lab, val, mode in thr_specs:
+        print(f"threshold-day frequency '{lab}': value "
+              f"{'<' if mode == 'lt' else '>='} {val:g} {unit}")
     norm_pct = args.pct_bias_norm == "mean"
     if norm_pct and unit.lower() in ("degc", "°c", "c", "celsius", "deg_c"):
         print("WARNING: --pct-bias-norm mean with a temperature in degC: the "
@@ -2440,7 +2628,10 @@ def main() -> None:
     rank_names = (["spearman", "ref_mean"]
                   + [f"pctdiff_{qlabel(q)}" for q in pct_qs]
                   + [f"auc_q{int(round(q * 100)):02d}" for q in rocss_qs]
-                  + ["wetfreq_nn", "wetfreq_ref", "auc_wet"])
+                  + ["wetfreq_nn", "wetfreq_ref", "auc_wet"]
+                  + ["bac1_nn", "bac1_ref"]
+                  + [f"freq_{lab}_{s}" for lab, _, _ in thr_specs
+                     for s in ("nn", "ref")])
 
     # ---- deseasonalization settings -----------------------------------
     deseasonalize = args.deseasonalize
@@ -2611,7 +2802,8 @@ def main() -> None:
         # needs the whole year of a cell in one chunk -> rechunk time
         rank_y = xr.apply_ufunc(
             cell_rank_stats, nn.chunk({"time": -1}), ref.chunk({"time": -1}),
-            kwargs={"pct_qs": pct_qs, "roc_qs": rocss_qs, "wet_thr": wet_thr},
+            kwargs={"pct_qs": pct_qs, "roc_qs": rocss_qs, "wet_thr": wet_thr,
+                    "thr_specs": thr_specs},
             input_core_dims=[["time"], ["time"]],
             output_core_dims=[["metric"]],
             dask="parallelized", output_dtypes=[np.float64],
@@ -2963,6 +3155,16 @@ def main() -> None:
         wet_rel_map = xr.where(wet_ref_map > 0,
                                100 * (wet_nn_map / wet_ref_map - 1), np.nan)
         rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+    # lag-1 autocorrelation (VALUE BAC1) and fixed-threshold day frequencies
+    # (VALUE BFB0/BFA20/BFA25)
+    bac1_nn_map = rank_mean.sel(metric="bac1_nn", drop=True)
+    bac1_ref_map = rank_mean.sel(metric="bac1_ref", drop=True)
+    bac1_bias_map = bac1_nn_map - bac1_ref_map
+    thr_maps = {}
+    for lab, val, mode in thr_specs:
+        nn_m = rank_mean.sel(metric=f"freq_{lab}_nn", drop=True)
+        ref_m = rank_mean.sel(metric=f"freq_{lab}_ref", drop=True)
+        thr_maps[lab] = (nn_m, ref_m, 100 * (nn_m - ref_m), val, mode)
 
     # ---- annual ETCCDI-style indices (RX1day/SDII/TXx/TNn + interannual) --
     index_maps = {}
@@ -3218,7 +3420,8 @@ def main() -> None:
             print(f"  {label:<12s} {pooled:.4f}")
 
     # VALUE-style pooled scalars (on the pooled QQ samples)
-    sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr)
+    sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr,
+                                thr_specs=thr_specs)
     sp_pooled = dict(zip(rank_names, sp_pooled))
     spearman_scalar = float(sp_pooled["spearman"])
     ref_mean_scalar = float(sp_pooled["ref_mean"])
@@ -3245,6 +3448,18 @@ def main() -> None:
         print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
               f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
               f"ROCSS wet = {rocss_wet_s:.4f}")
+    bac1_nn_s = float(sp_pooled["bac1_nn"])
+    bac1_ref_s = float(sp_pooled["bac1_ref"])
+    print(f"Lag-1 autocorrelation NN/ref:  {bac1_nn_s:.4f} / {bac1_ref_s:.4f}  "
+          f"(bias {bac1_nn_s - bac1_ref_s:+.4f})")
+    thr_scalars = {}
+    for lab, val, mode in thr_specs:
+        nn_s = float(sp_pooled[f"freq_{lab}_nn"])
+        ref_s = float(sp_pooled[f"freq_{lab}_ref"])
+        thr_scalars[lab] = (nn_s, ref_s, 100 * (nn_s - ref_s))
+        print(f"Threshold-day freq. '{lab}' ({'<' if mode == 'lt' else '>='} "
+              f"{val:g} {unit}) NN/ref: {nn_s:.4f} / {ref_s:.4f}  "
+              f"(change {100 * (nn_s - ref_s):+.2f} pp)")
 
     # ---------------- PASS 3: probabilistic scores, dry/wet spells -------
     prob_lines, prob_fgc = prob_and_spell_metrics(
@@ -3529,6 +3744,11 @@ def main() -> None:
         **{f"pct_bias_{qlabel(q)}": pct_maps[q] for q in pct_qs},
         **{f"pct_bias_abs_{qlabel(q)}": pct_abs_maps[q] for q in pct_qs},
         **{f"rocss_q{int(round(q * 100)):02d}": rocss_maps[q] for q in rocss_qs},
+        "bac1_nn": bac1_nn_map,
+        "bac1_ref": bac1_ref_map,
+        "bac1_bias": bac1_bias_map,
+        **{f"freq_{lab}_{s}": thr_maps[lab][i]
+           for lab in thr_maps for i, s in enumerate(("nn", "ref", "change"))},
     }
     if wet_on:
         maps.update({
@@ -3670,6 +3890,21 @@ def main() -> None:
                     f"{float(wet_rel_map.mean()):.6f}\n")
             f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
                     f"{float(rocss_wet_map.mean()):.6f}\n")
+        f.write(f"  Lag-1 autocorr. NN (BAC1):   {bac1_nn_s:.6f} | "
+                f"{float(bac1_nn_map.mean()):.6f}\n")
+        f.write(f"  Lag-1 autocorr. ref:         {bac1_ref_s:.6f} | "
+                f"{float(bac1_ref_map.mean()):.6f}\n")
+        f.write(f"  BAC1 bias (NN - ref):        {bac1_nn_s - bac1_ref_s:.6f} | "
+                f"{float(bac1_bias_map.mean()):.6f}\n")
+        for lab, val, mode in thr_specs:
+            nn_s, ref_s, chg_s = thr_scalars[lab]
+            nn_m, ref_m, chg_m = thr_maps[lab][:3]
+            f.write(f"  thr-day freq '{lab}' ({'<' if mode == 'lt' else '>='} "
+                    f"{val:g} {unit}) NN: {nn_s:.6f} | {float(nn_m.mean()):.6f}\n")
+            f.write(f"  thr-day freq '{lab}' ref:    {ref_s:.6f} | "
+                    f"{float(ref_m.mean()):.6f}\n")
+            f.write(f"  thr-day freq '{lab}' chg pp: {chg_s:.6f} | "
+                    f"{float(chg_m.mean()):.6f}\n")
         if seasonal:
             f.write("\nSeasonal statistics (pooled over all years and grid cells), NN"
                     + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":\n")
@@ -4247,6 +4482,14 @@ def main() -> None:
     if wet_on:
         panels.append(("Rain-frequency change", "[percentage points]", 0.0,
                        [("wet days", wet_change_map, wet_change_s)]))
+    panels.append(("Lag-1 autocorr. (BAC1)", "[unitless]", 1.0,
+                   [("NN", bac1_nn_map, bac1_nn_s),
+                    ("ref", bac1_ref_map, bac1_ref_s),
+                    ("bias", bac1_bias_map, bac1_nn_s - bac1_ref_s)]))
+    if thr_specs:
+        panels.append(("Threshold-day freq.", "[percentage points, NN-ref]", 0.0,
+                       [(lab, thr_maps[lab][2], thr_scalars[lab][2])
+                        for lab in thr_maps]))
     panels = [pn for pn in panels if pn[3]]
 
     summary_rows = []
