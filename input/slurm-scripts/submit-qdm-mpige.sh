@@ -19,6 +19,11 @@
 #     --members M      member selection           (default: all)
 #     --vars LIST      PRE_VARS config keys       (default: all of qdm-mpige.sh)
 #     --era5-vars LIST ERA5-trained keys          (default: all, see ERA5_VARS=)
+#     --experiment E   all MPI inputs of experiment(s) E of cerra_experiment_config.py
+#                          (comma list / quoted wildcards, one box): sets --reg,
+#                          --era5-vars, no --vars, and per-box folders mpi-ge_<reg>,
+#                          qdm_mpige_<reg>, mpige_2deg_qdm_<reg> unless MPI / QDM /
+#                          MPI_QDM are set. Use the same E for all three stages
 #     --reg REG        region of the 2deg files  (default: ger)
 #     --jobs N         parallel cdo processes   (default: 32)
 #     --grid-from FILE 2deg remap-target file   (default: env GRID_FROM, else an
@@ -79,7 +84,7 @@ case "$STAGE" in preprocess|fit|apply) ;; *) echo "ERROR: unknown stage '$STAGE'
 SSP="${SSP:-ssp370}"
 CAL="${CAL:-1985-2015}"
 MEMBERS="${MEMBERS:-all}"
-REG="${REG:-ger}"
+EXPERIMENT=""; explicit=""
 JOBS="${JOBS:-32}"
 STAGE_ARGS=("${ARGS[@]:1}")
 n=${#STAGE_ARGS[@]}; i=0
@@ -88,7 +93,7 @@ while [ $i -lt $n ]; do
     # skip stray blank args (e.g. a '\ ' line continuation leaves a literal space)
     [ -n "${a//[[:space:]]/}" ] || { i=$((i + 1)); continue; }
     case "$a" in
-        --ssp|--cal|--members|--vars|--era5-vars|--reg|--jobs|--grid-from|--trace)
+        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
             case "${STAGE_ARGS[$i]}" in
                 --*) echo "ERROR: $a needs a value, got '${STAGE_ARGS[$i]}'" >&2; exit 2 ;;
@@ -97,9 +102,10 @@ while [ $i -lt $n ]; do
                 --ssp)       SSP="${STAGE_ARGS[$i]}" ;;
                 --cal)       CAL="${STAGE_ARGS[$i]}" ;;
                 --members)   MEMBERS="${STAGE_ARGS[$i]}" ;;
-                --vars)      export PRE_VARS="${STAGE_ARGS[$i]}" ;;
-                --era5-vars) export ERA5_VARS="${STAGE_ARGS[$i]}" ;;
-                --reg)       REG="${STAGE_ARGS[$i]}" ;;
+                --experiment) EXPERIMENT="${STAGE_ARGS[$i]}" ;;
+                --vars)      explicit+=" $a"; export PRE_VARS="${STAGE_ARGS[$i]}" ;;
+                --era5-vars) explicit+=" $a"; export ERA5_VARS="${STAGE_ARGS[$i]}" ;;
+                --reg)       explicit+=" $a"; REG="${STAGE_ARGS[$i]}" ;;
                 --jobs)      JOBS="${STAGE_ARGS[$i]}" ;;
                 --grid-from) export GRID_FROM="${STAGE_ARGS[$i]}" ;;
                 --trace)     export TRACE="${STAGE_ARGS[$i]}" ;;
@@ -108,6 +114,22 @@ while [ $i -lt $n ]; do
     esac
     i=$((i + 1))
 done
+
+if [ -n "$EXPERIMENT" ]; then
+    [ -z "$explicit" ] || { echo "ERROR: --experiment sets the variables and region itself; drop$explicit" >&2; exit 2; }
+    resolved="$(python3 "$HERE/../../notebooks/experiment_mpi_inputs.py" "$EXPERIMENT")" || exit 2
+    read -r REG ERA5_VARS <<< "$resolved"
+    PRE_VARS=""
+    # the file names carry no region: one set of folders per box
+    W=/work/uo1075/u244085
+    MPI="${MPI:-$W/mpi-ge_$REG}"; QDM="${QDM:-$W/qdm_mpige_$REG}"
+    MPI_QDM="${MPI_QDM:-$W/mpige_2deg_qdm_$REG}"
+    export PRE_VARS ERA5_VARS MPI QDM MPI_QDM
+    echo "experiment $EXPERIMENT"
+    echo "  variables: $ERA5_VARS"
+    echo "  folders  : $MPI  $QDM  $MPI_QDM"
+fi
+REG="${REG:-ger}"
 
 # the worker script reads these from the environment
 export SSP CAL MEMBERS REG JOBS
