@@ -183,8 +183,6 @@ for tv in "${TARGET_VARS[@]}"; do
         --pct-bias-norm   "${PCT_BIAS_NORM:-mean}" \
         --rocss-quantiles "${ROCSS_QUANTILES-0.9}" \
         --wet-threshold   "${WET_THRESHOLD:-auto}" \
-        --map-thresholds  "${MAP_THRESHOLDS:-}" \
-        --map-threshold-mode "${MAP_THRESHOLD_MODE:-replace}" \
         --nn-suffix       "${NN_SUFFIX:-output}" \
         --brier-thresholds "${BRIER_THRESHOLDS:-hurdle,1,10,20}" \
         --hurdle-shift    "${HURDLE_SHIFT:-auto}" \

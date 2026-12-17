@@ -157,26 +157,9 @@ FRACTION OF GAP CLOSED:
   coarse-grid files + --coarse-centers when the baseline is their bilinear
   interpolation), or the climatology fallback when no coarse files exist.
 
-THRESHOLD (BINARY) MAPS:
-  --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
-  listed maps with two colours (below / at-or-above the threshold; 'abs:'
-  compares |value|) instead of a continuous colour scale. Keys are the
-  figure names (see --map-thresholds help). --map-threshold-mode both
-  keeps the continuous map and writes the binary one as *_thr.png.
+MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
   levels instead of a continuous gradient (0/1 = continuous).
-
-SKILL THRESHOLDS (--skill-thresholds, on by default):
-  after the pooled scalar metrics, pass/fail rules are evaluated for the
-  variable and reported to stdout, the stats file and
-  <tag>_skill_check.json. 'default' uses the built-in
-  SKILL_THRESHOLDS_DEFAULTS, which propose satisfactory levels for the
-  five daily downscaling variables (t2m, t2max, t2min,
-  relative_humidity, tp) plus a generic 'default' group for all others.
-  A custom spec is semicolon-separated groups 'var:rule,rule;...' with
-  rules 'metric>=x', 'metric<=x', 'metric in [lo,hi]' or 'abs:metric<=x'
-  (a group without 'var:' is the default group). --no-skill-check
-  disables the check.
 
 DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
   directories also hold the ingredient files (t2max + t2min, else t2m, plus
@@ -353,100 +336,6 @@ def metric_note(fname):
         base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
         return metric_note(base) + " Computed after removing the day-of-year climatology."
     return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
-
-
-# ------------------------------------------------------------------
-# Skill thresholds (pass/fail criteria on the pooled scalar metrics)
-# ------------------------------------------------------------------
-# Proposed "satisfactory" levels for the five daily downscaling variables
-# (daily fields over Germany vs the CERRA reference; bias/RMSE in the
-# file units, everything else unitless), loosely following the daily skill
-# reported for comparable CERRA downscaling studies (e.g. Wang & Tian
-# 2024, doi:10.1007/s00382-024-07406-9). These are starting points to be
-# refined -- edit freely or override with --skill-thresholds.
-SKILL_THRESHOLDS_DEFAULTS = {
-    "default": ["r2>=0.5", "fgc>=0.3", "var_ratio in [0.8,1.25]"],
-    "t2m": ["r2>=0.9", "abs:bias<=0.5", "rmse<=1.5", "fgc>=0.7",
-            "var_ratio in [0.95,1.05]"],
-    "t2max": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
-    "t2min": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
-    "relative_humidity": ["r2>=0.75", "abs:bias<=5.0", "rmse<=8.0",
-                          "fgc>=0.5"],
-    "tp": ["r2>=0.5", "abs:bias<=0.2", "fgc>=0.3",
-           "var_ratio in [0.8,1.2]", "abs:wet_freq_change_rel<=20.0"],
-}
-
-
-def parse_skill_rule(rule):
-    """Parse one skill rule into (rule_text, metric, op, values, use_abs).
-    Accepted forms: 'metric>=x', 'metric<=x', 'metric in [lo,hi]' and
-    'abs:metric<op>x' (the absolute value is compared)."""
-    text = rule.strip()
-    body = text[4:] if text.startswith("abs:") else text
-    use_abs = text.startswith("abs:")
-    m = re.match(r"^([A-Za-z0-9_]+)\s*(>=|<=)\s*(-?[\d.]+)$", body)
-    if m:
-        return text, m.group(1), m.group(2), (float(m.group(3)),), use_abs
-    m = re.match(r"^([A-Za-z0-9_]+)\s+in\s+\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]$",
-                 body)
-    if m:
-        return text, m.group(1), "in", (float(m.group(2)), float(m.group(3))), use_abs
-    raise SystemExit(f"--skill-thresholds: cannot parse rule '{text}' "
-                     "(use 'metric>=x', 'metric<=x', 'metric in [lo,hi]' "
-                     "or 'abs:metric<=x')")
-
-
-def parse_skill_thresholds(spec, var):
-    """Resolve the threshold rules for `var`. 'default' (or empty) -> the
-    built-in SKILL_THRESHOLDS_DEFAULTS; otherwise semicolon-separated
-    groups 'name:rule,rule;...' (a group without a name is the 'default'
-    group). Returns (parsed_rules, source_description)."""
-    if spec.strip().lower() in ("default", ""):
-        groups, src = SKILL_THRESHOLDS_DEFAULTS, "built-in defaults"
-    else:
-        groups = {}
-        for grp in spec.split(";"):
-            grp = grp.strip()
-            if not grp:
-                continue
-            if ":" in grp:
-                name, rules = grp.split(":", 1)
-                groups[name.strip()] = rules
-            else:
-                groups["default"] = grp
-        src = "custom --skill-thresholds"
-    rules = groups.get(str(var), groups.get("default", []))
-    if isinstance(rules, str):
-        rules = rules.split(",")
-    parsed = [parse_skill_rule(r) for r in rules if r.strip()]
-    return parsed, src
-
-
-def run_skill_check(metrics, rules):
-    """Evaluate parsed rules against the metric dict. Returns a list of
-    result dicts (rule, value, passed, note); a NaN / missing metric never
-    passes and is flagged in note."""
-    results = []
-    for text, metric, op, vals, use_abs in rules:
-        if metric not in metrics:
-            results.append({"rule": text, "value": None, "passed": False,
-                            "note": f"metric '{metric}' not computed"})
-            continue
-        v = metrics[metric]
-        if v is None or not np.isfinite(v):
-            results.append({"rule": text, "value": np.nan, "passed": False,
-                            "note": "value is NaN"})
-            continue
-        x = abs(float(v)) if use_abs else float(v)
-        if op == ">=":
-            ok = x >= vals[0]
-        elif op == "<=":
-            ok = x <= vals[0]
-        else:
-            ok = vals[0] <= x <= vals[1]
-        results.append({"rule": text, "value": float(v), "passed": bool(ok),
-                        "note": ""})
-    return results
 
 
 # ------------------------------------------------------------------
@@ -898,21 +787,6 @@ def parse_args() -> argparse.Namespace:
                         "(temperature: BColdAMS/BWarmAMS). 'auto' (default): on "
                         "for precipitation and temperature; requires "
                         "--spell-days > 0")
-    p.add_argument("--map-thresholds", default="",
-                   help="Draw these maps as binary above/below-threshold maps, "
-                        "e.g. 'bias=0,r2=0.8,spearman=abs:0.9'. Keys = figure "
-                        "names: mse, bias, rmse, ubrmse, correlation, r2, "
-                        "spearman, explained_variance, variance_ratio, "
-                        "fraction_gap_closed, q05/q25/... (error quantiles), "
-                        "pct_bias_p02/p50/..., rocss_q90/..., rocss_wet, "
-                        "wet_freq_change, wet_freq_change_rel, and the "
-                        "*_anomaly variants")
-    p.add_argument("--map-threshold-mode", choices=("replace", "both"),
-                   default="replace",
-                   help="'replace': binary map instead of the continuous one; "
-                        "'both': keep the continuous map and add *_thr.png")
-    p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
-                   help="Two colours 'below,above' for the threshold maps")
     p.add_argument("--cbar-levels", type=int, default=11,
                    help="Discretise the map colour bars into this many "
                         "levels (BoundaryNorm over the map's vmin..vmax, or "
@@ -949,23 +823,6 @@ def parse_args() -> argparse.Namespace:
                         "style indices RX1day / SDII (precip), TXx (t2max), "
                         "TNn (t2min) and the interannual variability ratio "
                         "(variance of annual means), as maps + stats; 0 disables")
-    p.add_argument("--skill-thresholds", default="default",
-                   help="Pass/fail rules on the pooled scalar metrics, printed "
-                        "to stdout, written to the stats file and to "
-                        "<tag>_skill_check.json. 'default' (default): the "
-                        "built-in SKILL_THRESHOLDS_DEFAULTS (proposed "
-                        "satisfactory levels for t2m/t2max/t2min/"
-                        "relative_humidity/tp plus a generic default group). "
-                        "Custom: semicolon-separated groups 'var:rule,rule;...' "
-                        "with rules 'metric>=x', 'metric<=x', "
-                        "'metric in [lo,hi]', 'abs:metric<=x'; a group "
-                        "without 'var:' is the default for all other "
-                        "variables. Metrics: bias, rmse, ubrmse, mae, ev, "
-                        "corr, r2, var_ratio, fgc, spearman, kge, kss, "
-                        "rocss_qNN, wet_freq_change_rel, rocss_wet")
-    p.add_argument("--no-skill-check", action="store_true",
-                   help="Disable the skill threshold pass/fail check "
-                        "(--skill-thresholds)")
     p.add_argument("--derive-vpd", choices=("0", "1", "auto"), default="0",
                    help="Also derive VPD (FAO-56, kPa) from the run's "
                         "temperature (t2max+t2min, else t2m) and dewpoint files "
@@ -2351,22 +2208,6 @@ def resolve_wet_threshold(spec, var, var_file, unit):
     return 1.0                        # mm, mm/day, kg m-2
 
 
-def parse_map_thresholds(spec):
-    """'bias=0,r2=abs:0.8' -> {'bias': (0.0, False), 'r2': (0.8, True)}."""
-    out = {}
-    for item in (s.strip() for s in str(spec).split(",")):
-        if not item:
-            continue
-        if "=" not in item:
-            raise SystemExit(f"--map-thresholds: '{item}' is not key=value")
-        key, val = (x.strip() for x in item.split("=", 1))
-        use_abs = val.lower().startswith("abs:")
-        if use_abs:
-            val = val[4:]
-        out[key] = (float(val), use_abs)
-    return out
-
-
 def fgc_err(x, kind):
     """Point-wise error used by the fraction of gap closed."""
     return x ** 2 if kind == "mse" else np.abs(x)
@@ -2995,8 +2836,6 @@ def main() -> None:
         print("WARNING: --pct-bias-norm mean with a temperature in degC: the "
               "reference mean can be ~0 and the normalised percentile biases "
               "blow up. Consider --pct-bias-norm none.")
-    map_thresholds = parse_map_thresholds(args.map_thresholds)
-    thr_colors = [c.strip() for c in args.threshold_colors.split(",")][:2]
     rank_names = (["spearman", "ref_mean"]
                   + [f"pctdiff_{qlabel(q)}" for q in pct_qs]
                   + [f"auc_q{int(round(q * 100)):02d}" for q in rocss_qs]
@@ -4095,37 +3934,6 @@ def main() -> None:
     point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
     point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
 
-    # ---------------- skill threshold check (pass/fail criteria) --------
-    skill_check, skill_src = [], ""
-    if not args.no_skill_check:
-        skill_metrics = {
-            "bias": bias_scalar, "rmse": rmse_scalar, "ubrmse": ubrmse_scalar,
-            "mae": mae_scalar, "ev": ev_scalar,
-            "corr": pearson_scalar, "correlation": pearson_scalar,
-            "r2": r2_scalar,
-            "var_ratio": var_ratio_scalar, "variance_ratio": var_ratio_scalar,
-            "fgc": fgc_scalar, "fraction_gap_closed": fgc_scalar,
-            "spearman": spearman_scalar,
-            **{f"rocss_q{int(round(q * 100)):02d}": rocss_scalar[q]
-               for q in rocss_qs},
-            "wet_freq_change_rel": wet_rel_s, "rocss_wet": rocss_wet_s,
-        }
-        if paper:
-            skill_metrics["kge"] = paper.get("kge", np.nan)
-            skill_metrics["kss"] = paper.get("kss", np.nan)
-        rules, skill_src = parse_skill_thresholds(args.skill_thresholds, var)
-        skill_check = run_skill_check(skill_metrics, rules)
-        n_pass = sum(r["passed"] for r in skill_check)
-        print(f"\nSkill threshold check ({skill_src}, variable '{var}', "
-              f"{len(skill_check)} rules): {n_pass}/{len(skill_check)} passed"
-              + ("  -- ALL PASSED" if skill_check and n_pass == len(skill_check)
-                 else ""))
-        for r in skill_check:
-            status = "PASS" if r["passed"] else "FAIL"
-            val = ("NaN" if not np.isfinite(r["value"]) else f"{r['value']:.4f}")
-            print(f"  [{status}] {r['rule']:<30s} value={val}"
-                  + (f"  ({r['note']})" if r.get("note") else ""))
-
     # ---------------- save maps + stats ---------------------------------
     maps = {
         "bias": bias_map,
@@ -4183,16 +3991,6 @@ def main() -> None:
             json.dump(paper, f, indent=2)
         print(f"Paper metrics written to {paper_path}")
 
-    if skill_check:
-        n_pass = sum(r["passed"] for r in skill_check)
-        skill_path = out_dir / f"{tag}_skill_check.json"
-        with skill_path.open("w") as f:
-            json.dump({"variable": str(var), "source": skill_src,
-                       "n_rules": len(skill_check), "n_passed": n_pass,
-                       "all_passed": n_pass == len(skill_check),
-                       "checks": skill_check}, f, indent=2)
-        print(f"Skill check written to {skill_path}")
-
     stats_path = out_dir / f"{tag}_stats.txt"
     with stats_path.open("w") as f:
         f.write(f"Evaluation: {tag}\n")
@@ -4227,18 +4025,6 @@ def main() -> None:
             f.write(stat_line(label, val,
                               coarse_anom_stats.get(key) if key else None,
                               show_c, prec=6) + "\n")
-        if skill_check:
-            n_pass = sum(r["passed"] for r in skill_check)
-            f.write(f"\nSkill threshold check ({skill_src}, variable "
-                    f"'{var}'): {n_pass}/{len(skill_check)} passed"
-                    + ("  -- ALL PASSED\n" if n_pass == len(skill_check)
-                       else "  -- FAILURES PRESENT\n"))
-            for r in skill_check:
-                val = ("NaN" if not np.isfinite(r["value"])
-                       else f"{r['value']:.6f}")
-                f.write(f"  [{'PASS' if r['passed'] else 'FAIL'}] "
-                        f"{r['rule']:<30s} value={val}"
-                        + (f"  ({r['note']})" if r.get("note") else "") + "\n")
         f.write(f"  {args.fgc_error.upper()} NN / baseline (pooled):  "
                 f"{e_nn_s:.6f} / {e_gap_s:.6f}\n")
         f.write(f"  per-cell FGC aggregation over years: {args.fgc_aggregate}\n")
@@ -4419,51 +4205,29 @@ def main() -> None:
         fig.text(0.99, 0.005, text, ha="right", va="bottom", fontsize=7.5,
                  style="italic", color="0.35")
 
-    from matplotlib.colors import BoundaryNorm, ListedColormap
-
-    used_thr_keys = set()
-
-    def draw_map(ax, da, cmap, vmin, vmax, unit_label, key, binary):
-        """Continuous map, or (binary=True) two-colour map of the cells
-        below / at-or-above the --map-thresholds value for `key`.
-        Returns the title suffix (share of cells above) or ''."""
-        if not binary:
-            levels = int(getattr(args, "cbar_levels", 0) or 0)
-            if levels > 1:
-                vals = da.values.ravel()
-                vals = vals[np.isfinite(vals)]
-                if not vals.size:           # all-NaN map (metric undefined)
-                    vals = np.array([0.0, 1.0])
-                lo = float(vmin) if vmin is not None else float(vals.min())
-                hi = float(vmax) if vmax is not None else float(vals.max())
-                if not (np.isfinite(lo) and np.isfinite(hi)):
-                    lo, hi = 0.0, 1.0
-                if lo == hi:
-                    pad = abs(lo) * 0.05 or 0.5
-                    lo, hi = lo - pad, hi + pad
-                cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi,
-                                                            levels, vals)
-                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
-                        cbar_kwargs={"label": unit_label, "ticks": bounds})
-            else:
-                da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-                        cbar_kwargs={"label": unit_label})
-            extra = ""
+    def draw_map(ax, da, cmap, vmin, vmax, unit_label):
+        """Map of `da` with a colour bar of --cbar-levels discrete levels
+        (0/1 = continuous)."""
+        levels = int(getattr(args, "cbar_levels", 0) or 0)
+        if levels > 1:
+            vals = da.values.ravel()
+            vals = vals[np.isfinite(vals)]
+            if not vals.size:           # all-NaN map (metric undefined)
+                vals = np.array([0.0, 1.0])
+            lo = float(vmin) if vmin is not None else float(vals.min())
+            hi = float(vmax) if vmax is not None else float(vals.max())
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                lo, hi = 0.0, 1.0
+            if lo == hi:
+                pad = abs(lo) * 0.05 or 0.5
+                lo, hi = lo - pad, hi + pad
+            cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi,
+                                                        levels, vals)
+            da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                    cbar_kwargs={"label": unit_label, "ticks": bounds})
         else:
-            thr, use_abs = map_thresholds[key]
-            val = np.abs(da) if use_abs else da
-            above = xr.where(val.notnull(), (val >= thr).astype("float64"), np.nan)
-            im = above.plot(ax=ax, cmap=ListedColormap(thr_colors),
-                            norm=BoundaryNorm([-0.5, 0.5, 1.5], 2),
-                            add_colorbar=False)
-            lab = f"|{unit_label}|" if use_abs else unit_label
-            cb = plt.colorbar(im, ax=ax, ticks=[0, 1])
-            cb.ax.set_yticklabels([f"< {thr:g}", f"\u2265 {thr:g}"])
-            cb.set_label(lab)
-            n_valid = int(above.notnull().sum())
-            frac = float(above.sum()) / n_valid if n_valid else np.nan
-            extra = (f"\n{100 * frac:.1f} % of cells with "
-                     f"{'|value|' if use_abs else 'value'} \u2265 {thr:g}")
+            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                    cbar_kwargs={"label": unit_label})
         # crop the panel to the valid (non-NaN, i.e. not steady-masked) cells
         # so the region of interest fills the map, and stretch the y axis by
         # 1/cos(mean latitude) so mid-latitude domains are not squeezed
@@ -4487,57 +4251,39 @@ def main() -> None:
                     ax.set_aspect(1.0 / np.cos(np.radians(mean_lat)))
                 elif args.map_aspect != "equal":
                     ax.set_aspect(float(args.map_aspect))
-        return extra
-
-    def map_styles(key):
-        """[(binary?, file suffix)] for the map `key`."""
-        if key in map_thresholds:
-            used_thr_keys.add(key)
-            if args.map_threshold_mode == "both":
-                return [(False, ""), (True, "_thr")]
-            return [(True, "")]
-        return [(False, "")]
 
     def map_and_hist(da, cmap, vmin, vmax, xlabel, unit_label, fname, title,
                      mean_line=True, extra_vlines=(), hist_title=None,
                      hist_range=None, zero_line=0.0):
-        for binary, suffix in map_styles(fname):
-            fig, (ax_map, ax_hist) = plt.subplots(
-                1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
-            )
-            extra_title = draw_map(ax_map, da, cmap, vmin, vmax, unit_label,
-                                   fname, binary)
-            ax_map.set_title(with_meta(title) + extra_title)
-            vals = da.values.ravel()
-            vals = vals[np.isfinite(vals)]
-            if len(vals):
-                ax_hist.hist(vals, bins=51, color="C0", alpha=0.8,
-                             range=hist_range)
-                if mean_line:
-                    if zero_line is not None:
-                        ax_hist.axvline(zero_line, color="k", lw=1)
-                    ax_hist.axvline(vals.mean(), color="C3", ls="--",
-                                    label=f"mean = {vals.mean():.4f}\n"
-                                          f"median = {np.median(vals):.4f}")
-                for x, kw in extra_vlines:
-                    ax_hist.axvline(x, **kw)
-                if binary:
-                    thr, use_abs = map_thresholds[fname]
-                    for x in ((-thr, thr) if use_abs and thr != 0 else (thr,)):
-                        ax_hist.axvline(x, color="C2", lw=1.5,
-                                        label=f"threshold {'|x|' if use_abs else ''}"
-                                              f"= {thr:g}" if x == thr else None)
-            ax_hist.set_yscale("log")
-            ax_hist.set_xlabel(xlabel)
-            ax_hist.set_ylabel("Number of grid cells")
-            if hist_title:
-                ax_hist.set_title(hist_title)
-            if ax_hist.get_legend_handles_labels()[1]:
-                ax_hist.legend(frameon=False)
-            plt.tight_layout()
-            fig_note(fig, metric_note(fname))
-            fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
-            plt.close(fig)
+        fig, (ax_map, ax_hist) = plt.subplots(
+            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
+        )
+        draw_map(ax_map, da, cmap, vmin, vmax, unit_label)
+        ax_map.set_title(with_meta(title))
+        vals = da.values.ravel()
+        vals = vals[np.isfinite(vals)]
+        if len(vals):
+            ax_hist.hist(vals, bins=51, color="C0", alpha=0.8,
+                         range=hist_range)
+            if mean_line:
+                if zero_line is not None:
+                    ax_hist.axvline(zero_line, color="k", lw=1)
+                ax_hist.axvline(vals.mean(), color="C3", ls="--",
+                                label=f"mean = {vals.mean():.4f}\n"
+                                      f"median = {np.median(vals):.4f}")
+            for x, kw in extra_vlines:
+                ax_hist.axvline(x, **kw)
+        ax_hist.set_yscale("log")
+        ax_hist.set_xlabel(xlabel)
+        ax_hist.set_ylabel("Number of grid cells")
+        if hist_title:
+            ax_hist.set_title(hist_title)
+        if ax_hist.get_legend_handles_labels()[1]:
+            ax_hist.legend(frameon=False)
+        plt.tight_layout()
+        fig_note(fig, metric_note(fname))
+        fig.savefig(out_dir / f"{tag}_{fname}.png", dpi=150)
+        plt.close(fig)
 
     # --- MSE, bias, RMSE -------------------------------------------------
     map_and_hist(mse_map, "viridis", None, None, "MSE", "MSE", "mse",
@@ -5007,11 +4753,6 @@ def main() -> None:
     pd.DataFrame(summary_rows).to_csv(out_dir / f"{tag}_value_summary.csv",
                                       index=False, float_format="%.6g")
 
-    unknown = set(map_thresholds) - used_thr_keys
-    if unknown:
-        print(f"WARNING: --map-thresholds keys without a matching map: "
-              f"{sorted(unknown)}")
-
     # ---- collect all written figures into one PDF -------------------------
     # several figures per landscape page when they fit (shelf packing:
     # images keep their aspect ratio, new shelf when the width runs out,
@@ -5100,16 +4841,14 @@ def main() -> None:
                    "--var", "vpd",
                    "--year-min", str(years[0]), "--year-max", str(years[-1]),
                    "--output-dir", str(vpd_eval_dir)]
-            for flag in ("seasonal", "deseasonalize", "no_point_stats",
-                         "no_skill_check"):
+            for flag in ("seasonal", "deseasonalize", "no_point_stats"):
                 if getattr(args, flag):
                     cmd.append("--" + flag.replace("_", "-"))
-            for flag in ("nn_suffix", "map_thresholds", "map_threshold_mode",
-                         "threshold_colors", "cbar_levels", "roc_quantiles",
+            for flag in ("nn_suffix", "cbar_levels", "roc_quantiles",
                          "pct_bias_quantiles", "pct_bias_norm",
                          "rocss_quantiles", "fgc_error", "fgc_aggregate",
                          "fgc_min_gap", "paper_metrics", "paper_percentiles",
-                         "annual_indices", "figures_pdf", "skill_thresholds",
+                         "annual_indices", "figures_pdf",
                          "map_zoom", "map_aspect", "quantiles", "scale",
                          "wet_threshold", "point_name", "point_lat",
                          "point_lon", "point_radius_km", "mask_file"):
