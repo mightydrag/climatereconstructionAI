@@ -604,8 +604,14 @@ def main(argv=None):
             for i, fut in enumerate(as_completed(futures), 1):
                 job, rc, log, failed_cmd = fut.result()
                 status = "ok" if rc == 0 else "FAILED"
-                print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]))
+                print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]),
+                      flush=True)
                 if rc:
+                    # the reason and the command right away, to rerun it by hand
+                    print("    exit code {}{}\n    {}\n    cmd: {}".format(
+                        rc, " (killed, e.g. out of memory)" if rc == -9 else "",
+                        "\n    ".join(log.strip().splitlines()) or "no cdo message",
+                        show(failed_cmd)), flush=True)
                     failed.append((job, log, failed_cmd))
 
     # ---- report ----

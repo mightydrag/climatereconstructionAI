@@ -120,6 +120,12 @@ samples where BOTH fields are valid, then averaged over the years):
     frequency of NN and reference (value >= threshold, default 1 mm/day),
     the frequency change NN - ref (percentage points) and relative change
     (%), plus ROCSS for wet-day occurrence.
+  * lag-1 autocorrelation of NN and reference per cell (VALUE BAC1; bias
+    map bac1_bias), always.
+  * fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25) via
+    --thr-freq: 'auto' gives temperature variables days below 0 degC plus
+    days above 20 degC (t2min-like) / 25 degC (t2max-like), degC converted
+    to K for Kelvin data; maps freq_<label>_nn/_ref/_change (pp).
   * summary figure <var>_<y0>-<y1>_value_summary.png: one box per metric
     over all grid cells (pooled value as a dot); the dashed black line
     marks the observational reference (bias 0, correlation/R2/ROCSS 1).
@@ -146,6 +152,10 @@ FRACTION OF GAP CLOSED:
   bias and variances over all years, then one ratio). Pooled NN values are
   taken on the points where the coarse input exists. Distribution metrics
   (var ratio, p98, EMD) are best judged on --nn-suffix sample.
+  The exact FGC baseline is recorded: printed at startup and written to the
+  stats-file header -- the per-year coarse input files used (or the
+  coarse-grid files + --coarse-centers when the baseline is their bilinear
+  interpolation), or the climatology fallback when no coarse files exist.
 
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
@@ -153,6 +163,30 @@ THRESHOLD (BINARY) MAPS:
   compares |value|) instead of a continuous colour scale. Keys are the
   figure names (see --map-thresholds help). --map-threshold-mode both
   keeps the continuous map and writes the binary one as *_thr.png.
+  --cbar-levels N (default 11) discretises every map colour bar into N
+  levels instead of a continuous gradient (0/1 = continuous).
+
+SKILL THRESHOLDS (--skill-thresholds, on by default):
+  after the pooled scalar metrics, pass/fail rules are evaluated for the
+  variable and reported to stdout, the stats file and
+  <tag>_skill_check.json. 'default' uses the built-in
+  SKILL_THRESHOLDS_DEFAULTS, which propose satisfactory levels for the
+  five daily downscaling variables (t2m, t2max, t2min,
+  relative_humidity, tp) plus a generic 'default' group for all others.
+  A custom spec is semicolon-separated groups 'var:rule,rule;...' with
+  rules 'metric>=x', 'metric<=x', 'metric in [lo,hi]' or 'abs:metric<=x'
+  (a group without 'var:' is the default group). --no-skill-check
+  disables the check.
+
+DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
+  directories also hold the ingredient files (t2max + t2min, else t2m, plus
+  dewpoint -- same naming with the variable token replaced), per-year VPD
+  (FAO-56 Eq. 11/12/14, kPa, clipped >= 0; file units K converted to degC)
+  is derived for NN and reference into <out-dir>/vpd_nn|vpd_ref and evaluated
+  as the additional variable 'vpd' (output dir <out-dir>/vpd; FGC vs the
+  climatology baseline, no coarse VPD input). After both evaluations,
+  combined figures with one panel per variable (main variable and vpd) are
+  drawn per metric into <out-dir>/combined_<metric>_*.png.
 
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
@@ -166,7 +200,11 @@ PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   annual longest spell, and day-by-day hit rate / false alarms / CSI / PSS
   of 'inside a long spell' for the evaluated field, the most likely state
   of the distribution (P(wet) > 0.5) and the coarse input. Maps of all of
-  these -> <tag>_prob_spell_maps.nc.
+  these -> <tag>_prob_spell_maps.nc. VALUE AMS metrics (--ams-metrics):
+  the MEDIAN of the annual longest dry/wet spell (BDryAMS/BWetAMS) joins
+  the spell table, and for temperature variables cold/warm spells below /
+  above the per-cell 10th/90th reference percentile (BColdAMS/BWarmAMS) are
+  scored the same way.
 
 File-name patterns and --mask-file support these placeholders:
     {var}    -> the variable/config name, e.g. 'relative_humidity'
@@ -186,6 +224,7 @@ File-name patterns and --mask-file support these placeholders:
 
 import argparse
 import importlib.util
+import subprocess
 import sys
 import glob
 import json
@@ -219,6 +258,19 @@ try:
 except Exception as exc:
     print(f"WARNING: could not load paper_metrics ({exc}); "
           "--paper-metrics output will be skipped")
+
+# FAO-56 vapour pressure / VPD (utils/humidity.py), loaded by path like
+# paper_metrics so the compute node does not need the package (torch)
+hum = None
+try:
+    _hum_spec = importlib.util.spec_from_file_location(
+        "humidity",
+        REPO_ROOT / "climatereconstructionai" / "utils" / "humidity.py")
+    hum = importlib.util.module_from_spec(_hum_spec)
+    _hum_spec.loader.exec_module(hum)
+except Exception as exc:
+    print(f"WARNING: could not load humidity ({exc}); "
+          "--derive-vpd will be skipped")
 
 DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
@@ -301,6 +353,259 @@ def metric_note(fname):
         base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
         return metric_note(base) + " Computed after removing the day-of-year climatology."
     return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
+
+
+# ------------------------------------------------------------------
+# Skill thresholds (pass/fail criteria on the pooled scalar metrics)
+# ------------------------------------------------------------------
+# Proposed "satisfactory" levels for the five daily downscaling variables
+# (daily fields over Germany vs the CERRA reference; bias/RMSE in the
+# file units, everything else unitless), loosely following the daily skill
+# reported for comparable CERRA downscaling studies (e.g. Wang & Tian
+# 2024, doi:10.1007/s00382-024-07406-9). These are starting points to be
+# refined -- edit freely or override with --skill-thresholds.
+SKILL_THRESHOLDS_DEFAULTS = {
+    "default": ["r2>=0.5", "fgc>=0.3", "var_ratio in [0.8,1.25]"],
+    "t2m": ["r2>=0.9", "abs:bias<=0.5", "rmse<=1.5", "fgc>=0.7",
+            "var_ratio in [0.95,1.05]"],
+    "t2max": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "t2min": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "relative_humidity": ["r2>=0.75", "abs:bias<=5.0", "rmse<=8.0",
+                          "fgc>=0.5"],
+    "tp": ["r2>=0.5", "abs:bias<=0.2", "fgc>=0.3",
+           "var_ratio in [0.8,1.2]", "abs:wet_freq_change_rel<=20.0"],
+}
+
+
+def parse_skill_rule(rule):
+    """Parse one skill rule into (rule_text, metric, op, values, use_abs).
+    Accepted forms: 'metric>=x', 'metric<=x', 'metric in [lo,hi]' and
+    'abs:metric<op>x' (the absolute value is compared)."""
+    text = rule.strip()
+    body = text[4:] if text.startswith("abs:") else text
+    use_abs = text.startswith("abs:")
+    m = re.match(r"^([A-Za-z0-9_]+)\s*(>=|<=)\s*(-?[\d.]+)$", body)
+    if m:
+        return text, m.group(1), m.group(2), (float(m.group(3)),), use_abs
+    m = re.match(r"^([A-Za-z0-9_]+)\s+in\s+\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]$",
+                 body)
+    if m:
+        return text, m.group(1), "in", (float(m.group(2)), float(m.group(3))), use_abs
+    raise SystemExit(f"--skill-thresholds: cannot parse rule '{text}' "
+                     "(use 'metric>=x', 'metric<=x', 'metric in [lo,hi]' "
+                     "or 'abs:metric<=x')")
+
+
+def parse_skill_thresholds(spec, var):
+    """Resolve the threshold rules for `var`. 'default' (or empty) -> the
+    built-in SKILL_THRESHOLDS_DEFAULTS; otherwise semicolon-separated
+    groups 'name:rule,rule;...' (a group without a name is the 'default'
+    group). Returns (parsed_rules, source_description)."""
+    if spec.strip().lower() in ("default", ""):
+        groups, src = SKILL_THRESHOLDS_DEFAULTS, "built-in defaults"
+    else:
+        groups = {}
+        for grp in spec.split(";"):
+            grp = grp.strip()
+            if not grp:
+                continue
+            if ":" in grp:
+                name, rules = grp.split(":", 1)
+                groups[name.strip()] = rules
+            else:
+                groups["default"] = grp
+        src = "custom --skill-thresholds"
+    rules = groups.get(str(var), groups.get("default", []))
+    if isinstance(rules, str):
+        rules = rules.split(",")
+    parsed = [parse_skill_rule(r) for r in rules if r.strip()]
+    return parsed, src
+
+
+def run_skill_check(metrics, rules):
+    """Evaluate parsed rules against the metric dict. Returns a list of
+    result dicts (rule, value, passed, note); a NaN / missing metric never
+    passes and is flagged in note."""
+    results = []
+    for text, metric, op, vals, use_abs in rules:
+        if metric not in metrics:
+            results.append({"rule": text, "value": None, "passed": False,
+                            "note": f"metric '{metric}' not computed"})
+            continue
+        v = metrics[metric]
+        if v is None or not np.isfinite(v):
+            results.append({"rule": text, "value": np.nan, "passed": False,
+                            "note": "value is NaN"})
+            continue
+        x = abs(float(v)) if use_abs else float(v)
+        if op == ">=":
+            ok = x >= vals[0]
+        elif op == "<=":
+            ok = x <= vals[0]
+        else:
+            ok = vals[0] <= x <= vals[1]
+        results.append({"rule": text, "value": float(v), "passed": bool(ok),
+                        "note": ""})
+    return results
+
+
+# ------------------------------------------------------------------
+# Derived VPD (--derive-vpd) and combined per-variable figures
+# ------------------------------------------------------------------
+def derive_vpd(var, files, out_dir):
+    """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
+    from the run's temperature and dewpoint files, and write them as 'vpd'
+    NetCDF files into <out_dir>/vpd_nn and <out_dir>/vpd_ref (same file
+    naming as the run, variable token replaced by 'vpd').
+
+    Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
+    else t2m (Eq. 11); dewpoint always (Eq. 14). File units K are converted
+    to degC. Returns (nn_dir, ref_dir); raises FileNotFoundError listing
+    the missing ingredient files."""
+    if hum is None:
+        raise RuntimeError("humidity module not loaded; cannot derive VPD")
+    years = sorted(files)
+
+    def sibling(path, new_var):
+        s = str(path)
+        token = f"_{var}_"
+        if token not in s:
+            raise ValueError(f"cannot derive a '{new_var}' file name from '{s}'")
+        return Path(s.replace(token, f"_{new_var}_", 1))
+
+    nn0, ref0 = files[years[0]]
+    chosen = None
+    for cand in (("t2max", "t2min"), ("t2m",)):
+        try:
+            probe = ([sibling(nn0, v) for v in cand]
+                     + [sibling(ref0, v) for v in cand]
+                     + [sibling(nn0, "dewpoint"), sibling(ref0, "dewpoint")])
+        except ValueError:
+            continue
+        if all(p.is_file() for p in probe):
+            chosen = cand
+            break
+    if chosen is None:
+        raise FileNotFoundError(
+            "no complete VPD ingredient set next to the '" + str(var) + "' files "
+            f"(need t2max+t2min or t2m, plus dewpoint, in {Path(nn0).parent} "
+            f"and {Path(ref0).parent})")
+
+    missing = []
+    for y in years:
+        nn_main, ref_main = files[y]
+        for k in list(chosen) + ["dewpoint"]:
+            for p in (sibling(nn_main, k), sibling(ref_main, k)):
+                if not p.is_file():
+                    missing.append(str(p))
+    if missing:
+        raise FileNotFoundError("missing VPD ingredient files:\n  "
+                                + "\n  ".join(missing[:10])
+                                + (f"\n  ... ({len(missing)} total)" if len(missing) > 10 else ""))
+
+    def read_temp(path, key):
+        name = VAR_FILE_DEFAULTS.get(key, key)
+        with xr.open_dataset(str(path)) as ds:
+            da = ds[name] if name in ds.data_vars else ds[list(ds.data_vars)[0]]
+            unit = str(da.attrs.get("units", "")).strip().lower()
+            da = da.load()
+        if unit in ("k", "kelvin"):
+            da = da - 273.15
+        return da
+
+    nn_dir = out_dir / "vpd_nn"
+    ref_dir = out_dir / "vpd_ref"
+    nn_dir.mkdir(parents=True, exist_ok=True)
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    for y in years:
+        nn_main, ref_main = files[y]
+        for side, tkeys, src, dpath, odir in (
+                ("NN", chosen, nn_main, sibling(nn_main, "dewpoint"), nn_dir),
+                ("ref", chosen, ref_main, sibling(ref_main, "dewpoint"), ref_dir)):
+            temps = [read_temp(sibling(src, k), k) for k in tkeys]
+            tdew = read_temp(dpath, "dewpoint")
+            aligned = xr.align(*temps, tdew, join="exact")
+            temps, tdew = list(aligned[:-1]), aligned[-1]
+            vpd = hum.vapour_pressure_deficit(temps, tdew)
+            vpd.name = "vpd"
+            vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
+                         "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
+                                    else "FAO-56 Eq. 11/14"),
+                         "references": hum.FAO56_REFERENCE}
+            out = odir / sibling(src, "vpd").name
+            vpd.to_dataset().to_netcdf(out)
+            print(f"derived VPD ({side}, {y}): {out}")
+    return nn_dir, ref_dir
+
+
+def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
+    """One figure per metric with one panel per evaluated variable (the main
+    variable and the derived vpd), sharing vmin/vmax and a discretised
+    colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
+    from matplotlib.colors import BoundaryNorm
+    ylab = f"{years[0]}-{years[-1]}"
+    entries = [(main_var, out_dir / f"{main_tag}_maps.nc")]
+    vpd_maps = sorted(vpd_dir.glob("vpd_*_maps.nc"))
+    if vpd_maps:
+        entries.append(("vpd", vpd_maps[0]))
+    if len(entries) < 2:
+        print("combined figures: only one variable evaluated, skipped")
+        return
+    ds = {}
+    for name, path in entries:
+        if path.is_file():
+            ds[name] = xr.open_dataset(path)
+    if len(ds) < 2:
+        print("combined figures: maps files missing, skipped")
+        return
+    keys = [k for k in ("fraction_gap_closed", "r2", "correlation", "rmse",
+                        "bias", "variance_ratio")
+            if all(k in d for d in ds.values())]
+    levels = int(getattr(args, "cbar_levels", 0) or 0)
+    for key in keys:
+        das = {name: d[key] for name, d in ds.items()}
+        vals = np.concatenate([da.values.ravel() for da in das.values()])
+        vals = vals[np.isfinite(vals)]
+        if not vals.size:
+            continue
+        lo, hi = float(vals.min()), float(vals.max())
+        if key == "bias":
+            m = float(np.nanmax(np.abs(vals)))
+            lo, hi = -m, m
+        if lo == hi:
+            pad = abs(lo) * 0.05 or 0.5
+            lo, hi = lo - pad, hi + pad
+        cmap = "RdBu_r" if key in ("bias", "correlation") else "viridis"
+        if levels > 1:
+            bounds = np.linspace(lo, hi, levels + 1)
+            base = matplotlib.colormaps[cmap]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap(cmap, levels))
+            norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+            cbar_kw = {"ticks": bounds}
+        else:
+            cmap_obj, norm = cmap, None
+            cbar_kw = {}
+        fig, axes = plt.subplots(1, len(das), figsize=(6.5 * len(das), 5),
+                                 squeeze=False)
+        for ax, (name, da) in zip(axes[0], das.items()):
+            if norm is not None:
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": key, **cbar_kw})
+            else:
+                da.plot(ax=ax, cmap=cmap_obj, vmin=lo, vmax=hi,
+                        cbar_kwargs={"label": key})
+            ax.set_title(f"{name}, {ylab}")
+        fig.suptitle(f"{key} per grid cell, {ylab}")
+        fig.text(0.99, 0.005, metric_note(key), ha="right", va="bottom",
+                 fontsize=7.5, style="italic", color="0.35")
+        plt.tight_layout(rect=(0, 0.03, 1, 0.95))
+        out = out_dir / f"combined_{key}_{'_vs_'.join(ds)}.png"
+        fig.savefig(out, dpi=150)
+        plt.close(fig)
+        print(f"Combined figure written to {out}")
+    for d in ds.values():
+        d.close()
 
 
 # ------------------------------------------------------------------
@@ -563,6 +868,22 @@ def parse_args() -> argparse.Namespace:
                         "for precipitation variables (tp/pr/precip...), "
                         "1 mm/day converted from the file unit; a number "
                         "forces it on; 'off' disables it")
+    p.add_argument("--thr-freq", default="auto",
+                   help="Fixed-threshold day frequencies (VALUE BFB0/BFA20/"
+                        "BFA25), per cell and pooled, as NN/ref/change maps. "
+                        "'auto' (default): temperature variables get days "
+                        "below 0 degC (bfb0) plus days above 20 degC (bfa20, "
+                        "t2min-like) / 25 degC (bfa25, t2max-like); degC are "
+                        "converted to K for Kelvin data. 'off' disables; "
+                        "else 'lt:<v>,ge:<v>,...' in file units")
+    p.add_argument("--ams-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="VALUE annual-maxima-of-spells: median of the annual "
+                        "longest dry/wet spell >= --spell-days days (precip: "
+                        "BDryAMS/BWetAMS) and cold/warm spells below/above "
+                        "the per-cell 10th/90th reference percentile "
+                        "(temperature: BColdAMS/BWarmAMS). 'auto' (default): on "
+                        "for precipitation and temperature; requires "
+                        "--spell-days > 0")
     p.add_argument("--map-thresholds", default="",
                    help="Draw these maps as binary above/below-threshold maps, "
                         "e.g. 'bias=0,r2=0.8,spearman=abs:0.9'. Keys = figure "
@@ -578,6 +899,11 @@ def parse_args() -> argparse.Namespace:
                         "'both': keep the continuous map and add *_thr.png")
     p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
                    help="Two colours 'below,above' for the threshold maps")
+    p.add_argument("--cbar-levels", type=int, default=11,
+                   help="Discretise the map colour bars into this many "
+                        "levels (BoundaryNorm over the map's vmin..vmax, or "
+                        "its data range when unset; default 11). 0 or 1 "
+                        "keeps the continuous colour bar")
     # --- Wang & Tian (2024) paper-comparable metrics ---------------------
     p.add_argument("--paper-metrics", default="1",
                    help="1 (default): also compute KGE, KSS, percentile-binned "
@@ -609,6 +935,33 @@ def parse_args() -> argparse.Namespace:
                         "style indices RX1day / SDII (precip), TXx (t2max), "
                         "TNn (t2min) and the interannual variability ratio "
                         "(variance of annual means), as maps + stats; 0 disables")
+    p.add_argument("--skill-thresholds", default="default",
+                   help="Pass/fail rules on the pooled scalar metrics, printed "
+                        "to stdout, written to the stats file and to "
+                        "<tag>_skill_check.json. 'default' (default): the "
+                        "built-in SKILL_THRESHOLDS_DEFAULTS (proposed "
+                        "satisfactory levels for t2m/t2max/t2min/"
+                        "relative_humidity/tp plus a generic default group). "
+                        "Custom: semicolon-separated groups 'var:rule,rule;...' "
+                        "with rules 'metric>=x', 'metric<=x', "
+                        "'metric in [lo,hi]', 'abs:metric<=x'; a group "
+                        "without 'var:' is the default for all other "
+                        "variables. Metrics: bias, rmse, ubrmse, mae, ev, "
+                        "corr, r2, var_ratio, fgc, spearman, kge, kss, "
+                        "rocss_qNN, wet_freq_change_rel, rocss_wet")
+    p.add_argument("--no-skill-check", action="store_true",
+                   help="Disable the skill threshold pass/fail check "
+                        "(--skill-thresholds)")
+    p.add_argument("--derive-vpd", choices=("0", "1", "auto"), default="0",
+                   help="Also derive VPD (FAO-56, kPa) from the run's "
+                        "temperature (t2max+t2min, else t2m) and dewpoint files "
+                        "and evaluate it as the additional variable 'vpd' into "
+                        "<output-dir>/vpd (own stats/maps; FGC vs the climatology "
+                        "baseline): 1 = require all ingredient files, "
+                        "'auto' = skip when any is missing, 0 (default) = off. "
+                        "Afterwards, combined figures with one panel per variable "
+                        "(main variable and vpd) are written to "
+                        "<output-dir>/combined_<metric>_*.png")
     return p.parse_args()
 
 
@@ -1738,7 +2091,23 @@ def _auc_from_ranks(score_ranks, events, valid):
     return np.where((n1 > 0) & (n0 > 0), auc, np.nan)
 
 
-def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
+def _lag1_autocorr(x, valid):
+    """Lag-1 autocorrelation along the last axis over consecutive sample
+    pairs where BOTH are valid (VALUE BAC1 input); NaN when n < 3."""
+    v = valid[..., :-1] & valid[..., 1:]
+    n = v.sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x0 = np.where(v, x[..., :-1], 0.0)
+        x1 = np.where(v, x[..., 1:], 0.0)
+        m0 = x0.sum(-1) / n
+        m1 = x1.sum(-1) / n
+        d0 = np.where(v, x[..., :-1] - m0[..., None], 0.0)
+        d1 = np.where(v, x[..., 1:] - m1[..., None], 0.0)
+        r = (d0 * d1).sum(-1) / np.sqrt((d0 ** 2).sum(-1) * (d1 ** 2).sum(-1))
+    return np.where(n >= 3, r, np.nan)
+
+
+def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr, thr_specs=None):
     """Per-cell (all leading axes) statistics along the LAST (time) axis,
     on the samples where BOTH fields are finite:
       [0]                spearman      rank correlation NN vs ref
@@ -1748,6 +2117,10 @@ def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
       then, if wet_thr is not None (NaN otherwise):
                          wet-day frequency NN, wet-day frequency ref,
                          AUC of NN for the events ref >= wet_thr
+      then:              lag-1 autocorrelation of NN and of ref (VALUE BAC1)
+      then, per entry (label, value, mode) in thr_specs (empty otherwise):
+                         frequency of days with value < / > the threshold,
+                         NN and ref (VALUE BFB0 / BFA20 / BFA25)
     Returns an array of shape leading_shape + (n_metrics,)."""
     nn = np.asarray(nn, dtype="float64")
     ref = np.asarray(ref, dtype="float64")
@@ -1776,6 +2149,15 @@ def cell_rank_stats(nn, ref, pct_qs, roc_qs, wet_thr):
         out.append(_auc_from_ranks(r_nn, wet_ref, valid))
     else:
         out.extend([nan, nan, nan])
+    out.append(_lag1_autocorr(np.where(valid, nn, np.nan), valid))
+    out.append(_lag1_autocorr(np.where(valid, ref, np.nan), valid))
+    n = valid.sum(-1)
+    for label, thr, mode in (thr_specs or []):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            hit_nn = valid & ((nn_v >= thr) if mode == "ge" else (nn_v < thr))
+            hit_ref = valid & ((ref_v >= thr) if mode == "ge" else (ref_v < thr))
+            out.append(np.where(n > 0, hit_nn.sum(-1) / n, np.nan))
+            out.append(np.where(n > 0, hit_ref.sum(-1) / n, np.nan))
     return np.stack(out, axis=-1)
 
 
@@ -1797,19 +2179,93 @@ def is_spei(*names):
     return any("spei" in str(n).lower() for n in names if n)
 
 
+TEMP_VARS = {"t2m", "tas", "2t", "t2max", "tasmax", "tx", "t2min", "tasmin",
+             "tn", "tm", "tasmean", "temperature"}
+
+
+def is_temperature(*names):
+    for n in names:
+        if not n:
+            continue
+        n = str(n).lower()
+        if n in TEMP_VARS or n.startswith("2t") \
+                or any(n.startswith(p + "_") for p in TEMP_VARS):
+            return True
+    return False
+
+
+def _looks_like_kelvin(unit, ref_median):
+    u = str(unit).lower().strip()
+    if u in ("k", "kelvin", "degrees_k", "degree_k"):
+        return True
+    return ref_median is not None and np.isfinite(ref_median) and ref_median > 150.0
+
+
+def resolve_thr_specs(spec, var, var_file, unit, ref_median):
+    """Fixed-threshold day frequencies (VALUE BFB0 / BFA20 / BFA25).
+    Returns a list of (label, threshold in FILE units, mode 'ge'|'lt').
+    'off' -> []; 'auto' -> temperature variables get the VALUE thresholds
+    (below 0 degC = BFB0; above 20 degC = BFA20 for t2min-like; above
+    25 degC = BFA25 for t2max-like); anything else -> parsed from
+    'lt:<v>,ge:<v>,...' with values in file units (degC auto-converted
+    to K for Kelvin temperature data)."""
+    spec = str(spec).strip().lower()
+    if spec in ("", "off", "none"):
+        return []
+    temp = is_temperature(var, var_file)
+    c_to_k = 273.15 if (temp and _looks_like_kelvin(unit, ref_median)) else 0.0
+    if spec == "auto":
+        if not temp:
+            return []
+        v = str(var).lower() + " " + str(var_file).lower()
+        out = [("bfb0", 0.0 + c_to_k, "lt")]
+        if any(k in v for k in ("t2min", "tasmin", "2tmin")) or "tn" in v.split():
+            out.append(("bfa20", 20.0 + c_to_k, "ge"))
+        if any(k in v for k in ("t2max", "tasmax", "2tmax")) or "tx" in v.split():
+            out.append(("bfa25", 25.0 + c_to_k, "ge"))
+        return out
+    out = []
+    for tok in spec.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        mode, _, val = tok.partition(":")
+        mode = mode.strip().lower()
+        if mode not in ("lt", "ge", "gt", "le"):
+            raise ValueError(f"--thr-freq: cannot parse '{tok}' "
+                             "(expected lt:<v> or ge:<v>)")
+        mode = "lt" if mode in ("lt", "le") else "ge"
+        v = float(val) + c_to_k
+        lab = val.strip().replace(".", "p").replace("-", "m")
+        out.append((f"thr_{mode}_{lab}", v, mode))
+    return out
+
+
 def cell_drought_stats(nn, ref):
-    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
-    mean intensity of drought events (SPEI <= -1), frequency of the
-    moderate / severe / extreme categories, and event count / max / mean
-    duration (consecutive steps with SPEI <= -1), for NN and reference."""
-    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
-    for series, suffix in ((nn, "nn"), (ref, "ref")):
-        for name, f in pm.drought_category_frequency(series).items():
-            out.append(float(f))
-    for series, suffix in ((nn, "nn"), (ref, "ref")):
-        n_ev, max_d, mean_d = pm.drought_event_stats(series)
-        out.extend([float(n_ev), float(max_d), mean_d])
-    return np.array(out, dtype="float64")
+    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024),
+    time axis LAST: mean intensity of drought events (SPEI <= -1), frequency of
+    the moderate / severe / extreme categories, and event count / max / mean
+    duration, for NN and reference. The pm helpers work on 1-D series, so they
+    are applied per cell along the last axis (a pooled scalar here breaks
+    the apply_ufunc output shape). Output order matches DROUGHT_METRIC_NAMES."""
+    nn = np.asarray(nn, dtype="float64")
+    ref = np.asarray(ref, dtype="float64")
+
+    def per_cell(func, series):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.apply_along_axis(func, -1, series)
+
+    cats = ("moderate", "severe", "extreme")
+    out = [per_cell(pm.drought_intensity, nn), per_cell(pm.drought_intensity, ref)]
+    for series in (nn, ref):
+        for c in cats:
+            out.append(per_cell(lambda s, c=c: pm.drought_category_frequency(s)[c],
+                               series))
+    for i in range(3):  # nevents, maxdur, meandur -- metric-major, matching the names
+        for series in (nn, ref):
+            out.append(per_cell(lambda s, i=i: pm.drought_event_stats(s)[i], series))
+    return np.stack(out, axis=-1)
 
 
 IDX_METRIC_NAMES = ["yearmean_nn", "yearmean_ref", "yearmax_nn", "yearmax_ref",
@@ -1833,31 +2289,32 @@ IDX_DESCRIPTIONS = {
 
 
 def cell_index_stats(nn, ref, wet_thr):
-    """Per-cell annual indices for one year (time axis last): annual mean,
+    """Per-cell annual indices for one year (time axis LAST): annual mean,
     annual max (RX1day/TXx), annual min (TNn) and SDII (mean of wet days),
-    for NN and reference."""
+    for NN and reference. All reductions run over the last axis only, so the
+    leading (grid) axes are preserved -- a pooled scalar here breaks the
+    apply_ufunc output shape ('axes don't match array')."""
     nn = np.asarray(nn, dtype="float64")
     ref = np.asarray(ref, dtype="float64")
     vn = np.isfinite(nn)
     vr = np.isfinite(ref)
 
-    def mean_of(v, ok):
-        return float(np.mean(v[ok])) if ok.any() else np.nan
+    def cellwise(func, v, ok):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slice
+            return func(np.where(ok, v, np.nan), axis=-1)
 
-    sdii_nn = sdii_ref = np.nan
+    sdii_nn = np.full(nn.shape[:-1], np.nan)
+    sdii_ref = np.full(ref.shape[:-1], np.nan)
     if wet_thr is not None:
-        wn = vn & (nn >= wet_thr)
-        wr = vr & (ref >= wet_thr)
-        sdii_nn = mean_of(nn, wn)
-        sdii_ref = mean_of(ref, wr)
-    return np.array([
-        mean_of(nn, vn), mean_of(ref, vr),
-        float(np.max(nn[vn])) if vn.any() else np.nan,
-        float(np.max(ref[vr])) if vr.any() else np.nan,
-        float(np.min(nn[vn])) if vn.any() else np.nan,
-        float(np.min(ref[vr])) if vr.any() else np.nan,
+        sdii_nn = cellwise(np.nanmean, nn, vn & (nn >= wet_thr))
+        sdii_ref = cellwise(np.nanmean, ref, vr & (ref >= wet_thr))
+    return np.stack([
+        cellwise(np.nanmean, nn, vn), cellwise(np.nanmean, ref, vr),
+        cellwise(np.nanmax, nn, vn), cellwise(np.nanmax, ref, vr),
+        cellwise(np.nanmin, nn, vn), cellwise(np.nanmin, ref, vr),
         sdii_nn, sdii_ref,
-    ])
+    ], axis=-1)
 
 
 def resolve_wet_threshold(spec, var, var_file, unit):
@@ -1989,11 +2446,15 @@ def spell_stats(state, value, min_len, year_idx, n_years):
     with np.errstate(invalid="ignore", divide="ignore"):
         mean_len = np.where(events > 0, days / events, np.nan)
     none = ~valid.any(0)  # cells without any valid day of this field
+    # VALUE AMS: median over the years of the annual longest spell (a year
+    # without a long spell contributes 0, like for the mean)
+    annmax_med = np.median(annmax, axis=0)
     annmax = annmax.mean(0)
-    for a in (events, days, annmax):
+    for a in (events, days, annmax, annmax_med):
         a[none] = np.nan
     return {"freq": freq, "events": events, "days": days,
-            "annmax": annmax, "mean_len": mean_len}, in_long
+            "annmax": annmax, "annmax_med": annmax_med,
+            "mean_len": mean_len}, in_long
 
 
 def contingency(pred, obs, valid):
@@ -2038,15 +2499,23 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
               f"(e.g. {missing[:2]}); probabilistic scores skipped.")
     do_prob = have_params and args.prob_metrics != "off"
     precip = is_precip(var, var_file)
+    temp_var = is_temperature(var, var_file)
+    # VALUE AMS metrics: median of the annual longest spell; dry/wet for
+    # precipitation (inside the dry/wet spell table), cold/warm (below/above
+    # the per-cell 10th/90th reference percentile) for temperature
+    do_ams = args.spell_days > 0 and args.ams_metrics != "off" \
+        and (precip or temp_var)
+    do_ams_temp = do_ams and temp_var
     do_spell = args.spell_days > 0 and (
         args.spell_metrics == "on"
-        or (args.spell_metrics == "auto" and (have_params or precip)))
+        or (args.spell_metrics == "auto" and (have_params or precip))
+        or (do_ams and precip))
     # 1 mm/day in the file unit (same conversion as --wet-threshold auto)
     mm_day = resolve_wet_threshold("auto", var, var_file, unit) if precip else None
     mm_day = mm_day or 1.0
     spell_thr = (mm_day if str(args.spell_threshold).strip().lower() == "auto"
                  else float(args.spell_threshold))
-    if not (do_prob or do_spell):
+    if not (do_prob or do_spell or do_ams_temp):
         return lines, fgc_extra
 
     thr = 0.1
@@ -2077,7 +2546,10 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     nn_label = f"NN {NN_SUFFIX}"
     fields = ["reference", nn_label] + (["NN P(wet)>0.5"] if do_prob else []) \
         + (["coarse input"] if have_coarse else [])
+    map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
+                 "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
     states = {f: [] for f in fields}
+    temp_series = {f: [] for f in fields}  # raw values for cold/warm spells
     year_idx = []
     cells = None
     grid = None
@@ -2149,7 +2621,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                 rel[t][0] += np.bincount(b, minlength=nb)
                 rel[t][1] += np.bincount(b, weights=prob[valid], minlength=nb)
                 rel[t][2] += np.bincount(b, weights=obs[valid], minlength=nb)
-        if do_spell:
+        if do_spell or do_ams_temp:
             st = spell_thr
             vals = {"reference": y, nn_label: x_nn}
             if do_prob:
@@ -2168,10 +2640,15 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             ok = np.isfinite(y)
             for f in fields:
                 v = vals[f]
-                s = np.where(ok & np.isfinite(v), (v >= st).astype(np.int8), -1).astype(np.int8)
-                if gap:
-                    states[f].append(np.full((1, cells.size), -1, dtype=np.int8))
-                states[f].append(s)
+                if do_ams_temp:
+                    if gap:
+                        temp_series[f].append(np.full((1, cells.size), np.nan))
+                    temp_series[f].append(v)
+                if do_spell:
+                    s = np.where(ok & np.isfinite(v), (v >= st).astype(np.int8), -1).astype(np.int8)
+                    if gap:
+                        states[f].append(np.full((1, cells.size), -1, dtype=np.int8))
+                    states[f].append(s)
             if gap:
                 year_idx.append(np.array([iy]))
             year_idx.append(np.full(T, iy))
@@ -2288,8 +2765,6 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             "threshold on drizzle days -> use --nn-suffix sample or the "
             "P(wet)>0.5 column for spells.")
         col_w = 16
-        map_names = {"reference": "reference", nn_label: f"nn_{NN_SUFFIX}",
-                     "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
         out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
         spell_pss_fgc = []
         for kind, value in (("dry", 0), ("wet", 1)):
@@ -2300,7 +2775,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
                     ("events", f"{kind} spells >= {L} d per year"),
                     ("days", f"days per year in {kind} spells >= {L} d"),
                     ("mean_len", f"mean length of {kind} spells >= {L} d"),
-                    ("annmax", f"mean annual longest {kind} spell (d)"))
+                    ("annmax", f"mean annual longest {kind} spell (d)"),
+                    ("annmax_med", f"median annual longest {kind} spell (d) "
+                                  f"({'BDryAMS' if kind == 'dry' else 'BWetAMS'})"))
             for key, label in rows:
                 with warnings.catch_warnings():  # all-NaN: no long spells at all
                     warnings.simplefilter("ignore", RuntimeWarning)
@@ -2341,6 +2818,47 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
             out()
         if spell_pss_fgc:
             fgc_extra.append(("Spell PSS", float(np.mean(spell_pss_fgc)), None, spell_pss_fgc))
+
+    # ---- cold / warm spells for temperature (VALUE BColdAMS / BWarmAMS) ----
+    if do_ams_temp:
+        L = args.spell_days
+        yi = np.concatenate(year_idx)
+        rv = np.concatenate(temp_series["reference"])
+        ok = np.isfinite(rv)
+        with np.errstate(invalid="ignore"):
+            p10 = np.where(ok.any(0),
+                           np.nanquantile(np.where(ok, rv, np.nan), 0.10, axis=0),
+                           np.nan)
+            p90 = np.where(ok.any(0),
+                           np.nanquantile(np.where(ok, rv, np.nan), 0.90, axis=0),
+                           np.nan)
+        out()
+        out(f"=== Cold / warm spells (VALUE BColdAMS/BWarmAMS; long spell: >= {L} "
+            f"consecutive days; thresholds = per-cell 10th/90th percentile of the "
+            f"reference over {years[0]}-{years[-1]}) ===")
+        col_w = 16
+        out(f"{'':46s}" + "".join(f"{f:>{col_w}s}" for f in fields))
+        for kind, thr_arr, ams in (("cold", p10, "BColdAMS"), ("warm", p90, "BWarmAMS")):
+            res = {}
+            for f in fields:
+                v = np.concatenate(temp_series[f])
+                hit = (v < thr_arr) if kind == "cold" else (v > thr_arr)
+                s = np.where(ok & np.isfinite(v), hit.astype(np.int8), -1).astype(np.int8)
+                res[f], _ = spell_stats(s, 1, L, yi, len(years))
+            rows = (("freq", f"{kind}-day frequency"),
+                    ("events", f"{kind} spells >= {L} d per year"),
+                    ("days", f"days per year in {kind} spells >= {L} d"),
+                    ("mean_len", f"mean length of {kind} spells >= {L} d"),
+                    ("annmax", f"mean annual longest {kind} spell (d)"),
+                    ("annmax_med", f"median annual longest {kind} spell (d) ({ams})"))
+            for key, label in rows:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    out(f"{label + ':':46s}" + "".join(
+                        f"{np.nanmean(res[f][key]):{col_w}.3f}" for f in fields))
+                for f in fields:
+                    maps[f"{kind}_{key}_{map_names[f]}"] = to_map(res[f][key])
+            out()
 
     if maps:
         nc = out_dir / f"{tag}_prob_spell_maps.nc"
@@ -2408,6 +2926,24 @@ def main() -> None:
               + (f" coarse='{args.file_pattern_coarse}'" if coarse_files else "")
               + (f" coarse-grid='{args.file_pattern_coarse_grid}'"
                  if coarse_grid_files else ""))
+    # which files define the gap for the fraction of gap closed
+    if bilinear_coarse:
+        print(f"FGC baseline: bilinear interpolation of the coarse-GRID files "
+              f"onto the target grid (cell centers from {args.coarse_centers}):")
+        for y in years:
+            if y in coarse_grid_files:
+                print(f"  {y}: {coarse_grid_files[y]}")
+    elif coarse_files:
+        print(f"FGC baseline: coarse input files on the target grid "
+              f"(--file-pattern-coarse '{args.file_pattern_coarse}'"
+              + (f", --coarse-template '{args.coarse_template}'"
+                 if args.coarse_template else "") + "):")
+        for y in years:
+            if y in coarse_files:
+                print(f"  {y}: {coarse_files[y]}")
+    else:
+        print("FGC baseline: climatology fallback (no coarse input files) -> "
+              "fraction of gap closed vs the no-skill climatology baseline")
 
     # ---- sanity checks & auto-detection (fail fast, clear messages) ----
     check_files([f for pair in files.values() for f in pair]
@@ -2430,6 +2966,16 @@ def main() -> None:
     wet_on = wet_thr is not None
     if wet_on:
         print(f"wet-day threshold: {wet_thr:g} {unit} (value >= threshold)")
+    # fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25); the median of
+    # the first reference file decides whether temperature data is in Kelvin
+    ref_med = None
+    if is_temperature(var, var_file) and str(args.thr_freq).lower() != "off":
+        with xr.open_dataset(str(files[years[0]][1])) as ds0:
+            ref_med = float(np.nanmedian(ds0[var_file].values))
+    thr_specs = resolve_thr_specs(args.thr_freq, var, var_file, unit, ref_med)
+    for lab, val, mode in thr_specs:
+        print(f"threshold-day frequency '{lab}': value "
+              f"{'<' if mode == 'lt' else '>='} {val:g} {unit}")
     norm_pct = args.pct_bias_norm == "mean"
     if norm_pct and unit.lower() in ("degc", "°c", "c", "celsius", "deg_c"):
         print("WARNING: --pct-bias-norm mean with a temperature in degC: the "
@@ -2440,7 +2986,10 @@ def main() -> None:
     rank_names = (["spearman", "ref_mean"]
                   + [f"pctdiff_{qlabel(q)}" for q in pct_qs]
                   + [f"auc_q{int(round(q * 100)):02d}" for q in rocss_qs]
-                  + ["wetfreq_nn", "wetfreq_ref", "auc_wet"])
+                  + ["wetfreq_nn", "wetfreq_ref", "auc_wet"]
+                  + ["bac1_nn", "bac1_ref"]
+                  + [f"freq_{lab}_{s}" for lab, _, _ in thr_specs
+                     for s in ("nn", "ref")])
 
     # ---- deseasonalization settings -----------------------------------
     deseasonalize = args.deseasonalize
@@ -2611,7 +3160,8 @@ def main() -> None:
         # needs the whole year of a cell in one chunk -> rechunk time
         rank_y = xr.apply_ufunc(
             cell_rank_stats, nn.chunk({"time": -1}), ref.chunk({"time": -1}),
-            kwargs={"pct_qs": pct_qs, "roc_qs": rocss_qs, "wet_thr": wet_thr},
+            kwargs={"pct_qs": pct_qs, "roc_qs": rocss_qs, "wet_thr": wet_thr,
+                    "thr_specs": thr_specs},
             input_core_dims=[["time"], ["time"]],
             output_core_dims=[["metric"]],
             dask="parallelized", output_dtypes=[np.float64],
@@ -2963,6 +3513,16 @@ def main() -> None:
         wet_rel_map = xr.where(wet_ref_map > 0,
                                100 * (wet_nn_map / wet_ref_map - 1), np.nan)
         rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+    # lag-1 autocorrelation (VALUE BAC1) and fixed-threshold day frequencies
+    # (VALUE BFB0/BFA20/BFA25)
+    bac1_nn_map = rank_mean.sel(metric="bac1_nn", drop=True)
+    bac1_ref_map = rank_mean.sel(metric="bac1_ref", drop=True)
+    bac1_bias_map = bac1_nn_map - bac1_ref_map
+    thr_maps = {}
+    for lab, val, mode in thr_specs:
+        nn_m = rank_mean.sel(metric=f"freq_{lab}_nn", drop=True)
+        ref_m = rank_mean.sel(metric=f"freq_{lab}_ref", drop=True)
+        thr_maps[lab] = (nn_m, ref_m, 100 * (nn_m - ref_m), val, mode)
 
     # ---- annual ETCCDI-style indices (RX1day/SDII/TXx/TNn + interannual) --
     index_maps = {}
@@ -3218,7 +3778,8 @@ def main() -> None:
             print(f"  {label:<12s} {pooled:.4f}")
 
     # VALUE-style pooled scalars (on the pooled QQ samples)
-    sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr)
+    sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr,
+                                thr_specs=thr_specs)
     sp_pooled = dict(zip(rank_names, sp_pooled))
     spearman_scalar = float(sp_pooled["spearman"])
     ref_mean_scalar = float(sp_pooled["ref_mean"])
@@ -3245,6 +3806,18 @@ def main() -> None:
         print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
               f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
               f"ROCSS wet = {rocss_wet_s:.4f}")
+    bac1_nn_s = float(sp_pooled["bac1_nn"])
+    bac1_ref_s = float(sp_pooled["bac1_ref"])
+    print(f"Lag-1 autocorrelation NN/ref:  {bac1_nn_s:.4f} / {bac1_ref_s:.4f}  "
+          f"(bias {bac1_nn_s - bac1_ref_s:+.4f})")
+    thr_scalars = {}
+    for lab, val, mode in thr_specs:
+        nn_s = float(sp_pooled[f"freq_{lab}_nn"])
+        ref_s = float(sp_pooled[f"freq_{lab}_ref"])
+        thr_scalars[lab] = (nn_s, ref_s, 100 * (nn_s - ref_s))
+        print(f"Threshold-day freq. '{lab}' ({'<' if mode == 'lt' else '>='} "
+              f"{val:g} {unit}) NN/ref: {nn_s:.4f} / {ref_s:.4f}  "
+              f"(change {100 * (nn_s - ref_s):+.2f} pp)")
 
     # ---------------- PASS 3: probabilistic scores, dry/wet spells -------
     prob_lines, prob_fgc = prob_and_spell_metrics(
@@ -3506,6 +4079,37 @@ def main() -> None:
     point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
     point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
 
+    # ---------------- skill threshold check (pass/fail criteria) --------
+    skill_check, skill_src = [], ""
+    if not args.no_skill_check:
+        skill_metrics = {
+            "bias": bias_scalar, "rmse": rmse_scalar, "ubrmse": ubrmse_scalar,
+            "mae": mae_scalar, "ev": ev_scalar,
+            "corr": pearson_scalar, "correlation": pearson_scalar,
+            "r2": r2_scalar,
+            "var_ratio": var_ratio_scalar, "variance_ratio": var_ratio_scalar,
+            "fgc": fgc_scalar, "fraction_gap_closed": fgc_scalar,
+            "spearman": spearman_scalar,
+            **{f"rocss_q{int(round(q * 100)):02d}": rocss_scalar[q]
+               for q in rocss_qs},
+            "wet_freq_change_rel": wet_rel_s, "rocss_wet": rocss_wet_s,
+        }
+        if paper:
+            skill_metrics["kge"] = paper.get("kge", np.nan)
+            skill_metrics["kss"] = paper.get("kss", np.nan)
+        rules, skill_src = parse_skill_thresholds(args.skill_thresholds, var)
+        skill_check = run_skill_check(skill_metrics, rules)
+        n_pass = sum(r["passed"] for r in skill_check)
+        print(f"\nSkill threshold check ({skill_src}, variable '{var}', "
+              f"{len(skill_check)} rules): {n_pass}/{len(skill_check)} passed"
+              + ("  -- ALL PASSED" if skill_check and n_pass == len(skill_check)
+                 else ""))
+        for r in skill_check:
+            status = "PASS" if r["passed"] else "FAIL"
+            val = ("NaN" if not np.isfinite(r["value"]) else f"{r['value']:.4f}")
+            print(f"  [{status}] {r['rule']:<30s} value={val}"
+                  + (f"  ({r['note']})" if r.get("note") else ""))
+
     # ---------------- save maps + stats ---------------------------------
     maps = {
         "bias": bias_map,
@@ -3529,6 +4133,11 @@ def main() -> None:
         **{f"pct_bias_{qlabel(q)}": pct_maps[q] for q in pct_qs},
         **{f"pct_bias_abs_{qlabel(q)}": pct_abs_maps[q] for q in pct_qs},
         **{f"rocss_q{int(round(q * 100)):02d}": rocss_maps[q] for q in rocss_qs},
+        "bac1_nn": bac1_nn_map,
+        "bac1_ref": bac1_ref_map,
+        "bac1_bias": bac1_bias_map,
+        **{f"freq_{lab}_{s}": thr_maps[lab][i]
+           for lab in thr_maps for i, s in enumerate(("nn", "ref", "change"))},
     }
     if wet_on:
         maps.update({
@@ -3558,6 +4167,16 @@ def main() -> None:
             json.dump(paper, f, indent=2)
         print(f"Paper metrics written to {paper_path}")
 
+    if skill_check:
+        n_pass = sum(r["passed"] for r in skill_check)
+        skill_path = out_dir / f"{tag}_skill_check.json"
+        with skill_path.open("w") as f:
+            json.dump({"variable": str(var), "source": skill_src,
+                       "n_rules": len(skill_check), "n_passed": n_pass,
+                       "all_passed": n_pass == len(skill_check),
+                       "checks": skill_check}, f, indent=2)
+        print(f"Skill check written to {skill_path}")
+
     stats_path = out_dir / f"{tag}_stats.txt"
     with stats_path.open("w") as f:
         f.write(f"Evaluation: {tag}\n")
@@ -3568,6 +4187,18 @@ def main() -> None:
         f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
+        if bilinear_coarse:
+            f.write("FGC baseline: bilinear interpolation of the coarse-grid "
+                    f"files onto the target grid (centers {args.coarse_centers})\n")
+            for y in sorted(coarse_grid_files):
+                f.write(f"  coarse-grid {y}: {coarse_grid_files[y]}\n")
+        elif coarse_files:
+            f.write(f"FGC baseline: coarse input files on the target grid "
+                    f"(pattern '{args.file_pattern_coarse}')\n")
+            for y in sorted(coarse_files):
+                f.write(f"  coarse {y}: {coarse_files[y]}\n")
+        else:
+            f.write("FGC baseline: climatology (no coarse input files)\n")
         f.write(f"quantiles:      {args.quantiles}\n")
         f.write(f"map scale:      {args.scale}\n")
         f.write(f"deseasonalized: {deseasonalize}\n\n")
@@ -3580,6 +4211,18 @@ def main() -> None:
             f.write(stat_line(label, val,
                               coarse_anom_stats.get(key) if key else None,
                               show_c, prec=6) + "\n")
+        if skill_check:
+            n_pass = sum(r["passed"] for r in skill_check)
+            f.write(f"\nSkill threshold check ({skill_src}, variable "
+                    f"'{var}'): {n_pass}/{len(skill_check)} passed"
+                    + ("  -- ALL PASSED\n" if n_pass == len(skill_check)
+                       else "  -- FAILURES PRESENT\n"))
+            for r in skill_check:
+                val = ("NaN" if not np.isfinite(r["value"])
+                       else f"{r['value']:.6f}")
+                f.write(f"  [{'PASS' if r['passed'] else 'FAIL'}] "
+                        f"{r['rule']:<30s} value={val}"
+                        + (f"  ({r['note']})" if r.get("note") else "") + "\n")
         f.write(f"  {args.fgc_error.upper()} NN / baseline (pooled):  "
                 f"{e_nn_s:.6f} / {e_gap_s:.6f}\n")
         f.write(f"  per-cell FGC aggregation over years: {args.fgc_aggregate}\n")
@@ -3670,6 +4313,21 @@ def main() -> None:
                     f"{float(wet_rel_map.mean()):.6f}\n")
             f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
                     f"{float(rocss_wet_map.mean()):.6f}\n")
+        f.write(f"  Lag-1 autocorr. NN (BAC1):   {bac1_nn_s:.6f} | "
+                f"{float(bac1_nn_map.mean()):.6f}\n")
+        f.write(f"  Lag-1 autocorr. ref:         {bac1_ref_s:.6f} | "
+                f"{float(bac1_ref_map.mean()):.6f}\n")
+        f.write(f"  BAC1 bias (NN - ref):        {bac1_nn_s - bac1_ref_s:.6f} | "
+                f"{float(bac1_bias_map.mean()):.6f}\n")
+        for lab, val, mode in thr_specs:
+            nn_s, ref_s, chg_s = thr_scalars[lab]
+            nn_m, ref_m, chg_m = thr_maps[lab][:3]
+            f.write(f"  thr-day freq '{lab}' ({'<' if mode == 'lt' else '>='} "
+                    f"{val:g} {unit}) NN: {nn_s:.6f} | {float(nn_m.mean()):.6f}\n")
+            f.write(f"  thr-day freq '{lab}' ref:    {ref_s:.6f} | "
+                    f"{float(ref_m.mean()):.6f}\n")
+            f.write(f"  thr-day freq '{lab}' chg pp: {chg_s:.6f} | "
+                    f"{float(chg_m.mean()):.6f}\n")
         if seasonal:
             f.write("\nSeasonal statistics (pooled over all years and grid cells), NN"
                     + (" | coarse RMSE/MAE and FGC (MAE)" if any("coarse" in seasonal[s] for s in SEASON_NAMES) else "") + ":\n")
@@ -3754,8 +4412,28 @@ def main() -> None:
         below / at-or-above the --map-thresholds value for `key`.
         Returns the title suffix (share of cells above) or ''."""
         if not binary:
-            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-                    cbar_kwargs={"label": unit_label})
+            levels = int(getattr(args, "cbar_levels", 0) or 0)
+            if levels > 1:
+                vals = da.values.ravel()
+                vals = vals[np.isfinite(vals)]
+                lo = float(vmin) if vmin is not None else float(np.nanmin(vals))
+                hi = float(vmax) if vmax is not None else float(np.nanmax(vals))
+                if not (np.isfinite(lo) and np.isfinite(hi)):
+                    lo, hi = 0.0, 1.0
+                if lo == hi:
+                    pad = abs(lo) * 0.05 or 0.5
+                    lo, hi = lo - pad, hi + pad
+                bounds = np.linspace(lo, hi, levels + 1)
+                base = (matplotlib.colormaps[cmap] if isinstance(cmap, str)
+                        else cmap)
+                cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                            else plt.get_cmap(cmap, levels))
+                norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": unit_label, "ticks": bounds})
+            else:
+                da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                        cbar_kwargs={"label": unit_label})
             extra = ""
         else:
             thr, use_abs = map_thresholds[key]
@@ -4060,7 +4738,18 @@ def main() -> None:
                 stds.append(np.nan)
         mat = np.array(means, dtype="float64")[None, :]
         fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
-        im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        levels = int(getattr(args, "cbar_levels", 0) or 0)
+        if levels > 1:
+            bounds = np.linspace(-1, 1, levels + 1)
+            base = matplotlib.colormaps["RdBu_r"]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap("RdBu_r", levels))
+            im = ax.imshow(mat, cmap=cmap_obj,
+                           norm=BoundaryNorm(bounds, ncolors=levels,
+                                             extend="both"),
+                           aspect="auto")
+        else:
+            im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
         ax.set_yticks([0])
@@ -4247,6 +4936,14 @@ def main() -> None:
     if wet_on:
         panels.append(("Rain-frequency change", "[percentage points]", 0.0,
                        [("wet days", wet_change_map, wet_change_s)]))
+    panels.append(("Lag-1 autocorr. (BAC1)", "[unitless]", 1.0,
+                   [("NN", bac1_nn_map, bac1_nn_s),
+                    ("ref", bac1_ref_map, bac1_ref_s),
+                    ("bias", bac1_bias_map, bac1_nn_s - bac1_ref_s)]))
+    if thr_specs:
+        panels.append(("Threshold-day freq.", "[percentage points, NN-ref]", 0.0,
+                       [(lab, thr_maps[lab][2], thr_scalars[lab][2])
+                        for lab in thr_maps]))
     panels = [pn for pn in panels if pn[3]]
 
     summary_rows = []
@@ -4377,6 +5074,50 @@ def main() -> None:
                 plt.close(fig)
         print(f"All figures written. Combined PDF: {pdf_path} "
               f"({len(pngs)} figures, {n_pages} pages)")
+
+    # ---- optionally derive VPD from the temperature/dewpoint files and
+    # evaluate it as an additional variable, then draw combined figures -----
+    if str(args.derive_vpd) in ("1", "auto") and hum is not None:
+        try:
+            vpd_nn_dir, vpd_ref_dir = derive_vpd(var, files, out_dir)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            if str(args.derive_vpd) == "1":
+                raise SystemExit(f"--derive-vpd: {exc}")
+            print(f"--derive-vpd auto: skipped ({exc})")
+        else:
+            vpd_eval_dir = out_dir / "vpd"
+            cmd = [sys.executable, os.path.abspath(__file__),
+                   "--path-original", str(vpd_ref_dir),
+                   "--path-nn", str(vpd_nn_dir),
+                   "--var", "vpd",
+                   "--year-min", str(years[0]), "--year-max", str(years[-1]),
+                   "--output-dir", str(vpd_eval_dir)]
+            for flag in ("seasonal", "deseasonalize", "no_point_stats",
+                         "no_skill_check"):
+                if getattr(args, flag):
+                    cmd.append("--" + flag.replace("_", "-"))
+            for flag in ("nn_suffix", "map_thresholds", "map_threshold_mode",
+                         "threshold_colors", "cbar_levels", "roc_quantiles",
+                         "pct_bias_quantiles", "pct_bias_norm",
+                         "rocss_quantiles", "fgc_error", "fgc_aggregate",
+                         "fgc_min_gap", "paper_metrics", "paper_percentiles",
+                         "annual_indices", "figures_pdf", "skill_thresholds",
+                         "map_zoom", "map_aspect", "quantiles", "scale",
+                         "wet_threshold", "point_name", "point_lat",
+                         "point_lon", "point_radius_km", "mask_file"):
+                val = getattr(args, flag)
+                if val is not None and val != "":
+                    cmd += ["--" + flag.replace("_", "-"), str(val)]
+            print("Evaluating derived VPD:\n  " + " ".join(cmd))
+            rc = subprocess.run(cmd).returncode
+            if rc != 0:
+                msg = f"derived-VPD evaluation failed (exit {rc})"
+                if str(args.derive_vpd) == "1":
+                    raise SystemExit(msg)
+                print(f"WARNING: {msg}")
+            else:
+                combined_metric_figures(out_dir, var, tag,
+                                        vpd_eval_dir, years, args)
 
 
 def run_climate_mode(argv) -> None:

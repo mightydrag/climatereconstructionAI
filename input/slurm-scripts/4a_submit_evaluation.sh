@@ -349,6 +349,12 @@ HURDLE_SHIFT="auto"                         # auto = attribute of *_hurdle_param
                                             #     1 for older --hurdle-shift runs
 SPELL_DAYS="10"                             # long dry/wet spell length; 0 = off
 SPELL_THRESHOLD="auto"                      # wet day; auto = 1 mm/day in the file unit
+THR_FREQ="auto"                             # fixed-threshold day frequencies (VALUE
+                                            #     BFB0/BFA20/BFA25): auto = temperature
+                                            #     variables; off = never; or lt:0,ge:25
+AMS_METRICS="auto"                          # VALUE AMS spells (BDryAMS/BWetAMS dry/wet,
+                                            #     BColdAMS/BWarmAMS cold/warm); auto = on
+                                            #     for precip and temperature, needs SPELL_DAYS > 0
 EXTRA_ARGS="${EXTRA_ARGS:-}"                # further options for the analysis script
 
 # File-name patterns passed to the analysis script (overridable via the
@@ -429,6 +435,7 @@ export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
 export FGC_ERROR FGC_AGGREGATE PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
 export MAP_THRESHOLDS MAP_THRESHOLD_MODE
 export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
+export THR_FREQ AMS_METRICS
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
