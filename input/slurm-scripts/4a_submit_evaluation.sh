@@ -338,9 +338,6 @@ PCT_BIAS_NORM="mean"                        # mean = divide by the ref. mean (un
 ROCSS_QUANTILES="0.9"                       # per-cell ROCSS events ref > P_q(ref); "" = off
 WET_THRESHOLD="auto"                        # rain-frequency metrics: auto = precip only,
                                             #     1 mm/day; a number forces it; off = never
-MAP_THRESHOLDS=""                           # binary above/below maps, e.g.
-                                            #     "bias=abs:0.5,r2=0.8,spearman=0.9"
-MAP_THRESHOLD_MODE="replace"                # replace = binary only; both = add *_thr.png
 NN_SUFFIX="${NN_SUFFIX:-output}"            # output = mean; sample = one random draw
                                             #     (--write-sample); fair for spell stats
 BRIER_THRESHOLDS="hurdle,1,10,20"           # Brier/reliability thresholds in mm/day;
@@ -433,7 +430,6 @@ export PYTHON_SCRIPT PATH_ORIGINAL PATH_NN VAR VAR_FILE YEAR_MIN YEAR_MAX
 export OUTPUT_DIR OUTPUT_SUBDIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SCALE CHUNK_TIME
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
 export FGC_ERROR FGC_AGGREGATE PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
-export MAP_THRESHOLDS MAP_THRESHOLD_MODE
 export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
 export THR_FREQ AMS_METRICS
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE

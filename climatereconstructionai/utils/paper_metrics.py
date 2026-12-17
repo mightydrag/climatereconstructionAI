@@ -130,10 +130,10 @@ def percentile_binned_skill(sim, obs, percentiles=(1, 33, 66, 99)):
 def map_correlation(field_sim, field_obs):
     """Pearson correlation over the spatial dimensions of two fields
     (e.g. day-of-year average climatologies)."""
-    return _pearson(
-        np.asarray(field_sim, dtype=float).ravel(),
-        np.asarray(field_obs, dtype=float).ravel(),
-    )
+    sim = np.asarray(field_sim, dtype=float).ravel()
+    obs = np.asarray(field_obs, dtype=float).ravel()
+    ok = np.isfinite(sim) & np.isfinite(obs)      # skip masked cells
+    return _pearson(sim[ok], obs[ok])
 
 
 def dayofyear_climatology(values, dayofyear):
