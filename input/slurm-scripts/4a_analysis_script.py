@@ -2219,9 +2219,9 @@ def resolve_thr_specs(spec, var, var_file, unit, ref_median):
             return []
         v = str(var).lower() + " " + str(var_file).lower()
         out = [("bfb0", 0.0 + c_to_k, "lt")]
-        if "t2min" in v or "tasmin" in v or "tn" in v.split():
+        if any(k in v for k in ("t2min", "tasmin", "2tmin")) or "tn" in v.split():
             out.append(("bfa20", 20.0 + c_to_k, "ge"))
-        if "t2max" in v or "tasmax" in v or "tx" in v.split():
+        if any(k in v for k in ("t2max", "tasmax", "2tmax")) or "tx" in v.split():
             out.append(("bfa25", 25.0 + c_to_k, "ge"))
         return out
     out = []
@@ -2242,18 +2242,30 @@ def resolve_thr_specs(spec, var, var_file, unit, ref_median):
 
 
 def cell_drought_stats(nn, ref):
-    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024):
-    mean intensity of drought events (SPEI <= -1), frequency of the
-    moderate / severe / extreme categories, and event count / max / mean
-    duration (consecutive steps with SPEI <= -1), for NN and reference."""
-    out = [float(pm.drought_intensity(nn)), float(pm.drought_intensity(ref))]
-    for series, suffix in ((nn, "nn"), (ref, "ref")):
-        for name, f in pm.drought_category_frequency(series).items():
-            out.append(float(f))
-    for series, suffix in ((nn, "nn"), (ref, "ref")):
-        n_ev, max_d, mean_d = pm.drought_event_stats(series)
-        out.extend([float(n_ev), float(max_d), mean_d])
-    return np.array(out, dtype="float64")
+    """Per-cell drought characteristics of a SPEI series (Wang & Tian 2024),
+    time axis LAST: mean intensity of drought events (SPEI <= -1), frequency of
+    the moderate / severe / extreme categories, and event count / max / mean
+    duration, for NN and reference. The pm helpers work on 1-D series, so they
+    are applied per cell along the last axis (a pooled scalar here breaks
+    the apply_ufunc output shape). Output order matches DROUGHT_METRIC_NAMES."""
+    nn = np.asarray(nn, dtype="float64")
+    ref = np.asarray(ref, dtype="float64")
+
+    def per_cell(func, series):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.apply_along_axis(func, -1, series)
+
+    cats = ("moderate", "severe", "extreme")
+    out = [per_cell(pm.drought_intensity, nn), per_cell(pm.drought_intensity, ref)]
+    for series in (nn, ref):
+        for c in cats:
+            out.append(per_cell(lambda s, c=c: pm.drought_category_frequency(s)[c],
+                               series))
+    for i in range(3):  # nevents, maxdur, meandur -- metric-major, matching the names
+        for series in (nn, ref):
+            out.append(per_cell(lambda s, i=i: pm.drought_event_stats(s)[i], series))
+    return np.stack(out, axis=-1)
 
 
 IDX_METRIC_NAMES = ["yearmean_nn", "yearmean_ref", "yearmax_nn", "yearmax_ref",
@@ -2277,31 +2289,32 @@ IDX_DESCRIPTIONS = {
 
 
 def cell_index_stats(nn, ref, wet_thr):
-    """Per-cell annual indices for one year (time axis last): annual mean,
+    """Per-cell annual indices for one year (time axis LAST): annual mean,
     annual max (RX1day/TXx), annual min (TNn) and SDII (mean of wet days),
-    for NN and reference."""
+    for NN and reference. All reductions run over the last axis only, so the
+    leading (grid) axes are preserved -- a pooled scalar here breaks the
+    apply_ufunc output shape ('axes don't match array')."""
     nn = np.asarray(nn, dtype="float64")
     ref = np.asarray(ref, dtype="float64")
     vn = np.isfinite(nn)
     vr = np.isfinite(ref)
 
-    def mean_of(v, ok):
-        return float(np.mean(v[ok])) if ok.any() else np.nan
+    def cellwise(func, v, ok):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slice
+            return func(np.where(ok, v, np.nan), axis=-1)
 
-    sdii_nn = sdii_ref = np.nan
+    sdii_nn = np.full(nn.shape[:-1], np.nan)
+    sdii_ref = np.full(ref.shape[:-1], np.nan)
     if wet_thr is not None:
-        wn = vn & (nn >= wet_thr)
-        wr = vr & (ref >= wet_thr)
-        sdii_nn = mean_of(nn, wn)
-        sdii_ref = mean_of(ref, wr)
-    return np.array([
-        mean_of(nn, vn), mean_of(ref, vr),
-        float(np.max(nn[vn])) if vn.any() else np.nan,
-        float(np.max(ref[vr])) if vr.any() else np.nan,
-        float(np.min(nn[vn])) if vn.any() else np.nan,
-        float(np.min(ref[vr])) if vr.any() else np.nan,
+        sdii_nn = cellwise(np.nanmean, nn, vn & (nn >= wet_thr))
+        sdii_ref = cellwise(np.nanmean, ref, vr & (ref >= wet_thr))
+    return np.stack([
+        cellwise(np.nanmean, nn, vn), cellwise(np.nanmean, ref, vr),
+        cellwise(np.nanmax, nn, vn), cellwise(np.nanmax, ref, vr),
+        cellwise(np.nanmin, nn, vn), cellwise(np.nanmin, ref, vr),
         sdii_nn, sdii_ref,
-    ])
+    ], axis=-1)
 
 
 def resolve_wet_threshold(spec, var, var_file, unit):
