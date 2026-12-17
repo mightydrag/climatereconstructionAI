@@ -538,11 +538,29 @@ def derive_vpd(var, files, out_dir):
     return nn_dir, ref_dir
 
 
+def discrete_cmap_norm(cmap, lo, hi, levels, vals):
+    """(cmap, BoundaryNorm, bounds) with `levels` colours between lo and hi.
+    Every extension (values of `vals` outside lo..hi) is an extra colour bin:
+    BoundaryNorm raises a ValueError when ncolors < number of bins."""
+    from matplotlib.colors import BoundaryNorm
+    vals = np.asarray(vals, dtype="float64")
+    vals = vals[np.isfinite(vals)]
+    below = bool(vals.size and vals.min() < lo)
+    above = bool(vals.size and vals.max() > hi)
+    extend = {(False, False): "neither", (True, False): "min",
+              (False, True): "max", (True, True): "both"}[(below, above)]
+    ncolors = levels + int(below) + int(above)
+    bounds = np.linspace(lo, hi, levels + 1)
+    base = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
+    cmap_obj = (base.resampled(ncolors) if hasattr(base, "resampled")
+                else plt.get_cmap(cmap, ncolors))
+    return cmap_obj, BoundaryNorm(bounds, ncolors=ncolors, extend=extend), bounds
+
+
 def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
     """One figure per metric with one panel per evaluated variable (the main
     variable and the derived vpd), sharing vmin/vmax and a discretised
     colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
-    from matplotlib.colors import BoundaryNorm
     ylab = f"{years[0]}-{years[-1]}"
     entries = [(main_var, out_dir / f"{main_tag}_maps.nc")]
     vpd_maps = sorted(vpd_dir.glob("vpd_*_maps.nc"))
@@ -577,11 +595,7 @@ def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
             lo, hi = lo - pad, hi + pad
         cmap = "RdBu_r" if key in ("bias", "correlation") else "viridis"
         if levels > 1:
-            bounds = np.linspace(lo, hi, levels + 1)
-            base = matplotlib.colormaps[cmap]
-            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                        else plt.get_cmap(cmap, levels))
-            norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+            cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi, levels, vals)
             cbar_kw = {"ticks": bounds}
         else:
             cmap_obj, norm = cmap, None
@@ -3806,8 +3820,10 @@ def main() -> None:
         print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
               f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
               f"ROCSS wet = {rocss_wet_s:.4f}")
-    bac1_nn_s = float(sp_pooled["bac1_nn"])
-    bac1_ref_s = float(sp_pooled["bac1_ref"])
+    # mean over the grid cells: the pooled samples are raveled (time, lat, lon),
+    # so a lag-1 there pairs neighbouring cells, not consecutive days
+    bac1_nn_s = float(bac1_nn_map.mean())
+    bac1_ref_s = float(bac1_ref_map.mean())
     print(f"Lag-1 autocorrelation NN/ref:  {bac1_nn_s:.4f} / {bac1_ref_s:.4f}  "
           f"(bias {bac1_nn_s - bac1_ref_s:+.4f})")
     thr_scalars = {}
@@ -4416,19 +4432,17 @@ def main() -> None:
             if levels > 1:
                 vals = da.values.ravel()
                 vals = vals[np.isfinite(vals)]
-                lo = float(vmin) if vmin is not None else float(np.nanmin(vals))
-                hi = float(vmax) if vmax is not None else float(np.nanmax(vals))
+                if not vals.size:           # all-NaN map (metric undefined)
+                    vals = np.array([0.0, 1.0])
+                lo = float(vmin) if vmin is not None else float(vals.min())
+                hi = float(vmax) if vmax is not None else float(vals.max())
                 if not (np.isfinite(lo) and np.isfinite(hi)):
                     lo, hi = 0.0, 1.0
                 if lo == hi:
                     pad = abs(lo) * 0.05 or 0.5
                     lo, hi = lo - pad, hi + pad
-                bounds = np.linspace(lo, hi, levels + 1)
-                base = (matplotlib.colormaps[cmap] if isinstance(cmap, str)
-                        else cmap)
-                cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                            else plt.get_cmap(cmap, levels))
-                norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+                cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi,
+                                                            levels, vals)
                 da.plot(ax=ax, cmap=cmap_obj, norm=norm,
                         cbar_kwargs={"label": unit_label, "ticks": bounds})
             else:
@@ -4740,14 +4754,8 @@ def main() -> None:
         fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
         levels = int(getattr(args, "cbar_levels", 0) or 0)
         if levels > 1:
-            bounds = np.linspace(-1, 1, levels + 1)
-            base = matplotlib.colormaps["RdBu_r"]
-            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                        else plt.get_cmap("RdBu_r", levels))
-            im = ax.imshow(mat, cmap=cmap_obj,
-                           norm=BoundaryNorm(bounds, ncolors=levels,
-                                             extend="both"),
-                           aspect="auto")
+            cmap_obj, norm, _ = discrete_cmap_norm("RdBu_r", -1, 1, levels, mat)
+            im = ax.imshow(mat, cmap=cmap_obj, norm=norm, aspect="auto")
         else:
             im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         ax.set_xticks(range(len(labels)))
