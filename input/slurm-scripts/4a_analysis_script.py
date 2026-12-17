@@ -154,6 +154,18 @@ THRESHOLD (BINARY) MAPS:
   figure names (see --map-thresholds help). --map-threshold-mode both
   keeps the continuous map and writes the binary one as *_thr.png.
 
+SKILL THRESHOLDS (--skill-thresholds, on by default):
+  after the pooled scalar metrics, pass/fail rules are evaluated for the
+  variable and reported to stdout, the stats file and
+  <tag>_skill_check.json. 'default' uses the built-in
+  SKILL_THRESHOLDS_DEFAULTS, which propose satisfactory levels for the
+  five daily downscaling variables (t2m, t2max, t2min,
+  relative_humidity, tp) plus a generic 'default' group for all others.
+  A custom spec is semicolon-separated groups 'var:rule,rule;...' with
+  rules 'metric>=x', 'metric<=x', 'metric in [lo,hi]' or 'abs:metric<=x'
+  (a group without 'var:' is the default group). --no-skill-check
+  disables the check.
+
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
   wet_mean) next to the NN files give the full predictive distribution:
@@ -301,6 +313,100 @@ def metric_note(fname):
         base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
         return metric_note(base) + " Computed after removing the day-of-year climatology."
     return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
+
+
+# ------------------------------------------------------------------
+# Skill thresholds (pass/fail criteria on the pooled scalar metrics)
+# ------------------------------------------------------------------
+# Proposed "satisfactory" levels for the five daily downscaling variables
+# (daily fields over Germany vs the CERRA reference; bias/RMSE in the
+# file units, everything else unitless), loosely following the daily skill
+# reported for comparable CERRA downscaling studies (e.g. Wang & Tian
+# 2024, doi:10.1007/s00382-024-07406-9). These are starting points to be
+# refined -- edit freely or override with --skill-thresholds.
+SKILL_THRESHOLDS_DEFAULTS = {
+    "default": ["r2>=0.5", "fgc>=0.3", "var_ratio in [0.8,1.25]"],
+    "t2m": ["r2>=0.9", "abs:bias<=0.5", "rmse<=1.5", "fgc>=0.7",
+            "var_ratio in [0.95,1.05]"],
+    "t2max": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "t2min": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "relative_humidity": ["r2>=0.75", "abs:bias<=5.0", "rmse<=8.0",
+                          "fgc>=0.5"],
+    "tp": ["r2>=0.5", "abs:bias<=0.2", "fgc>=0.3",
+           "var_ratio in [0.8,1.2]", "abs:wet_freq_change_rel<=20.0"],
+}
+
+
+def parse_skill_rule(rule):
+    """Parse one skill rule into (rule_text, metric, op, values, use_abs).
+    Accepted forms: 'metric>=x', 'metric<=x', 'metric in [lo,hi]' and
+    'abs:metric<op>x' (the absolute value is compared)."""
+    text = rule.strip()
+    body = text[4:] if text.startswith("abs:") else text
+    use_abs = text.startswith("abs:")
+    m = re.match(r"^([A-Za-z0-9_]+)\s*(>=|<=)\s*(-?[\d.]+)$", body)
+    if m:
+        return text, m.group(1), m.group(2), (float(m.group(3)),), use_abs
+    m = re.match(r"^([A-Za-z0-9_]+)\s+in\s+\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]$",
+                 body)
+    if m:
+        return text, m.group(1), "in", (float(m.group(2)), float(m.group(3))), use_abs
+    raise SystemExit(f"--skill-thresholds: cannot parse rule '{text}' "
+                     "(use 'metric>=x', 'metric<=x', 'metric in [lo,hi]' "
+                     "or 'abs:metric<=x')")
+
+
+def parse_skill_thresholds(spec, var):
+    """Resolve the threshold rules for `var`. 'default' (or empty) -> the
+    built-in SKILL_THRESHOLDS_DEFAULTS; otherwise semicolon-separated
+    groups 'name:rule,rule;...' (a group without a name is the 'default'
+    group). Returns (parsed_rules, source_description)."""
+    if spec.strip().lower() in ("default", ""):
+        groups, src = SKILL_THRESHOLDS_DEFAULTS, "built-in defaults"
+    else:
+        groups = {}
+        for grp in spec.split(";"):
+            grp = grp.strip()
+            if not grp:
+                continue
+            if ":" in grp:
+                name, rules = grp.split(":", 1)
+                groups[name.strip()] = rules
+            else:
+                groups["default"] = grp
+        src = "custom --skill-thresholds"
+    rules = groups.get(str(var), groups.get("default", []))
+    if isinstance(rules, str):
+        rules = rules.split(",")
+    parsed = [parse_skill_rule(r) for r in rules if r.strip()]
+    return parsed, src
+
+
+def run_skill_check(metrics, rules):
+    """Evaluate parsed rules against the metric dict. Returns a list of
+    result dicts (rule, value, passed, note); a NaN / missing metric never
+    passes and is flagged in note."""
+    results = []
+    for text, metric, op, vals, use_abs in rules:
+        if metric not in metrics:
+            results.append({"rule": text, "value": None, "passed": False,
+                            "note": f"metric '{metric}' not computed"})
+            continue
+        v = metrics[metric]
+        if v is None or not np.isfinite(v):
+            results.append({"rule": text, "value": np.nan, "passed": False,
+                            "note": "value is NaN"})
+            continue
+        x = abs(float(v)) if use_abs else float(v)
+        if op == ">=":
+            ok = x >= vals[0]
+        elif op == "<=":
+            ok = x <= vals[0]
+        else:
+            ok = vals[0] <= x <= vals[1]
+        results.append({"rule": text, "value": float(v), "passed": bool(ok),
+                        "note": ""})
+    return results
 
 
 # ------------------------------------------------------------------
@@ -609,6 +715,23 @@ def parse_args() -> argparse.Namespace:
                         "style indices RX1day / SDII (precip), TXx (t2max), "
                         "TNn (t2min) and the interannual variability ratio "
                         "(variance of annual means), as maps + stats; 0 disables")
+    p.add_argument("--skill-thresholds", default="default",
+                   help="Pass/fail rules on the pooled scalar metrics, printed "
+                        "to stdout, written to the stats file and to "
+                        "<tag>_skill_check.json. 'default' (default): the "
+                        "built-in SKILL_THRESHOLDS_DEFAULTS (proposed "
+                        "satisfactory levels for t2m/t2max/t2min/"
+                        "relative_humidity/tp plus a generic default group). "
+                        "Custom: semicolon-separated groups 'var:rule,rule;...' "
+                        "with rules 'metric>=x', 'metric<=x', "
+                        "'metric in [lo,hi]', 'abs:metric<=x'; a group "
+                        "without 'var:' is the default for all other "
+                        "variables. Metrics: bias, rmse, ubrmse, mae, ev, "
+                        "corr, r2, var_ratio, fgc, spearman, kge, kss, "
+                        "rocss_qNN, wet_freq_change_rel, rocss_wet")
+    p.add_argument("--no-skill-check", action="store_true",
+                   help="Disable the skill threshold pass/fail check "
+                        "(--skill-thresholds)")
     return p.parse_args()
 
 
@@ -3506,6 +3629,37 @@ def main() -> None:
     point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
     point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
 
+    # ---------------- skill threshold check (pass/fail criteria) --------
+    skill_check, skill_src = [], ""
+    if not args.no_skill_check:
+        skill_metrics = {
+            "bias": bias_scalar, "rmse": rmse_scalar, "ubrmse": ubrmse_scalar,
+            "mae": mae_scalar, "ev": ev_scalar,
+            "corr": pearson_scalar, "correlation": pearson_scalar,
+            "r2": r2_scalar,
+            "var_ratio": var_ratio_scalar, "variance_ratio": var_ratio_scalar,
+            "fgc": fgc_scalar, "fraction_gap_closed": fgc_scalar,
+            "spearman": spearman_scalar,
+            **{f"rocss_q{int(round(q * 100)):02d}": rocss_scalar[q]
+               for q in rocss_qs},
+            "wet_freq_change_rel": wet_rel_s, "rocss_wet": rocss_wet_s,
+        }
+        if paper:
+            skill_metrics["kge"] = paper.get("kge", np.nan)
+            skill_metrics["kss"] = paper.get("kss", np.nan)
+        rules, skill_src = parse_skill_thresholds(args.skill_thresholds, var)
+        skill_check = run_skill_check(skill_metrics, rules)
+        n_pass = sum(r["passed"] for r in skill_check)
+        print(f"\nSkill threshold check ({skill_src}, variable '{var}', "
+              f"{len(skill_check)} rules): {n_pass}/{len(skill_check)} passed"
+              + ("  -- ALL PASSED" if skill_check and n_pass == len(skill_check)
+                 else ""))
+        for r in skill_check:
+            status = "PASS" if r["passed"] else "FAIL"
+            val = ("NaN" if not np.isfinite(r["value"]) else f"{r['value']:.4f}")
+            print(f"  [{status}] {r['rule']:<30s} value={val}"
+                  + (f"  ({r['note']})" if r.get("note") else ""))
+
     # ---------------- save maps + stats ---------------------------------
     maps = {
         "bias": bias_map,
@@ -3558,6 +3712,16 @@ def main() -> None:
             json.dump(paper, f, indent=2)
         print(f"Paper metrics written to {paper_path}")
 
+    if skill_check:
+        n_pass = sum(r["passed"] for r in skill_check)
+        skill_path = out_dir / f"{tag}_skill_check.json"
+        with skill_path.open("w") as f:
+            json.dump({"variable": str(var), "source": skill_src,
+                       "n_rules": len(skill_check), "n_passed": n_pass,
+                       "all_passed": n_pass == len(skill_check),
+                       "checks": skill_check}, f, indent=2)
+        print(f"Skill check written to {skill_path}")
+
     stats_path = out_dir / f"{tag}_stats.txt"
     with stats_path.open("w") as f:
         f.write(f"Evaluation: {tag}\n")
@@ -3580,6 +3744,18 @@ def main() -> None:
             f.write(stat_line(label, val,
                               coarse_anom_stats.get(key) if key else None,
                               show_c, prec=6) + "\n")
+        if skill_check:
+            n_pass = sum(r["passed"] for r in skill_check)
+            f.write(f"\nSkill threshold check ({skill_src}, variable "
+                    f"'{var}'): {n_pass}/{len(skill_check)} passed"
+                    + ("  -- ALL PASSED\n" if n_pass == len(skill_check)
+                       else "  -- FAILURES PRESENT\n"))
+            for r in skill_check:
+                val = ("NaN" if not np.isfinite(r["value"])
+                       else f"{r['value']:.6f}")
+                f.write(f"  [{'PASS' if r['passed'] else 'FAIL'}] "
+                        f"{r['rule']:<30s} value={val}"
+                        + (f"  ({r['note']})" if r.get("note") else "") + "\n")
         f.write(f"  {args.fgc_error.upper()} NN / baseline (pooled):  "
                 f"{e_nn_s:.6f} / {e_gap_s:.6f}\n")
         f.write(f"  per-cell FGC aggregation over years: {args.fgc_aggregate}\n")
