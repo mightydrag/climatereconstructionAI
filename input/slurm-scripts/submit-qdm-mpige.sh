@@ -29,6 +29,8 @@
 #     --grid-from FILE 2deg remap-target file   (default: env GRID_FROM, else an
 #                          ERA5/CERRA t2m 2deg file of HIST_START and REG)
 #     --trace X        dry-day threshold, mm    (default: 0.1, see qdm-mpige.sh)
+#     --bc METHOD      bias correction method   (default: qdm; mbcn = joint
+#                          multivariate MBCn via xsdba, output in MPI_MBCN)
 #
 #   ./submit-qdm-mpige.sh -t 04:00:00 --mem=5000 -- preprocess
 #       job name : qdm-mpige-preprocess-ssp370-1985-2015-ger
@@ -93,7 +95,7 @@ while [ $i -lt $n ]; do
     # skip stray blank args (e.g. a '\ ' line continuation leaves a literal space)
     [ -n "${a//[[:space:]]/}" ] || { i=$((i + 1)); continue; }
     case "$a" in
-        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace)
+        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace|--bc)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
             case "${STAGE_ARGS[$i]}" in
                 --*) echo "ERROR: $a needs a value, got '${STAGE_ARGS[$i]}'" >&2; exit 2 ;;
@@ -109,6 +111,7 @@ while [ $i -lt $n ]; do
                 --jobs)      JOBS="${STAGE_ARGS[$i]}" ;;
                 --grid-from) export GRID_FROM="${STAGE_ARGS[$i]}" ;;
                 --trace)     export TRACE="${STAGE_ARGS[$i]}" ;;
+                --bc)        export BC="${STAGE_ARGS[$i]}" ;;
             esac ;;
         *) echo "ERROR: unknown stage option '$a'" >&2; usage ;;
     esac
@@ -124,7 +127,8 @@ if [ -n "$EXPERIMENT" ]; then
     W=/work/uo1075/u244085
     MPI="${MPI:-$W/mpi-ge_$REG}"; QDM="${QDM:-$W/qdm_mpige_$REG}"
     MPI_QDM="${MPI_QDM:-$W/mpige_2deg_qdm_$REG}"
-    export PRE_VARS ERA5_VARS MPI QDM MPI_QDM
+    MPI_MBCN="${MPI_MBCN:-$W/mpige_2deg_mbcn_$REG}"
+    export PRE_VARS ERA5_VARS MPI QDM MPI_QDM MPI_MBCN
     echo "experiment $EXPERIMENT"
     echo "  variables: $ERA5_VARS"
     echo "  folders  : $MPI  $QDM  $MPI_QDM"
