@@ -152,6 +152,10 @@ FRACTION OF GAP CLOSED:
   bias and variances over all years, then one ratio). Pooled NN values are
   taken on the points where the coarse input exists. Distribution metrics
   (var ratio, p98, EMD) are best judged on --nn-suffix sample.
+  The exact FGC baseline is recorded: printed at startup and written to the
+  stats-file header -- the per-year coarse input files used (or the
+  coarse-grid files + --coarse-centers when the baseline is their bilinear
+  interpolation), or the climatology fallback when no coarse files exist.
 
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
@@ -159,6 +163,30 @@ THRESHOLD (BINARY) MAPS:
   compares |value|) instead of a continuous colour scale. Keys are the
   figure names (see --map-thresholds help). --map-threshold-mode both
   keeps the continuous map and writes the binary one as *_thr.png.
+  --cbar-levels N (default 11) discretises every map colour bar into N
+  levels instead of a continuous gradient (0/1 = continuous).
+
+SKILL THRESHOLDS (--skill-thresholds, on by default):
+  after the pooled scalar metrics, pass/fail rules are evaluated for the
+  variable and reported to stdout, the stats file and
+  <tag>_skill_check.json. 'default' uses the built-in
+  SKILL_THRESHOLDS_DEFAULTS, which propose satisfactory levels for the
+  five daily downscaling variables (t2m, t2max, t2min,
+  relative_humidity, tp) plus a generic 'default' group for all others.
+  A custom spec is semicolon-separated groups 'var:rule,rule;...' with
+  rules 'metric>=x', 'metric<=x', 'metric in [lo,hi]' or 'abs:metric<=x'
+  (a group without 'var:' is the default group). --no-skill-check
+  disables the check.
+
+DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
+  directories also hold the ingredient files (t2max + t2min, else t2m, plus
+  dewpoint -- same naming with the variable token replaced), per-year VPD
+  (FAO-56 Eq. 11/12/14, kPa, clipped >= 0; file units K converted to degC)
+  is derived for NN and reference into <out-dir>/vpd_nn|vpd_ref and evaluated
+  as the additional variable 'vpd' (output dir <out-dir>/vpd; FGC vs the
+  climatology baseline, no coarse VPD input). After both evaluations,
+  combined figures with one panel per variable (main variable and vpd) are
+  drawn per metric into <out-dir>/combined_<metric>_*.png.
 
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
@@ -196,6 +224,7 @@ File-name patterns and --mask-file support these placeholders:
 
 import argparse
 import importlib.util
+import subprocess
 import sys
 import glob
 import json
@@ -229,6 +258,19 @@ try:
 except Exception as exc:
     print(f"WARNING: could not load paper_metrics ({exc}); "
           "--paper-metrics output will be skipped")
+
+# FAO-56 vapour pressure / VPD (utils/humidity.py), loaded by path like
+# paper_metrics so the compute node does not need the package (torch)
+hum = None
+try:
+    _hum_spec = importlib.util.spec_from_file_location(
+        "humidity",
+        REPO_ROOT / "climatereconstructionai" / "utils" / "humidity.py")
+    hum = importlib.util.module_from_spec(_hum_spec)
+    _hum_spec.loader.exec_module(hum)
+except Exception as exc:
+    print(f"WARNING: could not load humidity ({exc}); "
+          "--derive-vpd will be skipped")
 
 DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
@@ -311,6 +353,259 @@ def metric_note(fname):
         base = {"ev": "explained_variance", "corr": "correlation"}.get(base, base)
         return metric_note(base) + " Computed after removing the day-of-year climatology."
     return f"Map of '{fname}' per grid cell; histogram = distribution of values over all valid cells."
+
+
+# ------------------------------------------------------------------
+# Skill thresholds (pass/fail criteria on the pooled scalar metrics)
+# ------------------------------------------------------------------
+# Proposed "satisfactory" levels for the five daily downscaling variables
+# (daily fields over Germany vs the CERRA reference; bias/RMSE in the
+# file units, everything else unitless), loosely following the daily skill
+# reported for comparable CERRA downscaling studies (e.g. Wang & Tian
+# 2024, doi:10.1007/s00382-024-07406-9). These are starting points to be
+# refined -- edit freely or override with --skill-thresholds.
+SKILL_THRESHOLDS_DEFAULTS = {
+    "default": ["r2>=0.5", "fgc>=0.3", "var_ratio in [0.8,1.25]"],
+    "t2m": ["r2>=0.9", "abs:bias<=0.5", "rmse<=1.5", "fgc>=0.7",
+            "var_ratio in [0.95,1.05]"],
+    "t2max": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "t2min": ["r2>=0.85", "abs:bias<=0.8", "rmse<=2.0", "fgc>=0.6"],
+    "relative_humidity": ["r2>=0.75", "abs:bias<=5.0", "rmse<=8.0",
+                          "fgc>=0.5"],
+    "tp": ["r2>=0.5", "abs:bias<=0.2", "fgc>=0.3",
+           "var_ratio in [0.8,1.2]", "abs:wet_freq_change_rel<=20.0"],
+}
+
+
+def parse_skill_rule(rule):
+    """Parse one skill rule into (rule_text, metric, op, values, use_abs).
+    Accepted forms: 'metric>=x', 'metric<=x', 'metric in [lo,hi]' and
+    'abs:metric<op>x' (the absolute value is compared)."""
+    text = rule.strip()
+    body = text[4:] if text.startswith("abs:") else text
+    use_abs = text.startswith("abs:")
+    m = re.match(r"^([A-Za-z0-9_]+)\s*(>=|<=)\s*(-?[\d.]+)$", body)
+    if m:
+        return text, m.group(1), m.group(2), (float(m.group(3)),), use_abs
+    m = re.match(r"^([A-Za-z0-9_]+)\s+in\s+\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]$",
+                 body)
+    if m:
+        return text, m.group(1), "in", (float(m.group(2)), float(m.group(3))), use_abs
+    raise SystemExit(f"--skill-thresholds: cannot parse rule '{text}' "
+                     "(use 'metric>=x', 'metric<=x', 'metric in [lo,hi]' "
+                     "or 'abs:metric<=x')")
+
+
+def parse_skill_thresholds(spec, var):
+    """Resolve the threshold rules for `var`. 'default' (or empty) -> the
+    built-in SKILL_THRESHOLDS_DEFAULTS; otherwise semicolon-separated
+    groups 'name:rule,rule;...' (a group without a name is the 'default'
+    group). Returns (parsed_rules, source_description)."""
+    if spec.strip().lower() in ("default", ""):
+        groups, src = SKILL_THRESHOLDS_DEFAULTS, "built-in defaults"
+    else:
+        groups = {}
+        for grp in spec.split(";"):
+            grp = grp.strip()
+            if not grp:
+                continue
+            if ":" in grp:
+                name, rules = grp.split(":", 1)
+                groups[name.strip()] = rules
+            else:
+                groups["default"] = grp
+        src = "custom --skill-thresholds"
+    rules = groups.get(str(var), groups.get("default", []))
+    if isinstance(rules, str):
+        rules = rules.split(",")
+    parsed = [parse_skill_rule(r) for r in rules if r.strip()]
+    return parsed, src
+
+
+def run_skill_check(metrics, rules):
+    """Evaluate parsed rules against the metric dict. Returns a list of
+    result dicts (rule, value, passed, note); a NaN / missing metric never
+    passes and is flagged in note."""
+    results = []
+    for text, metric, op, vals, use_abs in rules:
+        if metric not in metrics:
+            results.append({"rule": text, "value": None, "passed": False,
+                            "note": f"metric '{metric}' not computed"})
+            continue
+        v = metrics[metric]
+        if v is None or not np.isfinite(v):
+            results.append({"rule": text, "value": np.nan, "passed": False,
+                            "note": "value is NaN"})
+            continue
+        x = abs(float(v)) if use_abs else float(v)
+        if op == ">=":
+            ok = x >= vals[0]
+        elif op == "<=":
+            ok = x <= vals[0]
+        else:
+            ok = vals[0] <= x <= vals[1]
+        results.append({"rule": text, "value": float(v), "passed": bool(ok),
+                        "note": ""})
+    return results
+
+
+# ------------------------------------------------------------------
+# Derived VPD (--derive-vpd) and combined per-variable figures
+# ------------------------------------------------------------------
+def derive_vpd(var, files, out_dir):
+    """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
+    from the run's temperature and dewpoint files, and write them as 'vpd'
+    NetCDF files into <out_dir>/vpd_nn and <out_dir>/vpd_ref (same file
+    naming as the run, variable token replaced by 'vpd').
+
+    Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
+    else t2m (Eq. 11); dewpoint always (Eq. 14). File units K are converted
+    to degC. Returns (nn_dir, ref_dir); raises FileNotFoundError listing
+    the missing ingredient files."""
+    if hum is None:
+        raise RuntimeError("humidity module not loaded; cannot derive VPD")
+    years = sorted(files)
+
+    def sibling(path, new_var):
+        s = str(path)
+        token = f"_{var}_"
+        if token not in s:
+            raise ValueError(f"cannot derive a '{new_var}' file name from '{s}'")
+        return Path(s.replace(token, f"_{new_var}_", 1))
+
+    nn0, ref0 = files[years[0]]
+    chosen = None
+    for cand in (("t2max", "t2min"), ("t2m",)):
+        try:
+            probe = ([sibling(nn0, v) for v in cand]
+                     + [sibling(ref0, v) for v in cand]
+                     + [sibling(nn0, "dewpoint"), sibling(ref0, "dewpoint")])
+        except ValueError:
+            continue
+        if all(p.is_file() for p in probe):
+            chosen = cand
+            break
+    if chosen is None:
+        raise FileNotFoundError(
+            "no complete VPD ingredient set next to the '" + str(var) + "' files "
+            f"(need t2max+t2min or t2m, plus dewpoint, in {Path(nn0).parent} "
+            f"and {Path(ref0).parent})")
+
+    missing = []
+    for y in years:
+        nn_main, ref_main = files[y]
+        for k in list(chosen) + ["dewpoint"]:
+            for p in (sibling(nn_main, k), sibling(ref_main, k)):
+                if not p.is_file():
+                    missing.append(str(p))
+    if missing:
+        raise FileNotFoundError("missing VPD ingredient files:\n  "
+                                + "\n  ".join(missing[:10])
+                                + (f"\n  ... ({len(missing)} total)" if len(missing) > 10 else ""))
+
+    def read_temp(path, key):
+        name = VAR_FILE_DEFAULTS.get(key, key)
+        with xr.open_dataset(str(path)) as ds:
+            da = ds[name] if name in ds.data_vars else ds[list(ds.data_vars)[0]]
+            unit = str(da.attrs.get("units", "")).strip().lower()
+            da = da.load()
+        if unit in ("k", "kelvin"):
+            da = da - 273.15
+        return da
+
+    nn_dir = out_dir / "vpd_nn"
+    ref_dir = out_dir / "vpd_ref"
+    nn_dir.mkdir(parents=True, exist_ok=True)
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    for y in years:
+        nn_main, ref_main = files[y]
+        for side, tkeys, src, dpath, odir in (
+                ("NN", chosen, nn_main, sibling(nn_main, "dewpoint"), nn_dir),
+                ("ref", chosen, ref_main, sibling(ref_main, "dewpoint"), ref_dir)):
+            temps = [read_temp(sibling(src, k), k) for k in tkeys]
+            tdew = read_temp(dpath, "dewpoint")
+            aligned = xr.align(*temps, tdew, join="exact")
+            temps, tdew = list(aligned[:-1]), aligned[-1]
+            vpd = hum.vapour_pressure_deficit(temps, tdew)
+            vpd.name = "vpd"
+            vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
+                         "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
+                                    else "FAO-56 Eq. 11/14"),
+                         "references": hum.FAO56_REFERENCE}
+            out = odir / sibling(src, "vpd").name
+            vpd.to_dataset().to_netcdf(out)
+            print(f"derived VPD ({side}, {y}): {out}")
+    return nn_dir, ref_dir
+
+
+def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
+    """One figure per metric with one panel per evaluated variable (the main
+    variable and the derived vpd), sharing vmin/vmax and a discretised
+    colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
+    from matplotlib.colors import BoundaryNorm
+    ylab = f"{years[0]}-{years[-1]}"
+    entries = [(main_var, out_dir / f"{main_tag}_maps.nc")]
+    vpd_maps = sorted(vpd_dir.glob("vpd_*_maps.nc"))
+    if vpd_maps:
+        entries.append(("vpd", vpd_maps[0]))
+    if len(entries) < 2:
+        print("combined figures: only one variable evaluated, skipped")
+        return
+    ds = {}
+    for name, path in entries:
+        if path.is_file():
+            ds[name] = xr.open_dataset(path)
+    if len(ds) < 2:
+        print("combined figures: maps files missing, skipped")
+        return
+    keys = [k for k in ("fraction_gap_closed", "r2", "correlation", "rmse",
+                        "bias", "variance_ratio")
+            if all(k in d for d in ds.values())]
+    levels = int(getattr(args, "cbar_levels", 0) or 0)
+    for key in keys:
+        das = {name: d[key] for name, d in ds.items()}
+        vals = np.concatenate([da.values.ravel() for da in das.values()])
+        vals = vals[np.isfinite(vals)]
+        if not vals.size:
+            continue
+        lo, hi = float(vals.min()), float(vals.max())
+        if key == "bias":
+            m = float(np.nanmax(np.abs(vals)))
+            lo, hi = -m, m
+        if lo == hi:
+            pad = abs(lo) * 0.05 or 0.5
+            lo, hi = lo - pad, hi + pad
+        cmap = "RdBu_r" if key in ("bias", "correlation") else "viridis"
+        if levels > 1:
+            bounds = np.linspace(lo, hi, levels + 1)
+            base = matplotlib.colormaps[cmap]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap(cmap, levels))
+            norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+            cbar_kw = {"ticks": bounds}
+        else:
+            cmap_obj, norm = cmap, None
+            cbar_kw = {}
+        fig, axes = plt.subplots(1, len(das), figsize=(6.5 * len(das), 5),
+                                 squeeze=False)
+        for ax, (name, da) in zip(axes[0], das.items()):
+            if norm is not None:
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": key, **cbar_kw})
+            else:
+                da.plot(ax=ax, cmap=cmap_obj, vmin=lo, vmax=hi,
+                        cbar_kwargs={"label": key})
+            ax.set_title(f"{name}, {ylab}")
+        fig.suptitle(f"{key} per grid cell, {ylab}")
+        fig.text(0.99, 0.005, metric_note(key), ha="right", va="bottom",
+                 fontsize=7.5, style="italic", color="0.35")
+        plt.tight_layout(rect=(0, 0.03, 1, 0.95))
+        out = out_dir / f"combined_{key}_{'_vs_'.join(ds)}.png"
+        fig.savefig(out, dpi=150)
+        plt.close(fig)
+        print(f"Combined figure written to {out}")
+    for d in ds.values():
+        d.close()
 
 
 # ------------------------------------------------------------------
@@ -604,6 +899,11 @@ def parse_args() -> argparse.Namespace:
                         "'both': keep the continuous map and add *_thr.png")
     p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
                    help="Two colours 'below,above' for the threshold maps")
+    p.add_argument("--cbar-levels", type=int, default=11,
+                   help="Discretise the map colour bars into this many "
+                        "levels (BoundaryNorm over the map's vmin..vmax, or "
+                        "its data range when unset; default 11). 0 or 1 "
+                        "keeps the continuous colour bar")
     # --- Wang & Tian (2024) paper-comparable metrics ---------------------
     p.add_argument("--paper-metrics", default="1",
                    help="1 (default): also compute KGE, KSS, percentile-binned "
@@ -635,6 +935,33 @@ def parse_args() -> argparse.Namespace:
                         "style indices RX1day / SDII (precip), TXx (t2max), "
                         "TNn (t2min) and the interannual variability ratio "
                         "(variance of annual means), as maps + stats; 0 disables")
+    p.add_argument("--skill-thresholds", default="default",
+                   help="Pass/fail rules on the pooled scalar metrics, printed "
+                        "to stdout, written to the stats file and to "
+                        "<tag>_skill_check.json. 'default' (default): the "
+                        "built-in SKILL_THRESHOLDS_DEFAULTS (proposed "
+                        "satisfactory levels for t2m/t2max/t2min/"
+                        "relative_humidity/tp plus a generic default group). "
+                        "Custom: semicolon-separated groups 'var:rule,rule;...' "
+                        "with rules 'metric>=x', 'metric<=x', "
+                        "'metric in [lo,hi]', 'abs:metric<=x'; a group "
+                        "without 'var:' is the default for all other "
+                        "variables. Metrics: bias, rmse, ubrmse, mae, ev, "
+                        "corr, r2, var_ratio, fgc, spearman, kge, kss, "
+                        "rocss_qNN, wet_freq_change_rel, rocss_wet")
+    p.add_argument("--no-skill-check", action="store_true",
+                   help="Disable the skill threshold pass/fail check "
+                        "(--skill-thresholds)")
+    p.add_argument("--derive-vpd", choices=("0", "1", "auto"), default="0",
+                   help="Also derive VPD (FAO-56, kPa) from the run's "
+                        "temperature (t2max+t2min, else t2m) and dewpoint files "
+                        "and evaluate it as the additional variable 'vpd' into "
+                        "<output-dir>/vpd (own stats/maps; FGC vs the climatology "
+                        "baseline): 1 = require all ingredient files, "
+                        "'auto' = skip when any is missing, 0 (default) = off. "
+                        "Afterwards, combined figures with one panel per variable "
+                        "(main variable and vpd) are written to "
+                        "<output-dir>/combined_<metric>_*.png")
     return p.parse_args()
 
 
@@ -2586,6 +2913,24 @@ def main() -> None:
               + (f" coarse='{args.file_pattern_coarse}'" if coarse_files else "")
               + (f" coarse-grid='{args.file_pattern_coarse_grid}'"
                  if coarse_grid_files else ""))
+    # which files define the gap for the fraction of gap closed
+    if bilinear_coarse:
+        print(f"FGC baseline: bilinear interpolation of the coarse-GRID files "
+              f"onto the target grid (cell centers from {args.coarse_centers}):")
+        for y in years:
+            if y in coarse_grid_files:
+                print(f"  {y}: {coarse_grid_files[y]}")
+    elif coarse_files:
+        print(f"FGC baseline: coarse input files on the target grid "
+              f"(--file-pattern-coarse '{args.file_pattern_coarse}'"
+              + (f", --coarse-template '{args.coarse_template}'"
+                 if args.coarse_template else "") + "):")
+        for y in years:
+            if y in coarse_files:
+                print(f"  {y}: {coarse_files[y]}")
+    else:
+        print("FGC baseline: climatology fallback (no coarse input files) -> "
+              "fraction of gap closed vs the no-skill climatology baseline")
 
     # ---- sanity checks & auto-detection (fail fast, clear messages) ----
     check_files([f for pair in files.values() for f in pair]
@@ -3721,6 +4066,37 @@ def main() -> None:
     point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
     point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
 
+    # ---------------- skill threshold check (pass/fail criteria) --------
+    skill_check, skill_src = [], ""
+    if not args.no_skill_check:
+        skill_metrics = {
+            "bias": bias_scalar, "rmse": rmse_scalar, "ubrmse": ubrmse_scalar,
+            "mae": mae_scalar, "ev": ev_scalar,
+            "corr": pearson_scalar, "correlation": pearson_scalar,
+            "r2": r2_scalar,
+            "var_ratio": var_ratio_scalar, "variance_ratio": var_ratio_scalar,
+            "fgc": fgc_scalar, "fraction_gap_closed": fgc_scalar,
+            "spearman": spearman_scalar,
+            **{f"rocss_q{int(round(q * 100)):02d}": rocss_scalar[q]
+               for q in rocss_qs},
+            "wet_freq_change_rel": wet_rel_s, "rocss_wet": rocss_wet_s,
+        }
+        if paper:
+            skill_metrics["kge"] = paper.get("kge", np.nan)
+            skill_metrics["kss"] = paper.get("kss", np.nan)
+        rules, skill_src = parse_skill_thresholds(args.skill_thresholds, var)
+        skill_check = run_skill_check(skill_metrics, rules)
+        n_pass = sum(r["passed"] for r in skill_check)
+        print(f"\nSkill threshold check ({skill_src}, variable '{var}', "
+              f"{len(skill_check)} rules): {n_pass}/{len(skill_check)} passed"
+              + ("  -- ALL PASSED" if skill_check and n_pass == len(skill_check)
+                 else ""))
+        for r in skill_check:
+            status = "PASS" if r["passed"] else "FAIL"
+            val = ("NaN" if not np.isfinite(r["value"]) else f"{r['value']:.4f}")
+            print(f"  [{status}] {r['rule']:<30s} value={val}"
+                  + (f"  ({r['note']})" if r.get("note") else ""))
+
     # ---------------- save maps + stats ---------------------------------
     maps = {
         "bias": bias_map,
@@ -3778,6 +4154,16 @@ def main() -> None:
             json.dump(paper, f, indent=2)
         print(f"Paper metrics written to {paper_path}")
 
+    if skill_check:
+        n_pass = sum(r["passed"] for r in skill_check)
+        skill_path = out_dir / f"{tag}_skill_check.json"
+        with skill_path.open("w") as f:
+            json.dump({"variable": str(var), "source": skill_src,
+                       "n_rules": len(skill_check), "n_passed": n_pass,
+                       "all_passed": n_pass == len(skill_check),
+                       "checks": skill_check}, f, indent=2)
+        print(f"Skill check written to {skill_path}")
+
     stats_path = out_dir / f"{tag}_stats.txt"
     with stats_path.open("w") as f:
         f.write(f"Evaluation: {tag}\n")
@@ -3788,6 +4174,18 @@ def main() -> None:
         f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
+        if bilinear_coarse:
+            f.write("FGC baseline: bilinear interpolation of the coarse-grid "
+                    f"files onto the target grid (centers {args.coarse_centers})\n")
+            for y in sorted(coarse_grid_files):
+                f.write(f"  coarse-grid {y}: {coarse_grid_files[y]}\n")
+        elif coarse_files:
+            f.write(f"FGC baseline: coarse input files on the target grid "
+                    f"(pattern '{args.file_pattern_coarse}')\n")
+            for y in sorted(coarse_files):
+                f.write(f"  coarse {y}: {coarse_files[y]}\n")
+        else:
+            f.write("FGC baseline: climatology (no coarse input files)\n")
         f.write(f"quantiles:      {args.quantiles}\n")
         f.write(f"map scale:      {args.scale}\n")
         f.write(f"deseasonalized: {deseasonalize}\n\n")
@@ -3800,6 +4198,18 @@ def main() -> None:
             f.write(stat_line(label, val,
                               coarse_anom_stats.get(key) if key else None,
                               show_c, prec=6) + "\n")
+        if skill_check:
+            n_pass = sum(r["passed"] for r in skill_check)
+            f.write(f"\nSkill threshold check ({skill_src}, variable "
+                    f"'{var}'): {n_pass}/{len(skill_check)} passed"
+                    + ("  -- ALL PASSED\n" if n_pass == len(skill_check)
+                       else "  -- FAILURES PRESENT\n"))
+            for r in skill_check:
+                val = ("NaN" if not np.isfinite(r["value"])
+                       else f"{r['value']:.6f}")
+                f.write(f"  [{'PASS' if r['passed'] else 'FAIL'}] "
+                        f"{r['rule']:<30s} value={val}"
+                        + (f"  ({r['note']})" if r.get("note") else "") + "\n")
         f.write(f"  {args.fgc_error.upper()} NN / baseline (pooled):  "
                 f"{e_nn_s:.6f} / {e_gap_s:.6f}\n")
         f.write(f"  per-cell FGC aggregation over years: {args.fgc_aggregate}\n")
@@ -3989,8 +4399,28 @@ def main() -> None:
         below / at-or-above the --map-thresholds value for `key`.
         Returns the title suffix (share of cells above) or ''."""
         if not binary:
-            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-                    cbar_kwargs={"label": unit_label})
+            levels = int(getattr(args, "cbar_levels", 0) or 0)
+            if levels > 1:
+                vals = da.values.ravel()
+                vals = vals[np.isfinite(vals)]
+                lo = float(vmin) if vmin is not None else float(np.nanmin(vals))
+                hi = float(vmax) if vmax is not None else float(np.nanmax(vals))
+                if not (np.isfinite(lo) and np.isfinite(hi)):
+                    lo, hi = 0.0, 1.0
+                if lo == hi:
+                    pad = abs(lo) * 0.05 or 0.5
+                    lo, hi = lo - pad, hi + pad
+                bounds = np.linspace(lo, hi, levels + 1)
+                base = (matplotlib.colormaps[cmap] if isinstance(cmap, str)
+                        else cmap)
+                cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                            else plt.get_cmap(cmap, levels))
+                norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": unit_label, "ticks": bounds})
+            else:
+                da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                        cbar_kwargs={"label": unit_label})
             extra = ""
         else:
             thr, use_abs = map_thresholds[key]
@@ -4295,7 +4725,18 @@ def main() -> None:
                 stds.append(np.nan)
         mat = np.array(means, dtype="float64")[None, :]
         fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
-        im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        levels = int(getattr(args, "cbar_levels", 0) or 0)
+        if levels > 1:
+            bounds = np.linspace(-1, 1, levels + 1)
+            base = matplotlib.colormaps["RdBu_r"]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap("RdBu_r", levels))
+            im = ax.imshow(mat, cmap=cmap_obj,
+                           norm=BoundaryNorm(bounds, ncolors=levels,
+                                             extend="both"),
+                           aspect="auto")
+        else:
+            im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
         ax.set_yticks([0])
@@ -4620,6 +5061,50 @@ def main() -> None:
                 plt.close(fig)
         print(f"All figures written. Combined PDF: {pdf_path} "
               f"({len(pngs)} figures, {n_pages} pages)")
+
+    # ---- optionally derive VPD from the temperature/dewpoint files and
+    # evaluate it as an additional variable, then draw combined figures -----
+    if str(args.derive_vpd) in ("1", "auto") and hum is not None:
+        try:
+            vpd_nn_dir, vpd_ref_dir = derive_vpd(var, files, out_dir)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            if str(args.derive_vpd) == "1":
+                raise SystemExit(f"--derive-vpd: {exc}")
+            print(f"--derive-vpd auto: skipped ({exc})")
+        else:
+            vpd_eval_dir = out_dir / "vpd"
+            cmd = [sys.executable, os.path.abspath(__file__),
+                   "--path-original", str(vpd_ref_dir),
+                   "--path-nn", str(vpd_nn_dir),
+                   "--var", "vpd",
+                   "--year-min", str(years[0]), "--year-max", str(years[-1]),
+                   "--output-dir", str(vpd_eval_dir)]
+            for flag in ("seasonal", "deseasonalize", "no_point_stats",
+                         "no_skill_check"):
+                if getattr(args, flag):
+                    cmd.append("--" + flag.replace("_", "-"))
+            for flag in ("nn_suffix", "map_thresholds", "map_threshold_mode",
+                         "threshold_colors", "cbar_levels", "roc_quantiles",
+                         "pct_bias_quantiles", "pct_bias_norm",
+                         "rocss_quantiles", "fgc_error", "fgc_aggregate",
+                         "fgc_min_gap", "paper_metrics", "paper_percentiles",
+                         "annual_indices", "figures_pdf", "skill_thresholds",
+                         "map_zoom", "map_aspect", "quantiles", "scale",
+                         "wet_threshold", "point_name", "point_lat",
+                         "point_lon", "point_radius_km", "mask_file"):
+                val = getattr(args, flag)
+                if val is not None and val != "":
+                    cmd += ["--" + flag.replace("_", "-"), str(val)]
+            print("Evaluating derived VPD:\n  " + " ".join(cmd))
+            rc = subprocess.run(cmd).returncode
+            if rc != 0:
+                msg = f"derived-VPD evaluation failed (exit {rc})"
+                if str(args.derive_vpd) == "1":
+                    raise SystemExit(msg)
+                print(f"WARNING: {msg}")
+            else:
+                combined_metric_figures(out_dir, var, tag,
+                                        vpd_eval_dir, years, args)
 
 
 def run_climate_mode(argv) -> None:
