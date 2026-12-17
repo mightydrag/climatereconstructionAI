@@ -607,11 +607,11 @@ def main(argv=None):
                 print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]),
                       flush=True)
                 if rc:
-                    # the reason right away (the full command follows in the report)
-                    print("    exit code {}{}: {}".format(
+                    # the reason and the command right away, to rerun it by hand
+                    print("    exit code {}{}\n    {}\n    cmd: {}".format(
                         rc, " (killed, e.g. out of memory)" if rc == -9 else "",
-                        " | ".join(log.strip().splitlines()[-3:]) or "no cdo message"),
-                        flush=True)
+                        "\n    ".join(log.strip().splitlines()) or "no cdo message",
+                        show(failed_cmd)), flush=True)
                     failed.append((job, log, failed_cmd))
 
     # ---- report ----
