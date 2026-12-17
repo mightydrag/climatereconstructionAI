@@ -20,9 +20,11 @@
 #   ERA5_VARS=q850,tp_era5 sbatch ...       inputs trained on ERA5, corrected against
 #                                           ERA5 instead of CERRA (default: all keys
 #                                           with an era5 source; ERA5_VARS= for none)
-#   BC=mbcn sbatch ...                      multivariate bias correction (xsdba.MBCn,
-#                                           joint over all variables) instead of the
-#                                           per-variable QDM; output goes to MPI_MBCN
+#   BC=mbcn sbatch --mem=64G ...            multivariate bias correction (MBCn, joint
+#                                           over all variables of PRE_VARS and of
+#                                           ERA5_VARS) instead of the per-variable QDM;
+#                                           output goes to MPI_MBCN. Use it with the few
+#                                           inputs of one experiment, not with all keys
 #   REG=ger16 sbatch ...                    region of the 2deg reference (default ger)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
@@ -54,6 +56,7 @@ MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
 MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields (BC=qdm)
 BC="${BC:-qdm}"                             # bias correction: qdm | mbcn
+case "$BC" in qdm|mbcn) ;; *) echo "ERROR: unknown BC '$BC' (qdm|mbcn)" >&2; exit 2 ;; esac
 MPI_MBCN="${MPI_MBCN:-$WORK/mpige_2deg_mbcn}"  # corrected MPI fields (BC=mbcn)
 SSP="${SSP:-ssp370}"
 MEMBERS="${MEMBERS:-r*i1p1f1}"
@@ -146,14 +149,14 @@ fit)
     unset LD_LIBRARY_PATH
     mkdir -p "$QDM"
     if [ "$BC" = mbcn ]; then
-        # one joint MBCn (xsdba) over all variables per reference instead of a
+        # one joint MBCn over all variables per reference instead of a
         # per-variable QDM; the scenario is corrected in windows at apply time
         if [ -n "$FIT_VARS" ]; then
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn fit \
                 --ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto \
                 --period "$CAL" --group month \
-                --precip-trace "$TRACE" --time-floor D \
-                --out "$QDM/mbcn.nc"
+                --precip-trace "$TRACE" --time-floor D --jobs "$JOBS" \
+                --out "$QDM/mbcn_${SSP}"
         fi
         mkdir -p "$QDM_ERA5"
         e5vars=(); e5refs=()
@@ -165,8 +168,8 @@ fit)
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn fit \
                 "${e5refs[@]}" --mod "$HIST,$SCEN" --vars "$(IFS=,; echo "${e5vars[*]}")" \
                 --keys auto --period "$CAL" --group month \
-                --precip-trace "$TRACE" --time-floor D \
-                --out "$QDM_ERA5/mbcn.nc"
+                --precip-trace "$TRACE" --time-floor D --jobs "$JOBS" \
+                --out "$QDM_ERA5/mbcn_${SSP}"
         fi
     else
         if [ -n "$FIT_VARS" ]; then
@@ -208,19 +211,19 @@ apply)
         out="$MPI_MBCN"
         if [ -n "$FIT_VARS" ]; then
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
-                --qdm "$QDM/mbcn.nc" --mod "$HIST" --vars "$FIT_VARS" \
-                --keys auto --window 0 --time-floor D --out-dir "$out"
+                --qdm "$QDM/mbcn_${SSP}" --mod "$HIST" --vars "$FIT_VARS" \
+                --keys auto --window 0 --time-floor D --jobs "$JOBS" --out-dir "$out"
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
-                --qdm "$QDM/mbcn.nc" --mod "$SCEN" --vars "$FIT_VARS" \
-                --keys auto --window 30 --step 10 --time-floor D --out-dir "$out"
+                --qdm "$QDM/mbcn_${SSP}" --mod "$SCEN" --vars "$FIT_VARS" \
+                --keys auto --window 30 --step 10 --time-floor D --jobs "$JOBS" --out-dir "$out"
         fi
         if [ -n "$ERA5_SHORTS" ]; then
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
-                --qdm "$QDM_ERA5/mbcn.nc" --mod "$HIST" --vars "$ERA5_SHORTS" \
-                --keys auto --window 0 --time-floor D --out-dir "$out"
+                --qdm "$QDM_ERA5/mbcn_${SSP}" --mod "$HIST" --vars "$ERA5_SHORTS" \
+                --keys auto --window 0 --time-floor D --jobs "$JOBS" --out-dir "$out"
             python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
-                --qdm "$QDM_ERA5/mbcn.nc" --mod "$SCEN" --vars "$ERA5_SHORTS" \
-                --keys auto --window 30 --step 10 --time-floor D --out-dir "$out"
+                --qdm "$QDM_ERA5/mbcn_${SSP}" --mod "$SCEN" --vars "$ERA5_SHORTS" \
+                --keys auto --window 30 --step 10 --time-floor D --jobs "$JOBS" --out-dir "$out"
         fi
     else
     IFS=, read -ra vars <<< "$APPLY_VARS"

@@ -30,7 +30,8 @@
 #                          ERA5/CERRA t2m 2deg file of HIST_START and REG)
 #     --trace X        dry-day threshold, mm    (default: 0.1, see qdm-mpige.sh)
 #     --bc METHOD      bias correction method   (default: qdm; mbcn = joint
-#                          multivariate MBCn via xsdba, output in MPI_MBCN)
+#                          multivariate MBCn, output in MPI_MBCN, 64 GB
+#                          unless --mem is given). Use the same one for fit and apply
 #
 #   ./submit-qdm-mpige.sh -t 04:00:00 --mem=5000 -- preprocess
 #       job name : qdm-mpige-preprocess-ssp370-1985-2015-ger
@@ -131,18 +132,23 @@ if [ -n "$EXPERIMENT" ]; then
     export PRE_VARS ERA5_VARS MPI QDM MPI_QDM MPI_MBCN
     echo "experiment $EXPERIMENT"
     echo "  variables: $ERA5_VARS"
-    echo "  folders  : $MPI  $QDM  $MPI_QDM"
+    echo "  folders  : $MPI  $QDM  $([ "${BC:-qdm}" = mbcn ] && echo "$MPI_MBCN" || echo "$MPI_QDM")"
 fi
 REG="${REG:-ger}"
+BC="${BC:-qdm}"
+case "$BC" in qdm|mbcn) ;; *) echo "ERROR: unknown --bc '$BC' (qdm|mbcn)" >&2; exit 2 ;; esac
+BC_MEM=()     # before SBATCH_OPTS in the command: a --mem given by the user wins
+[ "$BC" = mbcn ] && [ "$STAGE" != preprocess ] && BC_MEM=(--mem=64G)
 
 # the worker script reads these from the environment
-export SSP CAL MEMBERS REG JOBS
+export SSP CAL MEMBERS REG JOBS BC
 
 # ---- tag, job name, log names ------------------------------------------------
 if [ -n "${QDM_JOB_TAG:-}" ]; then
     tag="$QDM_JOB_TAG"
 else
     tag="$STAGE-$SSP-$CAL-$REG"
+    [ "$BC" != qdm ] && tag+="-$BC"
     [ "$MEMBERS" != "all" ] && tag+="-m${MEMBERS}"
 fi
 tag="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._+=-' '_')"
@@ -160,6 +166,7 @@ cmd=(sbatch
      --job-name="$job_name"
      --output="$LOG_DIR/${job_name}.o%j"
      --error="$LOG_DIR/${job_name}.e%j"
+     ${BC_MEM[@]+"${BC_MEM[@]}"}
      ${SBATCH_OPTS[@]+"${SBATCH_OPTS[@]}"}
      "$JOB_SCRIPT" "$STAGE")
 
@@ -180,7 +187,8 @@ fi
 mkdir -p "$LOG_DIR"
 jid="$("${cmd[@]}")"
 echo "  submitted: job id $jid"
+bc_opt=""; [ "$BC" = qdm ] || bc_opt=" --bc $BC"
 case "$STAGE" in
-    preprocess) echo "  next     : ./submit-qdm-mpige.sh --parsable --dependency=afterok:$jid -- fit" ;;
-    fit)        echo "  next     : ./submit-qdm-mpige.sh --dependency=afterok:$jid -- apply" ;;
+    preprocess) echo "  next     : ./submit-qdm-mpige.sh --parsable --dependency=afterok:$jid -- fit$bc_opt" ;;
+    fit)        echo "  next     : ./submit-qdm-mpige.sh --dependency=afterok:$jid -- apply$bc_opt" ;;
 esac
