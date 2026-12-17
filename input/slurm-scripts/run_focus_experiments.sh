@@ -24,7 +24,7 @@
 #
 # The 4a analysis jobs run with the new metrics enabled by default
 # (THR_FREQ=auto -> BFB0/BFA20/BFA25, AMS_METRICS=auto -> BDryAMS/BWetAMS/
-# BColdAMS/BWarmAMS, BAC1 always).
+# BColdAMS/BWarmAMS, BAC1 always, skill-threshold pass/fail from PR #165).
 #
 # State (run map + job ids) is kept in input/slurm-scripts/.focus_run_state/
 # (not committed).
