@@ -305,7 +305,7 @@ PATH_NN="/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-
 # script resolves it; pass --output-dir DIR to write elsewhere,
 # e.g. the old location "${SCRIPT_DIR}/results/${VAR}/${DATA_TAG}".
 OUTPUT_SUBDIR="analysis"
-LOG_DIR="${SCRIPT_DIR}/logs"                # log folder (auto-created)
+LOG_DIR="${SCRIPT_DIR}/4a_eval_logs"                # log folder (auto-created)
 
 # Job name is composed automatically, or hardcode it here:
 JOB_NAME="eval_${VAR}_${DATA_TAG}_${YEAR_MIN}-${YEAR_MAX}"
