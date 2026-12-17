@@ -132,11 +132,11 @@ maps, each with the coarse input next to it where it applies:
 | lag-1 autocorrelation (VALUE BAC1), NN/ref/bias maps `bac1_*` | always |
 | fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25), maps `freq_<label>_nn/_ref/_change` | `--thr-freq auto\|off\|lt:v,ge:v,...` (auto: temperature gets < 0 °C plus > 20 °C for t2min / > 25 °C for t2max, °C converted to K for Kelvin data) |
 | VALUE AMS spells: median of the annual longest dry/wet spell (BDryAMS/BWetAMS) and cold/warm spells vs the per-cell 10th/90th reference percentile (BColdAMS/BWarmAMS) | `--ams-metrics auto|on|off` (auto: precip and temperature, needs `--spell-days` > 0) |
-| binary above/below-threshold maps | `--map-thresholds 'bias=0,r2=0.8,...'`, `--map-threshold-mode replace|both`, `--threshold-colors` |
+| discrete map colour bars | `--cbar-levels` (default 11; 0/1: continuous) |
 
 `4a_submit_evaluation.sh` sets each of these as a variable at the top
 (`FGC_ERROR`, `FGC_AGGREGATE`, `PCT_BIAS_QUANTILES`, `PCT_BIAS_NORM`,
-`ROCSS_QUANTILES`, `WET_THRESHOLD`, `MAP_THRESHOLDS`, `MAP_THRESHOLD_MODE`,
+`ROCSS_QUANTILES`, `WET_THRESHOLD`,
 `NN_SUFFIX`, `BRIER_THRESHOLDS`, `HURDLE_SHIFT`, `SPELL_DAYS`,
 `SPELL_THRESHOLD`, `EXTRA_ARGS`) and exports them to the Slurm job.
 

@@ -157,12 +157,7 @@ FRACTION OF GAP CLOSED:
   coarse-grid files + --coarse-centers when the baseline is their bilinear
   interpolation), or the climatology fallback when no coarse files exist.
 
-THRESHOLD (BINARY) MAPS:
-  --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
-  listed maps with two colours (below / at-or-above the threshold; 'abs:'
-  compares |value|) instead of a continuous colour scale. Keys are the
-  figure names (see --map-thresholds help). --map-threshold-mode both
-  keeps the continuous map and writes the binary one as *_thr.png.
+MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
   levels instead of a continuous gradient (0/1 = continuous).
 
@@ -538,11 +533,29 @@ def derive_vpd(var, files, out_dir):
     return nn_dir, ref_dir
 
 
+def discrete_cmap_norm(cmap, lo, hi, levels, vals):
+    """(cmap, BoundaryNorm, bounds) with `levels` colours between lo and hi.
+    Every extension (values of `vals` outside lo..hi) is an extra colour bin:
+    BoundaryNorm raises a ValueError when ncolors < number of bins."""
+    from matplotlib.colors import BoundaryNorm
+    vals = np.asarray(vals, dtype="float64")
+    vals = vals[np.isfinite(vals)]
+    below = bool(vals.size and vals.min() < lo)
+    above = bool(vals.size and vals.max() > hi)
+    extend = {(False, False): "neither", (True, False): "min",
+              (False, True): "max", (True, True): "both"}[(below, above)]
+    ncolors = levels + int(below) + int(above)
+    bounds = np.linspace(lo, hi, levels + 1)
+    base = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
+    cmap_obj = (base.resampled(ncolors) if hasattr(base, "resampled")
+                else plt.get_cmap(cmap, ncolors))
+    return cmap_obj, BoundaryNorm(bounds, ncolors=ncolors, extend=extend), bounds
+
+
 def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
     """One figure per metric with one panel per evaluated variable (the main
     variable and the derived vpd), sharing vmin/vmax and a discretised
     colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
-    from matplotlib.colors import BoundaryNorm
     ylab = f"{years[0]}-{years[-1]}"
     entries = [(main_var, out_dir / f"{main_tag}_maps.nc")]
     vpd_maps = sorted(vpd_dir.glob("vpd_*_maps.nc"))
@@ -577,11 +590,7 @@ def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
             lo, hi = lo - pad, hi + pad
         cmap = "RdBu_r" if key in ("bias", "correlation") else "viridis"
         if levels > 1:
-            bounds = np.linspace(lo, hi, levels + 1)
-            base = matplotlib.colormaps[cmap]
-            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                        else plt.get_cmap(cmap, levels))
-            norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+            cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi, levels, vals)
             cbar_kw = {"ticks": bounds}
         else:
             cmap_obj, norm = cmap, None
@@ -884,21 +893,6 @@ def parse_args() -> argparse.Namespace:
                         "(temperature: BColdAMS/BWarmAMS). 'auto' (default): on "
                         "for precipitation and temperature; requires "
                         "--spell-days > 0")
-    p.add_argument("--map-thresholds", default="",
-                   help="Draw these maps as binary above/below-threshold maps, "
-                        "e.g. 'bias=0,r2=0.8,spearman=abs:0.9'. Keys = figure "
-                        "names: mse, bias, rmse, ubrmse, correlation, r2, "
-                        "spearman, explained_variance, variance_ratio, "
-                        "fraction_gap_closed, q05/q25/... (error quantiles), "
-                        "pct_bias_p02/p50/..., rocss_q90/..., rocss_wet, "
-                        "wet_freq_change, wet_freq_change_rel, and the "
-                        "*_anomaly variants")
-    p.add_argument("--map-threshold-mode", choices=("replace", "both"),
-                   default="replace",
-                   help="'replace': binary map instead of the continuous one; "
-                        "'both': keep the continuous map and add *_thr.png")
-    p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
-                   help="Two colours 'below,above' for the threshold maps")
     p.add_argument("--cbar-levels", type=int, default=11,
                    help="Discretise the map colour bars into this many "
                         "levels (BoundaryNorm over the map's vmin..vmax, or "
@@ -2337,22 +2331,6 @@ def resolve_wet_threshold(spec, var, var_file, unit):
     return 1.0                        # mm, mm/day, kg m-2
 
 
-def parse_map_thresholds(spec):
-    """'bias=0,r2=abs:0.8' -> {'bias': (0.0, False), 'r2': (0.8, True)}."""
-    out = {}
-    for item in (s.strip() for s in str(spec).split(",")):
-        if not item:
-            continue
-        if "=" not in item:
-            raise SystemExit(f"--map-thresholds: '{item}' is not key=value")
-        key, val = (x.strip() for x in item.split("=", 1))
-        use_abs = val.lower().startswith("abs:")
-        if use_abs:
-            val = val[4:]
-        out[key] = (float(val), use_abs)
-    return out
-
-
 def fgc_err(x, kind):
     """Point-wise error used by the fraction of gap closed."""
     return x ** 2 if kind == "mse" else np.abs(x)
@@ -2981,8 +2959,6 @@ def main() -> None:
         print("WARNING: --pct-bias-norm mean with a temperature in degC: the "
               "reference mean can be ~0 and the normalised percentile biases "
               "blow up. Consider --pct-bias-norm none.")
-    map_thresholds = parse_map_thresholds(args.map_thresholds)
-    thr_colors = [c.strip() for c in args.threshold_colors.split(",")][:2]
     rank_names = (["spearman", "ref_mean"]
                   + [f"pctdiff_{qlabel(q)}" for q in pct_qs]
                   + [f"auc_q{int(round(q * 100)):02d}" for q in rocss_qs]
@@ -3806,8 +3782,10 @@ def main() -> None:
         print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
               f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
               f"ROCSS wet = {rocss_wet_s:.4f}")
-    bac1_nn_s = float(sp_pooled["bac1_nn"])
-    bac1_ref_s = float(sp_pooled["bac1_ref"])
+    # mean over the grid cells: the pooled samples are raveled (time, lat, lon),
+    # so a lag-1 there pairs neighbouring cells, not consecutive days
+    bac1_nn_s = float(bac1_nn_map.mean())
+    bac1_ref_s = float(bac1_ref_map.mean())
     print(f"Lag-1 autocorrelation NN/ref:  {bac1_nn_s:.4f} / {bac1_ref_s:.4f}  "
           f"(bias {bac1_nn_s - bac1_ref_s:+.4f})")
     thr_scalars = {}
@@ -4403,53 +4381,29 @@ def main() -> None:
         fig.text(0.99, 0.005, text, ha="right", va="bottom", fontsize=7.5,
                  style="italic", color="0.35")
 
-    from matplotlib.colors import BoundaryNorm, ListedColormap
-
-    used_thr_keys = set()
-
-    def draw_map(ax, da, cmap, vmin, vmax, unit_label, key, binary):
-        """Continuous map, or (binary=True) two-colour map of the cells
-        below / at-or-above the --map-thresholds value for `key`.
-        Returns the title suffix (share of cells above) or ''."""
-        if not binary:
-            levels = int(getattr(args, "cbar_levels", 0) or 0)
-            if levels > 1:
-                vals = da.values.ravel()
-                vals = vals[np.isfinite(vals)]
-                lo = float(vmin) if vmin is not None else float(np.nanmin(vals))
-                hi = float(vmax) if vmax is not None else float(np.nanmax(vals))
-                if not (np.isfinite(lo) and np.isfinite(hi)):
-                    lo, hi = 0.0, 1.0
-                if lo == hi:
-                    pad = abs(lo) * 0.05 or 0.5
-                    lo, hi = lo - pad, hi + pad
-                bounds = np.linspace(lo, hi, levels + 1)
-                base = (matplotlib.colormaps[cmap] if isinstance(cmap, str)
-                        else cmap)
-                cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                            else plt.get_cmap(cmap, levels))
-                norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
-                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
-                        cbar_kwargs={"label": unit_label, "ticks": bounds})
-            else:
-                da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-                        cbar_kwargs={"label": unit_label})
-            extra = ""
+    def draw_map(ax, da, cmap, vmin, vmax, unit_label):
+        """Map of `da` with a colour bar of --cbar-levels discrete levels
+        (0/1 = continuous)."""
+        levels = int(getattr(args, "cbar_levels", 0) or 0)
+        if levels > 1:
+            vals = da.values.ravel()
+            vals = vals[np.isfinite(vals)]
+            if not vals.size:           # all-NaN map (metric undefined)
+                vals = np.array([0.0, 1.0])
+            lo = float(vmin) if vmin is not None else float(vals.min())
+            hi = float(vmax) if vmax is not None else float(vals.max())
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                lo, hi = 0.0, 1.0
+            if lo == hi:
+                pad = abs(lo) * 0.05 or 0.5
+                lo, hi = lo - pad, hi + pad
+            cmap_obj, norm, bounds = discrete_cmap_norm(cmap, lo, hi,
+                                                        levels, vals)
+            da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                    cbar_kwargs={"label": unit_label, "ticks": bounds})
         else:
-            thr, use_abs = map_thresholds[key]
-            val = np.abs(da) if use_abs else da
-            above = xr.where(val.notnull(), (val >= thr).astype("float64"), np.nan)
-            im = above.plot(ax=ax, cmap=ListedColormap(thr_colors),
-                            norm=BoundaryNorm([-0.5, 0.5, 1.5], 2),
-                            add_colorbar=False)
-            lab = f"|{unit_label}|" if use_abs else unit_label
-            cb = plt.colorbar(im, ax=ax, ticks=[0, 1])
-            cb.ax.set_yticklabels([f"< {thr:g}", f"\u2265 {thr:g}"])
-            cb.set_label(lab)
-            n_valid = int(above.notnull().sum())
-            frac = float(above.sum()) / n_valid if n_valid else np.nan
-            extra = (f"\n{100 * frac:.1f} % of cells with "
-                     f"{'|value|' if use_abs else 'value'} \u2265 {thr:g}")
+            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                    cbar_kwargs={"label": unit_label})
         # crop the panel to the valid (non-NaN, i.e. not steady-masked) cells
         # so the region of interest fills the map, and stretch the y axis by
         # 1/cos(mean latitude) so mid-latitude domains are not squeezed
@@ -4473,57 +4427,39 @@ def main() -> None:
                     ax.set_aspect(1.0 / np.cos(np.radians(mean_lat)))
                 elif args.map_aspect != "equal":
                     ax.set_aspect(float(args.map_aspect))
-        return extra
-
-    def map_styles(key):
-        """[(binary?, file suffix)] for the map `key`."""
-        if key in map_thresholds:
-            used_thr_keys.add(key)
-            if args.map_threshold_mode == "both":
-                return [(False, ""), (True, "_thr")]
-            return [(True, "")]
-        return [(False, "")]
 
     def map_and_hist(da, cmap, vmin, vmax, xlabel, unit_label, fname, title,
                      mean_line=True, extra_vlines=(), hist_title=None,
                      hist_range=None, zero_line=0.0):
-        for binary, suffix in map_styles(fname):
-            fig, (ax_map, ax_hist) = plt.subplots(
-                1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
-            )
-            extra_title = draw_map(ax_map, da, cmap, vmin, vmax, unit_label,
-                                   fname, binary)
-            ax_map.set_title(with_meta(title) + extra_title)
-            vals = da.values.ravel()
-            vals = vals[np.isfinite(vals)]
-            if len(vals):
-                ax_hist.hist(vals, bins=51, color="C0", alpha=0.8,
-                             range=hist_range)
-                if mean_line:
-                    if zero_line is not None:
-                        ax_hist.axvline(zero_line, color="k", lw=1)
-                    ax_hist.axvline(vals.mean(), color="C3", ls="--",
-                                    label=f"mean = {vals.mean():.4f}\n"
-                                          f"median = {np.median(vals):.4f}")
-                for x, kw in extra_vlines:
-                    ax_hist.axvline(x, **kw)
-                if binary:
-                    thr, use_abs = map_thresholds[fname]
-                    for x in ((-thr, thr) if use_abs and thr != 0 else (thr,)):
-                        ax_hist.axvline(x, color="C2", lw=1.5,
-                                        label=f"threshold {'|x|' if use_abs else ''}"
-                                              f"= {thr:g}" if x == thr else None)
-            ax_hist.set_yscale("log")
-            ax_hist.set_xlabel(xlabel)
-            ax_hist.set_ylabel("Number of grid cells")
-            if hist_title:
-                ax_hist.set_title(hist_title)
-            if ax_hist.get_legend_handles_labels()[1]:
-                ax_hist.legend(frameon=False)
-            plt.tight_layout()
-            fig_note(fig, metric_note(fname))
-            fig.savefig(out_dir / f"{tag}_{fname}{suffix}.png", dpi=150)
-            plt.close(fig)
+        fig, (ax_map, ax_hist) = plt.subplots(
+            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
+        )
+        draw_map(ax_map, da, cmap, vmin, vmax, unit_label)
+        ax_map.set_title(with_meta(title))
+        vals = da.values.ravel()
+        vals = vals[np.isfinite(vals)]
+        if len(vals):
+            ax_hist.hist(vals, bins=51, color="C0", alpha=0.8,
+                         range=hist_range)
+            if mean_line:
+                if zero_line is not None:
+                    ax_hist.axvline(zero_line, color="k", lw=1)
+                ax_hist.axvline(vals.mean(), color="C3", ls="--",
+                                label=f"mean = {vals.mean():.4f}\n"
+                                      f"median = {np.median(vals):.4f}")
+            for x, kw in extra_vlines:
+                ax_hist.axvline(x, **kw)
+        ax_hist.set_yscale("log")
+        ax_hist.set_xlabel(xlabel)
+        ax_hist.set_ylabel("Number of grid cells")
+        if hist_title:
+            ax_hist.set_title(hist_title)
+        if ax_hist.get_legend_handles_labels()[1]:
+            ax_hist.legend(frameon=False)
+        plt.tight_layout()
+        fig_note(fig, metric_note(fname))
+        fig.savefig(out_dir / f"{tag}_{fname}.png", dpi=150)
+        plt.close(fig)
 
     # --- MSE, bias, RMSE -------------------------------------------------
     map_and_hist(mse_map, "viridis", None, None, "MSE", "MSE", "mse",
@@ -4740,14 +4676,8 @@ def main() -> None:
         fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
         levels = int(getattr(args, "cbar_levels", 0) or 0)
         if levels > 1:
-            bounds = np.linspace(-1, 1, levels + 1)
-            base = matplotlib.colormaps["RdBu_r"]
-            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
-                        else plt.get_cmap("RdBu_r", levels))
-            im = ax.imshow(mat, cmap=cmap_obj,
-                           norm=BoundaryNorm(bounds, ncolors=levels,
-                                             extend="both"),
-                           aspect="auto")
+            cmap_obj, norm, _ = discrete_cmap_norm("RdBu_r", -1, 1, levels, mat)
+            im = ax.imshow(mat, cmap=cmap_obj, norm=norm, aspect="auto")
         else:
             im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         ax.set_xticks(range(len(labels)))
@@ -4999,11 +4929,6 @@ def main() -> None:
     pd.DataFrame(summary_rows).to_csv(out_dir / f"{tag}_value_summary.csv",
                                       index=False, float_format="%.6g")
 
-    unknown = set(map_thresholds) - used_thr_keys
-    if unknown:
-        print(f"WARNING: --map-thresholds keys without a matching map: "
-              f"{sorted(unknown)}")
-
     # ---- collect all written figures into one PDF -------------------------
     # several figures per landscape page when they fit (shelf packing:
     # images keep their aspect ratio, new shelf when the width runs out,
@@ -5096,8 +5021,7 @@ def main() -> None:
                          "no_skill_check"):
                 if getattr(args, flag):
                     cmd.append("--" + flag.replace("_", "-"))
-            for flag in ("nn_suffix", "map_thresholds", "map_threshold_mode",
-                         "threshold_colors", "cbar_levels", "roc_quantiles",
+            for flag in ("nn_suffix", "cbar_levels", "roc_quantiles",
                          "pct_bias_quantiles", "pct_bias_norm",
                          "rocss_quantiles", "fgc_error", "fgc_aggregate",
                          "fgc_min_gap", "paper_metrics", "paper_percentiles",
