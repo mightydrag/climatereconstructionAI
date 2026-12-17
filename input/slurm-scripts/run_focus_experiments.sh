@@ -10,11 +10,17 @@
 # Slurm). From the repo root:
 #
 #   input/slurm-scripts/run_focus_experiments.sh configs   # regenerate configs + run map
+#   input/slurm-scripts/run_focus_experiments.sh configs "tp-*"   # only matching experiments
 #   input/slurm-scripts/run_focus_experiments.sh smoke     # submit the *-smoke training jobs
-#   input/slurm-scripts/run_focus_experiments.sh train     # submit the 4 training jobs
+#   input/slurm-scripts/run_focus_experiments.sh train     # submit the training jobs
 #   input/slurm-scripts/run_focus_experiments.sh wait      # block until the recorded jobs finish
 #   input/slurm-scripts/run_focus_experiments.sh eval      # submit eval + 4a analysis jobs
-#   input/slurm-scripts/run_focus_experiments.sh all       # configs + smoke + train (then wait+eval)
+#   input/slurm-scripts/run_focus_experiments.sh all       # configs + smoke + train
+#
+# The optional 2nd argument of `configs` selects the experiments (same syntax
+# as notebooks/cerra_experiment_config.py: names, wildcards like "tp-*", "all";
+# ablations need CERRA_OLD_EXPERIMENTS=1). Without it the working set of
+# section 3 is used. The selection also flows through CERRA_SELECTED. (then wait+eval)
 #
 # The 4a analysis jobs run with the new metrics enabled by default
 # (THR_FREQ=auto -> BFB0/BFA20/BFA25, AMS_METRICS=auto -> BDryAMS/BWetAMS/
@@ -33,6 +39,7 @@ SMOKE_TSV="$STATE_DIR/focus_smoke.tsv"   # same for the *-smoke runs
 JOBS_FILE="$STATE_DIR/jobids.txt"        # "stage key jobid"
 
 STAGE="${1:-all}"
+SELECTION="${2:-${CERRA_SELECTED:-}}"
 
 mkdir -p "$STATE_DIR"
 
@@ -53,8 +60,12 @@ submit_train() {  # $1 = train config file name; echoes the job id
 stage_configs() {
     activate_env
     cd "$REPO_ROOT"
-    echo "=== regenerating experiment configs (working set) ==="
-    python3 notebooks/cerra_experiment_config.py 2>&1 | tee "$STATE_DIR/configs.log" | tail -30
+    echo "=== regenerating experiment configs (selection: ${SELECTION:-<working set>}) ==="
+    if [ -n "$SELECTION" ]; then
+        python3 notebooks/cerra_experiment_config.py $SELECTION 2>&1 | tee "$STATE_DIR/configs.log" | tail -30
+    else
+        python3 notebooks/cerra_experiment_config.py 2>&1 | tee "$STATE_DIR/configs.log" | tail -30
+    fi
     # parse the printed submit block: "# <key>" followed by the train/eval/4a lines
     awk '
         /^# /            { key = substr($0, 3) }
