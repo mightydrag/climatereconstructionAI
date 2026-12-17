@@ -172,6 +172,16 @@ SKILL THRESHOLDS (--skill-thresholds, on by default):
   (a group without 'var:' is the default group). --no-skill-check
   disables the check.
 
+DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
+  directories also hold the ingredient files (t2max + t2min, else t2m, plus
+  dewpoint -- same naming with the variable token replaced), per-year VPD
+  (FAO-56 Eq. 11/12/14, kPa, clipped >= 0; file units K converted to degC)
+  is derived for NN and reference into <out-dir>/vpd_nn|vpd_ref and evaluated
+  as the additional variable 'vpd' (output dir <out-dir>/vpd; FGC vs the
+  climatology baseline, no coarse VPD input). After both evaluations,
+  combined figures with one panel per variable (main variable and vpd) are
+  drawn per metric into <out-dir>/combined_<metric>_*.png.
+
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
   wet_mean) next to the NN files give the full predictive distribution:
@@ -204,6 +214,7 @@ File-name patterns and --mask-file support these placeholders:
 
 import argparse
 import importlib.util
+import subprocess
 import sys
 import glob
 import json
@@ -237,6 +248,19 @@ try:
 except Exception as exc:
     print(f"WARNING: could not load paper_metrics ({exc}); "
           "--paper-metrics output will be skipped")
+
+# FAO-56 vapour pressure / VPD (utils/humidity.py), loaded by path like
+# paper_metrics so the compute node does not need the package (torch)
+hum = None
+try:
+    _hum_spec = importlib.util.spec_from_file_location(
+        "humidity",
+        REPO_ROOT / "climatereconstructionai" / "utils" / "humidity.py")
+    hum = importlib.util.module_from_spec(_hum_spec)
+    _hum_spec.loader.exec_module(hum)
+except Exception as exc:
+    print(f"WARNING: could not load humidity ({exc}); "
+          "--derive-vpd will be skipped")
 
 DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
@@ -413,6 +437,165 @@ def run_skill_check(metrics, rules):
         results.append({"rule": text, "value": float(v), "passed": bool(ok),
                         "note": ""})
     return results
+
+
+# ------------------------------------------------------------------
+# Derived VPD (--derive-vpd) and combined per-variable figures
+# ------------------------------------------------------------------
+def derive_vpd(var, files, out_dir):
+    """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
+    from the run's temperature and dewpoint files, and write them as 'vpd'
+    NetCDF files into <out_dir>/vpd_nn and <out_dir>/vpd_ref (same file
+    naming as the run, variable token replaced by 'vpd').
+
+    Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
+    else t2m (Eq. 11); dewpoint always (Eq. 14). File units K are converted
+    to degC. Returns (nn_dir, ref_dir); raises FileNotFoundError listing
+    the missing ingredient files."""
+    if hum is None:
+        raise RuntimeError("humidity module not loaded; cannot derive VPD")
+    years = sorted(files)
+
+    def sibling(path, new_var):
+        s = str(path)
+        token = f"_{var}_"
+        if token not in s:
+            raise ValueError(f"cannot derive a '{new_var}' file name from '{s}'")
+        return Path(s.replace(token, f"_{new_var}_", 1))
+
+    nn0, ref0 = files[years[0]]
+    chosen = None
+    for cand in (("t2max", "t2min"), ("t2m",)):
+        try:
+            probe = ([sibling(nn0, v) for v in cand]
+                     + [sibling(ref0, v) for v in cand]
+                     + [sibling(nn0, "dewpoint"), sibling(ref0, "dewpoint")])
+        except ValueError:
+            continue
+        if all(p.is_file() for p in probe):
+            chosen = cand
+            break
+    if chosen is None:
+        raise FileNotFoundError(
+            "no complete VPD ingredient set next to the '" + str(var) + "' files "
+            f"(need t2max+t2min or t2m, plus dewpoint, in {Path(nn0).parent} "
+            f"and {Path(ref0).parent})")
+
+    missing = []
+    for y in years:
+        nn_main, ref_main = files[y]
+        for k in list(chosen) + ["dewpoint"]:
+            for p in (sibling(nn_main, k), sibling(ref_main, k)):
+                if not p.is_file():
+                    missing.append(str(p))
+    if missing:
+        raise FileNotFoundError("missing VPD ingredient files:\n  "
+                                + "\n  ".join(missing[:10])
+                                + (f"\n  ... ({len(missing)} total)" if len(missing) > 10 else ""))
+
+    def read_temp(path, key):
+        name = VAR_FILE_DEFAULTS.get(key, key)
+        with xr.open_dataset(str(path)) as ds:
+            da = ds[name] if name in ds.data_vars else ds[list(ds.data_vars)[0]]
+            unit = str(da.attrs.get("units", "")).strip().lower()
+            da = da.load()
+        if unit in ("k", "kelvin"):
+            da = da - 273.15
+        return da
+
+    nn_dir = out_dir / "vpd_nn"
+    ref_dir = out_dir / "vpd_ref"
+    nn_dir.mkdir(parents=True, exist_ok=True)
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    for y in years:
+        nn_main, ref_main = files[y]
+        for side, tkeys, src, dpath, odir in (
+                ("NN", chosen, nn_main, sibling(nn_main, "dewpoint"), nn_dir),
+                ("ref", chosen, ref_main, sibling(ref_main, "dewpoint"), ref_dir)):
+            temps = [read_temp(sibling(src, k), k) for k in tkeys]
+            tdew = read_temp(dpath, "dewpoint")
+            aligned = xr.align(*temps, tdew, join="exact")
+            temps, tdew = list(aligned[:-1]), aligned[-1]
+            vpd = hum.vapour_pressure_deficit(temps, tdew)
+            vpd.name = "vpd"
+            vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
+                         "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
+                                    else "FAO-56 Eq. 11/14"),
+                         "references": hum.FAO56_REFERENCE}
+            out = odir / sibling(src, "vpd").name
+            vpd.to_dataset().to_netcdf(out)
+            print(f"derived VPD ({side}, {y}): {out}")
+    return nn_dir, ref_dir
+
+
+def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
+    """One figure per metric with one panel per evaluated variable (the main
+    variable and the derived vpd), sharing vmin/vmax and a discretised
+    colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
+    from matplotlib.colors import BoundaryNorm
+    ylab = f"{years[0]}-{years[-1]}"
+    entries = [(main_var, out_dir / f"{main_tag}_maps.nc")]
+    vpd_maps = sorted(vpd_dir.glob("vpd_*_maps.nc"))
+    if vpd_maps:
+        entries.append(("vpd", vpd_maps[0]))
+    if len(entries) < 2:
+        print("combined figures: only one variable evaluated, skipped")
+        return
+    ds = {}
+    for name, path in entries:
+        if path.is_file():
+            ds[name] = xr.open_dataset(path)
+    if len(ds) < 2:
+        print("combined figures: maps files missing, skipped")
+        return
+    keys = [k for k in ("fraction_gap_closed", "r2", "correlation", "rmse",
+                        "bias", "variance_ratio")
+            if all(k in d for d in ds.values())]
+    levels = int(getattr(args, "cbar_levels", 0) or 0)
+    for key in keys:
+        das = {name: d[key] for name, d in ds.items()}
+        vals = np.concatenate([da.values.ravel() for da in das.values()])
+        vals = vals[np.isfinite(vals)]
+        if not vals.size:
+            continue
+        lo, hi = float(vals.min()), float(vals.max())
+        if key == "bias":
+            m = float(np.nanmax(np.abs(vals)))
+            lo, hi = -m, m
+        if lo == hi:
+            pad = abs(lo) * 0.05 or 0.5
+            lo, hi = lo - pad, hi + pad
+        cmap = "RdBu_r" if key in ("bias", "correlation") else "viridis"
+        if levels > 1:
+            bounds = np.linspace(lo, hi, levels + 1)
+            base = matplotlib.colormaps[cmap]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap(cmap, levels))
+            norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+            cbar_kw = {"ticks": bounds}
+        else:
+            cmap_obj, norm = cmap, None
+            cbar_kw = {}
+        fig, axes = plt.subplots(1, len(das), figsize=(6.5 * len(das), 5),
+                                 squeeze=False)
+        for ax, (name, da) in zip(axes[0], das.items()):
+            if norm is not None:
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": key, **cbar_kw})
+            else:
+                da.plot(ax=ax, cmap=cmap_obj, vmin=lo, vmax=hi,
+                        cbar_kwargs={"label": key})
+            ax.set_title(f"{name}, {ylab}")
+        fig.suptitle(f"{key} per grid cell, {ylab}")
+        fig.text(0.99, 0.005, metric_note(key), ha="right", va="bottom",
+                 fontsize=7.5, style="italic", color="0.35")
+        plt.tight_layout(rect=(0, 0.03, 1, 0.95))
+        out = out_dir / f"combined_{key}_{'_vs_'.join(ds)}.png"
+        fig.savefig(out, dpi=150)
+        plt.close(fig)
+        print(f"Combined figure written to {out}")
+    for d in ds.values():
+        d.close()
 
 
 # ------------------------------------------------------------------
@@ -743,6 +926,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-skill-check", action="store_true",
                    help="Disable the skill threshold pass/fail check "
                         "(--skill-thresholds)")
+    p.add_argument("--derive-vpd", choices=("0", "1", "auto"), default="0",
+                   help="Also derive VPD (FAO-56, kPa) from the run's "
+                        "temperature (t2max+t2min, else t2m) and dewpoint files "
+                        "and evaluate it as the additional variable 'vpd' into "
+                        "<output-dir>/vpd (own stats/maps; FGC vs the climatology "
+                        "baseline): 1 = require all ingredient files, "
+                        "'auto' = skip when any is missing, 0 (default) = off. "
+                        "Afterwards, combined figures with one panel per variable "
+                        "(main variable and vpd) are written to "
+                        "<output-dir>/combined_<metric>_*.png")
     return p.parse_args()
 
 
@@ -4625,6 +4818,50 @@ def main() -> None:
                 plt.close(fig)
         print(f"All figures written. Combined PDF: {pdf_path} "
               f"({len(pngs)} figures, {n_pages} pages)")
+
+    # ---- optionally derive VPD from the temperature/dewpoint files and
+    # evaluate it as an additional variable, then draw combined figures -----
+    if str(args.derive_vpd) in ("1", "auto") and hum is not None:
+        try:
+            vpd_nn_dir, vpd_ref_dir = derive_vpd(var, files, out_dir)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            if str(args.derive_vpd) == "1":
+                raise SystemExit(f"--derive-vpd: {exc}")
+            print(f"--derive-vpd auto: skipped ({exc})")
+        else:
+            vpd_eval_dir = out_dir / "vpd"
+            cmd = [sys.executable, os.path.abspath(__file__),
+                   "--path-original", str(vpd_ref_dir),
+                   "--path-nn", str(vpd_nn_dir),
+                   "--var", "vpd",
+                   "--year-min", str(years[0]), "--year-max", str(years[-1]),
+                   "--output-dir", str(vpd_eval_dir)]
+            for flag in ("seasonal", "deseasonalize", "no_point_stats",
+                         "no_skill_check"):
+                if getattr(args, flag):
+                    cmd.append("--" + flag.replace("_", "-"))
+            for flag in ("nn_suffix", "map_thresholds", "map_threshold_mode",
+                         "threshold_colors", "cbar_levels", "roc_quantiles",
+                         "pct_bias_quantiles", "pct_bias_norm",
+                         "rocss_quantiles", "fgc_error", "fgc_aggregate",
+                         "fgc_min_gap", "paper_metrics", "paper_percentiles",
+                         "annual_indices", "figures_pdf", "skill_thresholds",
+                         "map_zoom", "map_aspect", "quantiles", "scale",
+                         "wet_threshold", "point_name", "point_lat",
+                         "point_lon", "point_radius_km", "mask_file"):
+                val = getattr(args, flag)
+                if val is not None and val != "":
+                    cmd += ["--" + flag.replace("_", "-"), str(val)]
+            print("Evaluating derived VPD:\n  " + " ".join(cmd))
+            rc = subprocess.run(cmd).returncode
+            if rc != 0:
+                msg = f"derived-VPD evaluation failed (exit {rc})"
+                if str(args.derive_vpd) == "1":
+                    raise SystemExit(msg)
+                print(f"WARNING: {msg}")
+            else:
+                combined_metric_figures(out_dir, var, tag,
+                                        vpd_eval_dir, years, args)
 
 
 def run_climate_mode(argv) -> None:
