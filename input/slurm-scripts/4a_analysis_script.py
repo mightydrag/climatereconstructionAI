@@ -146,6 +146,10 @@ FRACTION OF GAP CLOSED:
   bias and variances over all years, then one ratio). Pooled NN values are
   taken on the points where the coarse input exists. Distribution metrics
   (var ratio, p98, EMD) are best judged on --nn-suffix sample.
+  The exact FGC baseline is recorded: printed at startup and written to the
+  stats-file header -- the per-year coarse input files used (or the
+  coarse-grid files + --coarse-centers when the baseline is their bilinear
+  interpolation), or the climatology fallback when no coarse files exist.
 
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
@@ -153,6 +157,8 @@ THRESHOLD (BINARY) MAPS:
   compares |value|) instead of a continuous colour scale. Keys are the
   figure names (see --map-thresholds help). --map-threshold-mode both
   keeps the continuous map and writes the binary one as *_thr.png.
+  --cbar-levels N (default 11) discretises every map colour bar into N
+  levels instead of a continuous gradient (0/1 = continuous).
 
 SKILL THRESHOLDS (--skill-thresholds, on by default):
   after the pooled scalar metrics, pass/fail rules are evaluated for the
@@ -684,6 +690,11 @@ def parse_args() -> argparse.Namespace:
                         "'both': keep the continuous map and add *_thr.png")
     p.add_argument("--threshold-colors", default="#4393c3,#d6604d",
                    help="Two colours 'below,above' for the threshold maps")
+    p.add_argument("--cbar-levels", type=int, default=11,
+                   help="Discretise the map colour bars into this many "
+                        "levels (BoundaryNorm over the map's vmin..vmax, or "
+                        "its data range when unset; default 11). 0 or 1 "
+                        "keeps the continuous colour bar")
     # --- Wang & Tian (2024) paper-comparable metrics ---------------------
     p.add_argument("--paper-metrics", default="1",
                    help="1 (default): also compute KGE, KSS, percentile-binned "
@@ -2531,6 +2542,24 @@ def main() -> None:
               + (f" coarse='{args.file_pattern_coarse}'" if coarse_files else "")
               + (f" coarse-grid='{args.file_pattern_coarse_grid}'"
                  if coarse_grid_files else ""))
+    # which files define the gap for the fraction of gap closed
+    if bilinear_coarse:
+        print(f"FGC baseline: bilinear interpolation of the coarse-GRID files "
+              f"onto the target grid (cell centers from {args.coarse_centers}):")
+        for y in years:
+            if y in coarse_grid_files:
+                print(f"  {y}: {coarse_grid_files[y]}")
+    elif coarse_files:
+        print(f"FGC baseline: coarse input files on the target grid "
+              f"(--file-pattern-coarse '{args.file_pattern_coarse}'"
+              + (f", --coarse-template '{args.coarse_template}'"
+                 if args.coarse_template else "") + "):")
+        for y in years:
+            if y in coarse_files:
+                print(f"  {y}: {coarse_files[y]}")
+    else:
+        print("FGC baseline: climatology fallback (no coarse input files) -> "
+              "fraction of gap closed vs the no-skill climatology baseline")
 
     # ---- sanity checks & auto-detection (fail fast, clear messages) ----
     check_files([f for pair in files.values() for f in pair]
@@ -3732,6 +3761,18 @@ def main() -> None:
         f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
+        if bilinear_coarse:
+            f.write("FGC baseline: bilinear interpolation of the coarse-grid "
+                    f"files onto the target grid (centers {args.coarse_centers})\n")
+            for y in sorted(coarse_grid_files):
+                f.write(f"  coarse-grid {y}: {coarse_grid_files[y]}\n")
+        elif coarse_files:
+            f.write(f"FGC baseline: coarse input files on the target grid "
+                    f"(pattern '{args.file_pattern_coarse}')\n")
+            for y in sorted(coarse_files):
+                f.write(f"  coarse {y}: {coarse_files[y]}\n")
+        else:
+            f.write("FGC baseline: climatology (no coarse input files)\n")
         f.write(f"quantiles:      {args.quantiles}\n")
         f.write(f"map scale:      {args.scale}\n")
         f.write(f"deseasonalized: {deseasonalize}\n\n")
@@ -3930,8 +3971,28 @@ def main() -> None:
         below / at-or-above the --map-thresholds value for `key`.
         Returns the title suffix (share of cells above) or ''."""
         if not binary:
-            da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-                    cbar_kwargs={"label": unit_label})
+            levels = int(getattr(args, "cbar_levels", 0) or 0)
+            if levels > 1:
+                vals = da.values.ravel()
+                vals = vals[np.isfinite(vals)]
+                lo = float(vmin) if vmin is not None else float(np.nanmin(vals))
+                hi = float(vmax) if vmax is not None else float(np.nanmax(vals))
+                if not (np.isfinite(lo) and np.isfinite(hi)):
+                    lo, hi = 0.0, 1.0
+                if lo == hi:
+                    pad = abs(lo) * 0.05 or 0.5
+                    lo, hi = lo - pad, hi + pad
+                bounds = np.linspace(lo, hi, levels + 1)
+                base = (matplotlib.colormaps[cmap] if isinstance(cmap, str)
+                        else cmap)
+                cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                            else plt.get_cmap(cmap, levels))
+                norm = BoundaryNorm(bounds, ncolors=levels, extend="both")
+                da.plot(ax=ax, cmap=cmap_obj, norm=norm,
+                        cbar_kwargs={"label": unit_label, "ticks": bounds})
+            else:
+                da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+                        cbar_kwargs={"label": unit_label})
             extra = ""
         else:
             thr, use_abs = map_thresholds[key]
@@ -4236,7 +4297,18 @@ def main() -> None:
                 stds.append(np.nan)
         mat = np.array(means, dtype="float64")[None, :]
         fig, ax = plt.subplots(figsize=(max(7, 1.7 * len(labels)), 2.8))
-        im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        levels = int(getattr(args, "cbar_levels", 0) or 0)
+        if levels > 1:
+            bounds = np.linspace(-1, 1, levels + 1)
+            base = matplotlib.colormaps["RdBu_r"]
+            cmap_obj = (base.resampled(levels) if hasattr(base, "resampled")
+                        else plt.get_cmap("RdBu_r", levels))
+            im = ax.imshow(mat, cmap=cmap_obj,
+                           norm=BoundaryNorm(bounds, ncolors=levels,
+                                             extend="both"),
+                           aspect="auto")
+        else:
+            im = ax.imshow(mat, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
         ax.set_yticks([0])
