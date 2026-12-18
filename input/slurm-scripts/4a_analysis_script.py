@@ -169,6 +169,33 @@ FRACTION OF GAP CLOSED:
   '{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}_{reg}_2deg.nc'
   -> era5_dm_pr_2025_remapcon_ger32_2deg.nc for tp.
 
+FRACTION OF GAP CLOSED ON TAIL EVENTS (--fgc-tail):
+  The FGC above averages over ALL days, so it is dominated by ordinary days.
+  --fgc-tail restricts it to the days of an event, e.g. droughts:
+    --fgc-tail le:0.1          rzwc: days with ref <= the cell's p10
+    --fgc-tail ge:0.9,ge:0.95  vpd: days with ref >= the cell's p90 / p95
+    --fgc-tail lt:abs:1        tp: dry days, ref < 1 (FILE units, e.g. mm/day)
+  Each token is OP:THRESHOLD, OP in lt/le/gt/ge. A plain number in (0, 1) is
+  a quantile of the reference, taken PER GRID CELL over all evaluated years
+  (an extra pre-pass over the reference files); 'abs:<value>' is a fixed
+  threshold in file units. Use le/ge (not lt/gt) for quantiles of
+  precipitation: its low quantiles are often exactly 0.
+  Two FGC maps per token, always ratio-of-sums over all years (the errors are
+  only summed on the event days, with the --fgc-error measure):
+    obs: days where the REFERENCE is in the tail -- "how well does the NN get
+         the observed events right compared with the baseline";
+    any: days where the reference, the NN OR the baseline is in the tail
+         (same threshold) -- also penalises false alarms. Conditioning on
+         the observed events alone rewards a model that predicts the tail
+         too often (the forecaster's dilemma), so read both.
+  Cells with fewer than --fgc-tail-min-days event days (summed over the
+  years) are NaN. Results: rows 'MAE <op> <thr>' / '... any' in the per-metric
+  FGC table and heatmap (pooled = ratio of the error sums over all cells and
+  days), maps fraction_gap_closed_tail_<key>[_any] and tail_<key>_days in the
+  maps file, and one map + histogram figure per token and conditioning.
+  --fgc-tail-vpd passes its own spec to the --derive-vpd evaluation (e.g.
+  ge:0.9 there while the main variable uses another).
+
 MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
   levels instead of a continuous gradient (0/1 = continuous).
@@ -934,6 +961,20 @@ def parse_args() -> argparse.Namespace:
                    help="Error measure of the fraction of gap closed: "
                         "1 - E_NN / E_baseline with E = MAE (default) or MSE "
                         "(MSE matches the training loss)")
+    p.add_argument("--fgc-tail", default="",
+                   help="Fraction of gap closed restricted to tail-event days, "
+                        "comma-separated OP:THR tokens, OP in lt/le/gt/ge; THR "
+                        "a quantile in (0,1) of the reference per grid cell "
+                        "(over all years) or 'abs:<value>' in file units. E.g. "
+                        "'le:0.1' (low rzwc), 'ge:0.9' (high vpd), 'lt:abs:1' "
+                        "(tp dry days). Default off; see FRACTION OF GAP "
+                        "CLOSED ON TAIL EVENTS")
+    p.add_argument("--fgc-tail-min-days", type=int, default=10,
+                   help="Minimum number of event days of a grid cell (over all "
+                        "years) for its tail FGC; fewer -> NaN. Default 10")
+    p.add_argument("--fgc-tail-vpd", default="",
+                   help="--fgc-tail spec for the derived VPD evaluation "
+                        "(--derive-vpd); default off")
     p.add_argument("--fgc-min-gap", type=float, default=0.05,
                    help="Per-metric fraction of gap closed: only where the "
                         "coarse input has a real gap -- |bias| and |delta p98| "
@@ -2498,6 +2539,89 @@ def fgc_err(x, kind):
     return x ** 2 if kind == "mse" else np.abs(x)
 
 
+TAIL_OPS = ("lt", "le", "gt", "ge")
+
+
+def parse_fgc_tail(spec):
+    """Parse --fgc-tail ('le:0.1,ge:0.9,lt:abs:1') into a list of dicts with
+    op, q (quantile or None), value (fixed threshold or None), key (file-safe
+    name) and label (for tables and titles)."""
+    out = []
+    for tok in str(spec or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        parts = tok.split(":")
+        op = parts[0].strip().lower()
+        if op not in TAIL_OPS or len(parts) not in (2, 3) \
+                or (len(parts) == 3 and parts[1].strip().lower() != "abs"):
+            raise ValueError(f"--fgc-tail: cannot parse {tok!r}; expected "
+                             "OP:QUANTILE or OP:abs:VALUE with OP in "
+                             f"{'/'.join(TAIL_OPS)}, e.g. le:0.1 or lt:abs:1")
+        sym = {"lt": "<", "le": "<=", "gt": ">", "ge": ">="}[op]
+        if len(parts) == 3:
+            v = float(parts[2])
+            out.append({"op": op, "q": None, "value": v,
+                        "key": f"{op}_abs{v:g}".replace("-", "m"),
+                        "label": f"{sym} {v:g}"})
+        else:
+            q = float(parts[1])
+            if not 0 < q < 1:
+                raise ValueError(f"--fgc-tail: quantile {q} in {tok!r} must lie "
+                                 "in (0, 1); use OP:abs:VALUE for a fixed "
+                                 "threshold")
+            out.append({"op": op, "q": q, "value": None,
+                        "key": f"{op}_{qlabel(q)}",
+                        "label": f"{sym} {qlabel(q)}"})
+    return out
+
+
+def tail_event(da, thr, op):
+    """Boolean tail-event field: da OP thr (thr scalar or per-cell map);
+    NaN is never an event."""
+    if op == "lt":
+        return da < thr
+    if op == "le":
+        return da <= thr
+    if op == "gt":
+        return da > thr
+    return da >= thr
+
+
+def tail_thresholds(specs, years, files, chunks, var_file, var_file_nn,
+                    keep_mask, rename_nn):
+    """Per-cell thresholds of the --fgc-tail specs: reference quantiles over
+    ALL evaluated years (one extra pass over the reference files), fixed
+    values as floats. Returns one threshold per spec."""
+    qs = sorted({s["q"] for s in specs if s["q"] is not None})
+    qmap = {}
+    if qs:
+        print(f"--- --fgc-tail pre-pass: per-cell reference quantiles {qs} over "
+              f"{len(years)} years ---")
+        refs = [load_pair(str(files[y][0]), str(files[y][1]), chunks, var_file,
+                          var_file_nn=var_file_nn, keep_mask=keep_mask,
+                          rename_nn=rename_nn)[1] for y in years]
+        ref_all = xr.concat(refs, dim="time")
+        lat_n, lon_n = detect_spatial_names(ref_all)
+        ref_all = ref_all.chunk({"time": -1, lat_n: 40, lon_n: 40})
+        qda = ref_all.quantile(qs, dim="time", skipna=True).compute()
+        for q in qs:
+            qmap[q] = qda.sel(quantile=q, drop=True)
+    thr = []
+    for s in specs:
+        if s["q"] is None:
+            thr.append(float(s["value"]))
+        else:
+            m = qmap[s["q"]]
+            thr.append(m)
+            vals = m.values[np.isfinite(m.values)]
+            if vals.size:
+                print(f"  {s['label']}: per-cell threshold median "
+                      f"{float(np.median(vals)):.4g}, range "
+                      f"{float(vals.min()):.4g} .. {float(vals.max()):.4g}")
+    return thr
+
+
 def qlabel(q):
     """0.02 -> 'p02', 0.5 -> 'p50', 0.995 -> 'p99.5'."""
     v = q * 100
@@ -3214,6 +3338,14 @@ def main() -> None:
     # per-season moment sums (--seasonal), accumulated over the years
     seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
 
+    # ---- --fgc-tail: per-cell event thresholds (pre-pass) --------------
+    tail_specs = parse_fgc_tail(args.fgc_tail)
+    tail_thr = (tail_thresholds(tail_specs, years, files, chunks, var_file,
+                                var_file_nn, keep_mask, args.rename_nn)
+                if tail_specs else [])
+    # multi-year sums per (spec index, conditioning): num, den, cnt
+    tail_acc = {}
+
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
         print(f"--- year {year} (pass 1) ---")
@@ -3267,6 +3399,22 @@ def main() -> None:
         fgc_num_y = fgc_err(err.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_den_y = fgc_err(gap_e.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_y = xr.where(fgc_den_y > 1e-12, 1 - fgc_num_y / fgc_den_y, np.nan)
+        # --fgc-tail: the same error sums, restricted to the event days
+        # (obs: reference in the tail; any: reference, NN or baseline)
+        tail_members = {}
+        if tail_specs:
+            base_field = coarse if coarse is not None else ref.mean("time")
+            for i, (spec, thr_i) in enumerate(zip(tail_specs, tail_thr)):
+                ev_obs = tail_event(ref, thr_i, spec["op"])
+                ev_any = (ev_obs | tail_event(nn, thr_i, spec["op"])
+                          | tail_event(base_field, thr_i, spec["op"]))
+                for cond, ev in (("obs", ev_obs), ("any", ev_any)):
+                    ok_t = fgc_ok & ev
+                    tail_members[f"tail{i}_{cond}_num"] = fgc_err(
+                        err.where(ok_t), args.fgc_error).sum("time")
+                    tail_members[f"tail{i}_{cond}_den"] = fgc_err(
+                        gap_e.where(ok_t), args.fgc_error).sum("time")
+                    tail_members[f"tail{i}_{cond}_cnt"] = ok_t.sum("time")
         # FGC for the bias (delta mean) and the variance ratio, per grid cell;
         # without a coarse input these stay NaN (no meaningful gap baseline)
         # The coarse input is often close to the ideal value of these metrics
@@ -3373,6 +3521,7 @@ def main() -> None:
             "fgc": fgc_y,
             "fgc_num": fgc_num_y,
             "fgc_den": fgc_den_y,
+            **tail_members,
             "fgc_bias": fgc_bias_y,
             "fgc_vr": fgc_vr_y,
             # moment sums as flat variables (a Dataset cannot hold a dict)
@@ -3494,6 +3643,9 @@ def main() -> None:
         fgc_maps.append(stats["fgc"])
         fgc_num_maps.append(stats["fgc_num"])
         fgc_den_maps.append(stats["fgc_den"])
+        for k in tail_members:
+            v = stats[k].astype("float64")
+            tail_acc[k] = v if k not in tail_acc else tail_acc[k] + v
         fgc_bias_maps.append(stats["fgc_bias"])
         fgc_vr_maps.append(stats["fgc_vr"])
         if fgc_mom_y is not None:
@@ -3578,6 +3730,19 @@ def main() -> None:
     r2_map = corr_map ** 2
     var_ratio_map = mean_over_years(var_ratio_maps)
     fgc_map = fgc_over_years(fgc_maps, fgc_num_maps, fgc_den_maps)
+    # --fgc-tail: per-cell maps (ratio-of-sums over all years) and pooled
+    # values (ratio of the sums over all cells and days)
+    tail_results = []  # (spec, cond, map, pooled, event-days map)
+    for i, spec in enumerate(tail_specs):
+        for cond in ("obs", "any"):
+            num = tail_acc[f"tail{i}_{cond}_num"]
+            den = tail_acc[f"tail{i}_{cond}_den"]
+            cnt = tail_acc[f"tail{i}_{cond}_cnt"]
+            ok_c = (cnt >= args.fgc_tail_min_days) & (den > 1e-12)
+            tmap = xr.where(ok_c, 1 - num / den, np.nan)
+            d_sum = float(den.sum())
+            pooled = 1 - float(num.sum()) / d_sum if d_sum > 1e-12 else np.nan
+            tail_results.append((spec, cond, tmap, pooled, cnt))
     if args.fgc_aggregate == "mean-of-ratios" or not fgc_mom_maps:
         fgc_bias_map = mean_over_years(fgc_bias_maps)
         fgc_vr_map = mean_over_years(fgc_vr_maps)
@@ -3924,6 +4089,18 @@ def main() -> None:
               "construction):")
         for label, pooled, _, _ in fgc_rows:
             print(f"  {label:<12s} {pooled:.4f}")
+
+    if tail_results:
+        e_lbl = args.fgc_error.upper()
+        print(f"Fraction of gap closed on tail-event days (--fgc-tail, {e_lbl}; "
+              "obs = reference in the tail, any = reference, NN or baseline):")
+        for spec, cond, tmap, pooled, cnt in tail_results:
+            label = f"{e_lbl} {spec['label']}" + (" any" if cond == "any" else "")
+            fgc_rows.append((label, pooled, tmap, None))
+            n_ev = float(cnt.sum())
+            n_cells = int(np.isfinite(tmap.values).sum())
+            print(f"  {label:<18s} {pooled:.4f}  ({n_ev:.0f} event cell-days, "
+                  f"{n_cells} cells >= {args.fgc_tail_min_days} days)")
 
     # VALUE-style pooled scalars (on the pooled QQ samples)
     sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr,
@@ -4275,6 +4452,10 @@ def main() -> None:
         "fraction_gap_closed": fgc_map,
         "fraction_gap_closed_bias": fgc_bias_map,
         "fraction_gap_closed_varratio": fgc_vr_map,
+        **{f"fraction_gap_closed_tail_{sp['key']}" + ("_any" if c == "any" else ""): m
+           for sp, c, m, _, _ in tail_results},
+        **{f"tail_{sp['key']}_days": n
+           for sp, c, _, _, n in tail_results if c == "obs"},
         **{f"error_q{int(q * 100):02d}": q_maps_mean[q] for q in error_quantiles},
         "spearman": spearman_map,
         **({"kge": kge_map} if kge_map is not None else {}),
@@ -4838,6 +5019,13 @@ def main() -> None:
                  "Fraction of gap closed", "Fraction of gap closed",
                  "fraction_gap_closed",
                  f"Fraction of gap closed per grid cell, {ylab}")
+    for spec, cond, tmap, pooled, _ in tail_results:
+        map_and_hist(tmap, "RdBu_r", -1, 1,
+                     "Fraction of gap closed", "Fraction of gap closed",
+                     f"fraction_gap_closed_tail_{spec['key']}"
+                     + ("_any" if cond == "any" else ""),
+                     f"FGC on tail days, {spec['label']} ({cond}), "
+                     f"pooled {pooled:.3f}")
     if deseasonalize:
         map_and_hist(var_ratio_anom_map, "RdBu_r", 1 - dev, 1 + dev,
                      "Variance ratio (anomalies)", "Variance ratio (NN/ref, deseasonalized)",
@@ -5233,6 +5421,9 @@ def main() -> None:
                 val = getattr(args, flag)
                 if val is not None and val != "":
                     cmd += ["--" + flag.replace("_", "-"), str(val)]
+            if args.fgc_tail_vpd:
+                cmd += ["--fgc-tail", args.fgc_tail_vpd,
+                        "--fgc-tail-min-days", str(args.fgc_tail_min_days)]
             print("Evaluating derived VPD:\n  " + " ".join(cmd))
             rc = subprocess.run(cmd).returncode
             if rc != 0:
