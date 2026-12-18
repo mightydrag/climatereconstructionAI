@@ -609,7 +609,8 @@ def discrete_cmap_norm(cmap, lo, hi, levels, vals):
     return cmap_obj, BoundaryNorm(bounds, ncolors=ncolors, extend=extend), bounds
 
 
-def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
+def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args,
+                            fgc_base="coarse input"):
     """One figure per metric with one panel per evaluated variable (the main
     variable and the derived vpd), sharing vmin/vmax and a discretised
     colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
@@ -662,7 +663,7 @@ def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
                 da.plot(ax=ax, cmap=cmap_obj, vmin=lo, vmax=hi,
                         cbar_kwargs={"label": key})
             ax.set_title(f"{name}, {ylab}")
-        fig.suptitle(f"{key} per grid cell, {ylab}")
+        fig.suptitle(f"{key} per grid cell, {ylab} (FGC ref: {fgc_base})")
         fig.text(0.99, 0.005, metric_note(key), ha="right", va="bottom",
                  fontsize=7.5, style="italic", color="0.35")
         plt.tight_layout(rect=(0, 0.03, 1, 0.95))
@@ -4529,7 +4530,8 @@ def main() -> None:
     # metadata line shown in the title of EVERY figure:
     # variable, unit, time span and config name
     meta_line = (f"{var} ({var_file})" + (f" [{unit}]" if unit else "")
-                 + f", {ylab}, config: {config_name or 'manual mode'}")
+                 + f", {ylab}, config: {config_name or 'manual mode'}"
+                 + f", FGC ref: {fgc_base}")
 
     def with_meta(title):
         return f"{title}\n{meta_line}"
@@ -5199,7 +5201,8 @@ def main() -> None:
                 print(f"WARNING: {msg}")
             else:
                 combined_metric_figures(out_dir, var, tag,
-                                        vpd_eval_dir, years, args)
+                                        vpd_eval_dir, years, args,
+                                        fgc_base=fgc_base)
 
 
 def run_climate_mode(argv) -> None:
