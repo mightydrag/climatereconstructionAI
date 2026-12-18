@@ -517,7 +517,18 @@ def _apply(args, run):
         if not args.overwrite and all(os.path.exists(f) for f in targets.values()):
             print("  skip (exists) {}".format(member))
             continue
-        sim = {v: open_var(files[v][member], v, None, args.time_floor) for v in names}
+        try:
+            sim = {v: open_var(files[v][member], v, None, args.time_floor)
+                   for v in names}
+        except Exception as exc:
+            raise RuntimeError(
+                "error while reading the input files of member {}:\n  {}\n"
+                "({}: {})".format(
+                    member,
+                    "\n  ".join("{}".format(", ".join(files[v][member]))
+                                for v in names),
+                    type(exc).__name__, exc)
+            ) from exc
         first = sim[names[0]]
         time = to_datetime_index(first)
         same_grid(first, calib["ref"].isel(variable=0), member)
