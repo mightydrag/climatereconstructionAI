@@ -4591,8 +4591,29 @@ def main() -> None:
     def map_and_hist(da, cmap, vmin, vmax, xlabel, unit_label, fname, title,
                      mean_line=True, extra_vlines=(), hist_title=None,
                      hist_range=None, zero_line=0.0):
+        # size the map panel to the map's own aspect (after the 1/cos(lat)
+        # y-stretch set in draw_map): a fixed 2:1 panel leaves large blank
+        # margins beside a tall mid-latitude map
+        fig_h, hist_w, map_w = 5.0, 3.4, 6.0
+        if args.map_zoom == "valid" and da.notnull().any():
+            lat_name, lon_name = detect_spatial_names(da)
+            lat_any = da.notnull().any(dim=lon_name).values
+            lon_any = da.notnull().any(dim=lat_name).values
+            if lat_any.any() and lon_any.any():
+                lat_sel = da[lat_name].values[lat_any]
+                lon_sel = da[lon_name].values[lon_any]
+                if args.map_aspect == "auto":
+                    asp = 1.0 / np.cos(np.radians(float(np.mean(lat_sel))))
+                elif args.map_aspect == "equal":
+                    asp = 1.0
+                else:
+                    asp = float(args.map_aspect)
+                dlat = max(float(lat_sel.max() - lat_sel.min()), 0.5) * 1.04
+                dlon = max(float(lon_sel.max() - lon_sel.min()), 0.5) * 1.04
+                map_w = max(3.0, (dlat * asp / dlon) * (fig_h - 1.3))
         fig, (ax_map, ax_hist) = plt.subplots(
-            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
+            1, 2, figsize=(map_w + hist_w, fig_h),
+            gridspec_kw={"width_ratios": [map_w, hist_w]}
         )
         draw_map(ax_map, da, cmap, vmin, vmax, unit_label)
         ax_map.set_title(with_meta(title))
