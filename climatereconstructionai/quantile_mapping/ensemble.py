@@ -274,10 +274,16 @@ def open_var(files, var, years=None, time_floor=None):
     """Lazily open one member (or the reference) as (time, lat, lon)."""
     import xarray as xr
 
-    ds = xr.open_mfdataset(files, combine="by_coords")
+    try:
+        ds = xr.open_mfdataset(files, combine="by_coords")
+    except Exception as exc:
+        raise RuntimeError(
+            "cannot read input file(s):\n  {}\n({}: {})".format(
+                "\n  ".join(files), type(exc).__name__, exc)
+        ) from exc
     if var not in ds:
-        raise KeyError("Variable {!r} not in {} (has {})".format(
-            var, files[0], list(ds.data_vars)))
+        raise KeyError("Variable {!r} not in input file(s):\n  {}\n(has {})".format(
+            var, "\n  ".join(files), list(ds.data_vars)))
     da = ds[var]
     da = da.assign_coords(time=to_datetime_index(da, time_floor))
     if years is not None:
@@ -527,10 +533,16 @@ def cmd_apply(args):
             if os.path.exists(out) and not args.overwrite:
                 print("  skip (exists) {}".format(out))
                 continue
-            if windowed:
-                apply_windowed(f, out, args.qdm, [var])
-            else:
-                apply_qdm_to_netcdf(f, out, args.qdm, data_types=[var])
+            try:
+                if windowed:
+                    apply_windowed(f, out, args.qdm, [var])
+                else:
+                    apply_qdm_to_netcdf(f, out, args.qdm, data_types=[var])
+            except Exception as exc:
+                raise RuntimeError(
+                    "error while correcting input file:\n  {}\n"
+                    "({}: {})".format(f, type(exc).__name__, exc)
+                ) from exc
             print("  {} -> {}".format(os.path.basename(f), out))
 
 

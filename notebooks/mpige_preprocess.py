@@ -425,7 +425,8 @@ def main(argv=None):
                                 args.cdo_threads, args.settime)
                 jobs.append(dict(label=(exp, mem, key), cmds=[cmd],
                                  outputs=[(tmp, out_file)], cleanup=[],
-                                 sample=(files[0], spec["mpi"])))
+                                 sample=(files[0], spec["mpi"]),
+                                 inputs=list(files)))
         for (mpi_var, table), keys_g in multi.items():
             spec0 = VARIABLES[keys_g[0]]
             for mem in members:
@@ -472,7 +473,8 @@ def main(argv=None):
                 jobs.append(dict(label=(exp, mem, "+".join(keys_g)), cmds=cmds,
                                  outputs=[(tmp, out_file) for _, out_file, tmp in outs],
                                  cleanup=[comb],
-                                 sample=(files[0], mpi_var)))
+                                 sample=(files[0], mpi_var),
+                                 inputs=list(files)))
 
     # ---- rolling and lagged variables: continuous series per member and chain ----
     rolling = [k for k in keys if k in CHAINED]
@@ -538,7 +540,8 @@ def main(argv=None):
                 jobs.append(dict(label=("lag" if key in LAGGED else "rolling", mem, key),
                                  cmds=cmds, outputs=outputs,
                                  cleanup=[cont, cont + ".raw"],
-                                 sample=(files[0], base["mpi"])))
+                                 sample=(files[0], base["mpi"]),
+                                 inputs=list(files)))
 
     # ---- remapping target and weights (once) ----
     if jobs:
@@ -607,11 +610,12 @@ def main(argv=None):
                 print("[{}/{}] {} {} {} {}".format(i, len(jobs), status, *job["label"]),
                       flush=True)
                 if rc:
-                    # the reason and the command right away, to rerun it by hand
-                    print("    exit code {}{}\n    {}\n    cmd: {}".format(
+                    # the reason, the command and the input files right away
+                    print("    exit code {}{}\n    {}\n    cmd: {}\n    input: {}".format(
                         rc, " (killed, e.g. out of memory)" if rc == -9 else "",
                         "\n    ".join(log.strip().splitlines()) or "no cdo message",
-                        show(failed_cmd)), flush=True)
+                        show(failed_cmd), "\n         ".join(job.get("inputs", []))),
+                        flush=True)
                     failed.append((job, log, failed_cmd))
 
     # ---- report ----
@@ -620,8 +624,9 @@ def main(argv=None):
     for m in missing:
         print("MISSING: " + m)
     for job, log, failed_cmd in failed:
-        print("FAILED: {} {} {}\n  cmd: {}\n{}".format(
-            *job["label"], show(failed_cmd) if failed_cmd else "<unknown>", log))
+        print("FAILED: {} {} {}\n  input: {}\n  cmd: {}\n{}".format(
+            *job["label"], "\n         ".join(job.get("inputs", [])),
+            show(failed_cmd) if failed_cmd else "<unknown>", log))
 
     print("\n" + fit_hint(keys))
     return 1 if failed else 0
