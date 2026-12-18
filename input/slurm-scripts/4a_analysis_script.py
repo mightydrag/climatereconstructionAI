@@ -20,8 +20,9 @@ Two input modes:
                                of gap closed. With --coarse-centers <txt> (cell
                                centers, one 'lon lat' per line) and
                                --coarse-file-template, the gap baseline is instead
-                               the BILINEAR interpolation of the coarse-grid
-                               field onto the target grid
+                               the coarse-grid field interpolated onto the target
+                               grid (--coarse-interp: nearest = closest cell,
+                               default; linear = bilinear)
       - years                <- --start-year/--end-year (CLI --year-min/--year-max
                                override)
       - cell mask            <- --steady-mask-file (template), else
@@ -99,8 +100,9 @@ see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
 DISTRIBUTION MATCHING:
   variance ratio (var NN / var ref) and fraction of gap closed
   (1 - MAE(NN, ref) / MAE(coarse input, ref), per grid cell and pooled;
-  with --coarse-centers the coarse input is first bilinearly interpolated
-  from the coarse grid (centers from the txt file) onto the target grid;
+  with --coarse-centers the coarse input is first interpolated
+  from the coarse grid (centers from the txt file, method --coarse-interp:
+  nearest = closest cell, default) onto the target grid;
   falls back to the no-skill climatology baseline when no coarse input
   files are given); ROC curves
   with AUC and Peirce skill score (PSS) for exceedance events at the
@@ -154,8 +156,9 @@ FRACTION OF GAP CLOSED:
   (var ratio, p98, EMD) are best judged on --nn-suffix sample.
   The exact FGC baseline is recorded: printed at startup and written to the
   stats-file header -- the per-year coarse input files used (or the
-  coarse-grid files + --coarse-centers when the baseline is their bilinear
-  interpolation), or the climatology fallback when no coarse files exist.
+  coarse-grid files + --coarse-centers when the baseline is their
+  interpolation onto the target grid, --coarse-interp), or the
+  climatology fallback when no coarse files exist.
   --fgc-baseline era5 (default; 'coarse' selects the CERRA coarse input)
   uses the ERA5 input fields as the gap baseline (--era5-template, default:
   the coarse template with 'cerra_dm_' -> 'era5_dm_'; falls back to the
@@ -826,11 +829,18 @@ def parse_args() -> argparse.Namespace:
                    help="Txt file with the coarse cell centers of the coarse input "
                         "field, one 'lon lat' pair (decimal degrees) per line; '#' "
                         "comments and blank lines ignored. OPTIONAL (default off): "
-                        "when given, the fraction of gap closed uses the BILINEAR "
-                        "interpolation of the coarse field onto the target grid "
-                        "(from these centers) as the gap baseline; when NOT given, "
-                        "the coarse input file on the target grid is used as-is, "
-                        "i.e. the coarse value at the same grid point as the NN")
+                        "when given, the fraction of gap closed uses the coarse "
+                        "field interpolated onto the target grid (from these "
+                        "centers, method --coarse-interp) as the gap baseline; "
+                        "when NOT given, the coarse input file on the target grid "
+                        "is used as-is, i.e. the coarse value at the same grid "
+                        "point as the NN")
+    p.add_argument("--coarse-interp", choices=("nearest", "linear"),
+                   default="nearest",
+                   help="How a coarse field on a different (e.g. 2 deg) grid is "
+                        "put onto the target grid for the FGC baseline: 'nearest' "
+                        "(default) = the value of the closest coarse cell; "
+                        "'linear' = bilinear interpolation")
     p.add_argument("--file-pattern-coarse-grid",
                    default="cerra_dm_{var}_{year}_{tag}_ger_2deg.nc",
                    help="[manual mode, with --coarse-centers] file name pattern of the "
@@ -1420,7 +1430,7 @@ def resolve_inputs(args):
             for y in files:
                 coarse_grid_files[y] = Path(template_file(cg_template, year=y))
             print(f"coarse grid : {len(coarse_grid_files)} years from {cg_template} "
-                  "(bilinear interpolation onto the target grid)")
+                  f"({args.coarse_interp} onto the target grid)")
 
         path_original = str(Path(ref_files[0]).parent)
 
@@ -1507,7 +1517,7 @@ def resolve_inputs(args):
                                                 args.file_pattern_coarse_grid,
                                                 args.var, y)
         print(f"coarse grid : {len(coarse_grid_files)} years, pattern "
-              f"'{args.file_pattern_coarse_grid}' (bilinear interpolation onto "
+              f"'{args.file_pattern_coarse_grid}' ({args.coarse_interp} onto "
               "the target grid)")
     return (args.var, args.path_original, args.path_nn, files, args.mask_file,
             None, coarse_files, coarse_grid_files)
@@ -1828,11 +1838,13 @@ def read_coarse_centers(path):
     return np.array(sorted(set(lons))), np.array(sorted(set(lats)))
 
 
-def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
+def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
+                interp="nearest"):
     """Open a coarse-input file (lowres values on a grid) and align it to the
     (already aligned) reference field: same time axis, same grid (a differing
-    coarse grid is bilinearly interpolated onto the reference grid), the
-    reference NaN pattern and the cell mask."""
+    coarse grid is interpolated onto the reference grid with method `interp`,
+    default nearest = closest coarse cell), the reference NaN pattern and the
+    cell mask."""
     coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     coarse = ensure_datetime_time(coarse, file_coarse)
     coarse = align_time_to_ref(coarse, ref, f"coarse input file\n  {file_coarse}")
@@ -1859,7 +1871,7 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
             coarse = coarse.rename(rename)
         coarse = coarse.sortby(r_lat).sortby(r_lon)
         coarse = coarse.interp({r_lat: ref[r_lat].values, r_lon: ref[r_lon].values},
-                               method="linear")
+                               method=interp)
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
@@ -1868,11 +1880,12 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None):
 
 
 def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
-                         keep_mask=None):
-    """Bilinearly interpolate a coarse-GRID input field onto the reference (HR)
-    grid. The coarse cell centers are taken from the txt file (clon/clat, see
-    read_coarse_centers), not from the file's own coordinates. The result gets
-    the reference time axis, NaN pattern and cell mask."""
+                         keep_mask=None, interp="nearest"):
+    """Interpolate a coarse-GRID input field onto the reference (HR) grid with
+    method `interp` ('nearest' = closest coarse cell, default; 'linear' =
+    bilinear). The coarse cell centers are taken from the txt file (clon/clat,
+    see read_coarse_centers), not from the file's own coordinates. The result
+    gets the reference time axis, NaN pattern and cell mask."""
     da = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     da = ensure_datetime_time(da, file_coarse)
     c_lat, c_lon = detect_spatial_names(da)
@@ -1885,9 +1898,9 @@ def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
     da = da.rename({c_lat: r_lat, c_lon: r_lon})
     da = da.assign_coords({r_lat: clat, r_lon: clon}).sortby(r_lat).sortby(r_lon)
     da = align_time_to_ref(da, ref, f"coarse-grid file\n  {file_coarse}")
-    # xarray interp with method='linear' is bilinear on the 2-D grid; points
-    # outside the convex hull of the coarse centers become NaN
-    out = da.interp({r_lat: ref[r_lat], r_lon: ref[r_lon]}, method="linear")
+    # xarray interp on the 2-D grid; 'linear' is bilinear, 'nearest' takes the
+    # closest coarse cell; points outside the convex hull become NaN
+    out = da.interp({r_lat: ref[r_lat], r_lon: ref[r_lon]}, method=interp)
     out = xr.where(np.isnan(ref), np.nan, out)
     out = xr.align(out, ref, join="exact")[0]
     if keep_mask is not None:
@@ -2692,10 +2705,10 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
         coarse = None
         if year in coarse_grid_files:
             coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat, ref,
-                                          chunks, var_file_coarse, keep_mask=keep_mask)
+                                          chunks, var_file_coarse, keep_mask=keep_mask, interp=args.coarse_interp)
         elif year in coarse_files:
             coarse = load_coarse(str(coarse_files[year]), ref, chunks, var_file_coarse,
-                                 keep_mask=keep_mask)
+                                 keep_mask=keep_mask, interp=args.coarse_interp)
         if grid is None:
             lat_n, lon_n = detect_spatial_names(ref)
             grid = (lat_n, lon_n, ref[lat_n].values, ref[lon_n].values)
@@ -3004,6 +3017,12 @@ def main() -> None:
     global NN_SUFFIX
     NN_SUFFIX = args.nn_suffix
     apply_token_overrides(args)
+    # full settings dump at the top of the log, so every run states exactly
+    # what it was called with (defaults included)
+    print("=== settings " + "=" * 44)
+    for k in sorted(vars(args)):
+        print(f"  --{k.replace('_', '-')}: {getattr(args, k)}")
+    print("=" * 57)
     args.var_file = args.var_file or None
     args.var_file_nn = args.var_file_nn or None
     args.mask_file = args.mask_file or None
@@ -3033,6 +3052,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"output dir: {out_dir}")
     bilinear_coarse = args.coarse_centers is not None
+    interp_lbl = ("closest-cell" if args.coarse_interp == "nearest" else "bilinear")
     clon = clat = None
     if bilinear_coarse:
         clon, clat = read_coarse_centers(args.coarse_centers)
@@ -3056,7 +3076,7 @@ def main() -> None:
     # which files define the gap for the fraction of gap closed
     fgc_src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
     if bilinear_coarse:
-        print(f"FGC baseline: bilinear interpolation of the {fgc_src} GRID files "
+        print(f"FGC baseline: {interp_lbl} interpolation of the {fgc_src} GRID files "
               f"onto the target grid (cell centers from {args.coarse_centers}):")
         for y in years:
             if y in coarse_grid_files:
@@ -3206,10 +3226,10 @@ def main() -> None:
         if year in coarse_grid_files:
             coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat,
                                           ref, chunks, var_file_coarse,
-                                          keep_mask=keep_mask)
+                                          keep_mask=keep_mask, interp=args.coarse_interp)
         elif year in coarse_files:
             coarse = load_coarse(str(coarse_files[year]), ref, chunks,
-                                 var_file_coarse, keep_mask=keep_mask)
+                                 var_file_coarse, keep_mask=keep_mask, interp=args.coarse_interp)
         err = nn - ref
 
         # per-grid-cell statistics (lazy)
@@ -3752,7 +3772,7 @@ def main() -> None:
         gap_all = coarse_all[ok] - ref_all[ok]
         e_nn_all = nn_all[ok] - ref_all[ok]
         src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
-        fgc_base = ("bilinear-interpolated " + src) if bilinear_coarse else src
+        fgc_base = (f"{interp_lbl}-interpolated " + src) if bilinear_coarse else src
     else:
         gap_all = ref_all - ref_all.mean()
         e_nn_all = nn_all - ref_all
@@ -4003,10 +4023,10 @@ def main() -> None:
             if year in coarse_grid_files:
                 coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon,
                                               clat, ref, chunks, var_file_coarse,
-                                              keep_mask=keep_mask)
+                                              keep_mask=keep_mask, interp=args.coarse_interp)
             elif year in coarse_files:
                 coarse = load_coarse(str(coarse_files[year]), ref, chunks,
-                                     var_file_coarse, keep_mask=keep_mask)
+                                     var_file_coarse, keep_mask=keep_mask, interp=args.coarse_interp)
 
             doy = ref["time"].dt.dayofyear
             # per-cell climatology indexed back onto the time axis
@@ -4138,7 +4158,7 @@ def main() -> None:
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
         fgc_anom_scalar = float(1 - s_fgc_n / s_fgc_d) if s_fgc_d > 0 else np.nan
         src_a = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
-        fgc_base_a = (("bilinear-interpolated " + src_a) if bilinear_coarse
+        fgc_base_a = ((f"{interp_lbl}-interpolated " + src_a) if bilinear_coarse
                       else src_a) if coarse_files_any \
             else "climatology baseline"
         fgc_base_a += f", {args.fgc_error.upper()}"
@@ -4321,7 +4341,7 @@ def main() -> None:
         f.write(f"mask file:      {mask_file}\n")
         fgc_src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
         if bilinear_coarse:
-            f.write(f"FGC baseline: bilinear interpolation of the {fgc_src}-grid "
+            f.write(f"FGC baseline: {interp_lbl} interpolation of the {fgc_src}-grid "
                     f"files onto the target grid (centers {args.coarse_centers})\n")
             for y in sorted(coarse_grid_files):
                 f.write(f"  coarse-grid {y}: {coarse_grid_files[y]}\n")
