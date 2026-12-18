@@ -195,6 +195,19 @@ DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
   combined figures with one panel per variable (main variable and vpd) are
   drawn per metric into <out-dir>/combined_<metric>_*.png.
 
+SPATIAL STRUCTURE (PASS 4, per year; --spatial-metrics, auto: precipitation):
+  per-cell scores cannot tell a spatially independent random draw from a
+  coherent one. Pass 4 reports, for the evaluated field (use --nn-suffix
+  sample), the reference and the coarse input on the cells valid in all of
+  them: the distribution of the daily wet-area fraction (share of cells >=
+  the wet-day threshold) and its correlation with the reference; and the
+  statistics of AREA MEANS over --spatial-block-sizes b x b blocks, the whole
+  domain and the regions of --area-mask-file (e.g. catchments): variance
+  ratio, relative biases of the mean, p95, p99 and mean annual maximum, and
+  the correlation with the reference. Independent noise shows up as a
+  variance ratio / p99 bias that falls with the block size. Output: a table
+  in the stats file, <tag>_spatial.csv and <tag>_spatial.png.
+
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
   wet_mean) next to the NN files give the full predictive distribution:
@@ -929,6 +942,25 @@ def parse_args() -> argparse.Namespace:
                         ">= threshold; 'auto': 1 mm/day in the file unit (as "
                         "--wet-threshold auto, the ETCCDI wet day); a number is "
                         "taken in the file unit")
+    p.add_argument("--spatial-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="Pass 4, spatial structure: daily wet-area fraction "
+                        "(precipitation) and statistics of area means over "
+                        "--spatial-block-sizes blocks, the whole domain and the "
+                        "--area-mask-file regions; auto: on for precipitation. "
+                        "Use with --nn-suffix sample to judge a random draw")
+    p.add_argument("--spatial-block-sizes", default="5,10,20,40",
+                   help="Pass 4: edge lengths (grid cells) of the square blocks "
+                        "the fields are averaged over (comma-separated)")
+    p.add_argument("--spatial-min-valid", type=float, default=0.5,
+                   help="Pass 4: minimum share of valid cells for a block or "
+                        "region mean (else NaN)")
+    p.add_argument("--area-mask-file", default=None,
+                   help="Pass 4: NetCDF on the target grid with region masks, "
+                        "e.g. catchments: an integer variable whose distinct "
+                        "positive values are the regions, or one 0/1 variable")
+    p.add_argument("--area-mask-var", default=None,
+                   help="Pass 4: variable in --area-mask-file (default: the "
+                        "first variable with >= 2 dimensions)")
     # --- fraction of gap closed ---------------------------------------------
     p.add_argument("--fgc-error", choices=("mae", "mse"), default="mae",
                    help="Error measure of the fraction of gap closed: "
@@ -3012,6 +3044,322 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     return lines, fgc_extra
 
 
+def parse_int_list(spec):
+    """'5,10,20' -> [5, 10, 20] (positive integers, sorted, unique)."""
+    vals = sorted({int(s) for s in str(spec).split(",") if s.strip()})
+    if any(v < 1 for v in vals):
+        raise SystemExit(f"block sizes must be >= 1, got '{spec}'")
+    return vals
+
+
+def block_means(x, valid, b, min_frac):
+    """Means of (T, H, W) over non-overlapping b x b blocks of the cells
+    where `valid` is True; NaN for blocks with fewer than min_frac * b * b
+    valid cells. The grid is cropped to a multiple of b (remainder dropped).
+    Returns (T, H // b * W // b) float32."""
+    T, H, W = x.shape
+    hb, wb = H // b, W // b
+    if hb == 0 or wb == 0:
+        return np.full((T, 0), np.nan, dtype=np.float32)
+    xs = np.where(valid, x, 0.0)[:, :hb * b, :wb * b].reshape(T, hb, b, wb, b)
+    n = valid[:, :hb * b, :wb * b].reshape(T, hb, b, wb, b).sum(axis=(2, 4))
+    s = xs.sum(axis=(2, 4))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n >= max(1, min_frac * b * b), s / n, np.nan)
+    return m.reshape(T, -1).astype(np.float32)
+
+
+def read_region_masks(path, var_name, ref):
+    """Region masks for the area-mean statistics from a NetCDF file on the
+    target grid: either one integer variable whose distinct positive values
+    are the regions (e.g. catchment IDs), or a 0/1 variable (one region).
+    Returns {name: bool array (lat, lon)}."""
+    lat_n, lon_n = detect_spatial_names(ref)
+    with xr.open_dataset(path) as ds:
+        name = var_name or next(v for v in ds.data_vars if ds[v].ndim >= 2)
+        da = ds[name].squeeze(drop=True)
+        da = da.rename({detect_spatial_names(ds)[0]: lat_n,
+                        detect_spatial_names(ds)[1]: lon_n})
+        da = da.reindex_like(ref.isel(time=0, drop=True), method="nearest",
+                             tolerance=1e-3).transpose(lat_n, lon_n)
+        vals = np.nan_to_num(da.values.astype("float64"), nan=0.0)
+        ids = [v for v in np.unique(vals) if v > 0]
+    if len(ids) == 1:
+        return {name: vals == ids[0]}
+    return {f"{name}_{int(v) if float(v).is_integer() else v}": vals == v for v in ids}
+
+
+def spatial_metrics(args, var, years, files, coarse_files, coarse_grid_files,
+                    clon, clat, chunks, var_file, var_file_nn, var_file_coarse,
+                    keep_mask, out_dir, tag, unit=""):
+    """PASS 4 (per year): spatial structure of the evaluated field next to the
+    reference and the coarse input. Per-cell scores (CRPS, wet-day frequency,
+    ...) cannot tell spatially independent from spatially coherent fields;
+    these statistics can:
+      * daily wet-area fraction (precipitation): share of the valid cells with
+        value >= the wet-day threshold, per day -- its distribution and its
+        day-by-day correlation with the reference;
+      * scale dependence: means over b x b blocks of cells for every
+        --spatial-block-sizes b and over the whole domain; per scale the
+        variance ratio, relative biases of the p95/p99 and of the mean annual
+        maximum of the block means, and the correlation with the reference.
+        Independent per-cell noise shows up as a variance ratio that falls
+        with the block size;
+      * regions (--area-mask-file, e.g. catchments): the same statistics of
+        each region's daily mean.
+    All fields use the cells valid in all of them on each day. Run it on
+    --nn-suffix sample to judge a random draw. Returns the lines for the
+    stats file."""
+    lines = []
+
+    def out(s=""):
+        print(s)
+        lines.append(s)
+
+    precip = is_precip(var, var_file)
+    mode = args.spatial_metrics
+    if mode == "off" or (mode == "auto" and not precip):
+        return lines
+    min_frac = args.spatial_min_valid
+    sizes = parse_int_list(args.spatial_block_sizes)
+    wet_thr = None
+    if precip:
+        wet_thr = resolve_wet_threshold(args.wet_threshold, var, var_file, unit) \
+            or resolve_wet_threshold("auto", var, var_file, unit) or 1.0
+
+    have_coarse = bool(coarse_files or coarse_grid_files)
+    nn_label = f"NN {NN_SUFFIX}"
+    fields = ["reference", nn_label] + (["coarse input"] if have_coarse else [])
+
+    scales = {f"{b}x{b}": [] for b in sizes}
+    scales["domain"] = []
+    series = {s: {f: [] for f in fields} for s in scales}
+    year_of = {s: [] for s in scales}
+    wet_frac = {f: [] for f in fields}
+    regions = None
+    reg_series = None
+    reg_year = []
+    grid_km = None
+
+    for year in years:
+        print(f"--- year {year} (pass 4: spatial structure) ---")
+        nn, ref = load_pair(str(files[year][0]), str(files[year][1]), chunks, var_file,
+                            var_file_nn=var_file_nn, keep_mask=keep_mask,
+                            rename_nn=args.rename_nn)
+        coarse = None
+        if year in coarse_grid_files:
+            coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat, ref,
+                                          chunks, var_file_coarse, keep_mask=keep_mask,
+                                          interp=args.coarse_interp)
+        elif year in coarse_files:
+            coarse = load_coarse(str(coarse_files[year]), ref, chunks, var_file_coarse,
+                                 keep_mask=keep_mask, interp=args.coarse_interp)
+        lat_n, lon_n = detect_spatial_names(ref)
+        if grid_km is None:
+            la, lo = ref[lat_n].values, ref[lon_n].values
+            dlat = float(np.abs(np.diff(la)).mean()) if la.size > 1 else np.nan
+            dlon = float(np.abs(np.diff(lo)).mean()) if lo.size > 1 else np.nan
+            grid_km = (dlat * 111.2, dlon * 111.2 * np.cos(np.deg2rad(float(np.mean(la)))))
+        if args.area_mask_file and regions is None:
+            regions = read_region_masks(args.area_mask_file, args.area_mask_var, ref)
+            reg_series = {r: {f: [] for f in fields} for r in regions}
+
+        vals = {"reference": ref, nn_label: nn}
+        if coarse is not None:
+            vals["coarse input"] = coarse
+        arr = {f: vals[f].transpose("time", lat_n, lon_n).values.astype("float64")
+               for f in fields if f in vals}
+        if have_coarse and "coarse input" not in arr:
+            # this year has no coarse file: keep the fields aligned with NaN
+            arr["coarse input"] = np.full_like(arr["reference"], np.nan)
+        valid = np.ones(arr["reference"].shape, dtype=bool)
+        for f in fields:
+            if f == "coarse input" and coarse is None:
+                continue
+            valid &= np.isfinite(arr[f])
+        T = valid.shape[0]
+
+        if precip:
+            n_ok = valid.sum(axis=(1, 2))
+            for f in fields:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    wf = np.where(n_ok > 0,
+                                  (valid & (arr[f] >= wet_thr)).sum(axis=(1, 2)) / n_ok,
+                                  np.nan)
+                if f == "coarse input" and coarse is None:
+                    wf = np.full(T, np.nan)
+                wet_frac[f].append(wf)
+
+        for b in sizes:
+            s = f"{b}x{b}"
+            for f in fields:
+                series[s][f].append(block_means(arr[f], valid, b, min_frac))
+            year_of[s].append(np.full(T, year))
+        for f in fields:
+            n = valid.sum(axis=(1, 2))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                m = np.where(n > 0, np.where(valid, arr[f], 0.0).sum(axis=(1, 2)) / n,
+                             np.nan)
+            series["domain"][f].append(m[:, None].astype(np.float32))
+        year_of["domain"].append(np.full(T, year))
+        if regions:
+            for r, msk in regions.items():
+                v = valid & msk[None]
+                n = v.sum(axis=(1, 2))
+                ok = n >= max(1, min_frac * msk.sum())
+                for f in fields:
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        m = np.where(ok, np.where(v, arr[f], 0.0).sum(axis=(1, 2)) / n,
+                                     np.nan)
+                    reg_series[r][f].append(m)
+            reg_year.append(np.full(T, year))
+
+    def scale_stats(ser, yrs):
+        """Pooled statistics of block-mean series {field: (time, blocks)}."""
+        ref_ = ser["reference"]
+        res = {}
+        ok_all = np.isfinite(ref_)
+        for f in fields:
+            ok_all &= np.isfinite(ser[f]) | (f == "coarse input" and
+                                             not np.isfinite(ser[f]).any())
+        r = ref_[ok_all]
+        if r.size < 3:
+            return None
+        ann_ref = annual_max(ref_, ok_all, yrs)
+        for f in fields:
+            x = ser[f][ok_all]
+            if not np.isfinite(x).any():
+                continue
+            vr = float(np.var(x) / np.var(r)) if np.var(r) > 0 else np.nan
+            d = {"mean_bias": float(x.mean() / r.mean() - 1) if r.mean() != 0 else np.nan,
+                 "var_ratio": vr}
+            for q in (0.95, 0.99):
+                pr = float(np.quantile(r, q))
+                d[f"p{int(q * 100)}"] = float(np.quantile(x, q) / pr - 1) if pr != 0 else np.nan
+            ann = annual_max(ser[f], ok_all, yrs)
+            d["annmax"] = float(np.nanmean(ann) / np.nanmean(ann_ref) - 1) \
+                if np.nanmean(ann_ref) != 0 else np.nan
+            d["corr"] = float(np.corrcoef(x, r)[0, 1]) if f != "reference" else 1.0
+            res[f] = d
+        res["_n"] = int(r.size)
+        return res
+
+    def annual_max(a, ok, yrs):
+        """Mean over blocks of the annual maxima, per year -> (n_years,)."""
+        out_ = []
+        for y in np.unique(yrs):
+            sel = yrs == y
+            v = np.where(ok[sel], a[sel], -np.inf).max(axis=0)
+            v = v[np.isfinite(v)]
+            out_.append(v.mean() if v.size else np.nan)
+        return np.array(out_)
+
+    out()
+    out("=== Spatial structure (pass 4; fields restricted to the cells valid in all of "
+        "them on each day) ===")
+    out(f"Evaluated field: {nn_label}. A spatially independent random draw keeps the "
+        "per-cell statistics but loses variance when averaged over areas: watch the "
+        "variance ratio and the p99 bias as the block size grows.")
+    if grid_km:
+        out(f"Grid spacing ~{grid_km[0]:.1f} km (N-S) x {grid_km[1]:.1f} km (E-W).")
+    rows_csv = []
+    show = [f for f in fields if f != "reference"]
+    if precip:
+        out()
+        out(f"Daily wet-area fraction (share of cells >= {wet_thr:g} {unit}):")
+        out(f"  {'field':<18s}{'mean':>8s}{'sd':>8s}{'p05':>8s}{'p50':>8s}{'p95':>8s}"
+            f"{'<10%':>8s}{'>90%':>8s}{'corr':>8s}")
+        wf_ref = np.concatenate(wet_frac["reference"])
+        for f in fields:
+            wf = np.concatenate(wet_frac[f])
+            ok = np.isfinite(wf) & np.isfinite(wf_ref)
+            if not ok.any():
+                continue
+            w = wf[ok]
+            c = float(np.corrcoef(w, wf_ref[ok])[0, 1]) if f != "reference" else 1.0
+            out(f"  {f:<18s}{w.mean():8.3f}{w.std():8.3f}{np.quantile(w, 0.05):8.3f}"
+                f"{np.median(w):8.3f}{np.quantile(w, 0.95):8.3f}"
+                f"{(w < 0.1).mean():8.3f}{(w > 0.9).mean():8.3f}{c:8.3f}")
+            rows_csv.append({"scale": "wet_area_fraction", "field": f, "mean": w.mean(),
+                             "sd": w.std(), "frac_below_0.1": (w < 0.1).mean(),
+                             "frac_above_0.9": (w > 0.9).mean(), "corr": c})
+
+    def table(title, results):
+        out()
+        out(title)
+        out("  relative biases (NN / ref - 1) of the mean, p95, p99 and mean annual "
+            "maximum of the area means; variance ratio var(NN) / var(ref)")
+        out(f"  {'scale':<22s}{'field':<18s}{'n':>9s}{'mean':>8s}{'var_r':>8s}"
+            f"{'p95':>8s}{'p99':>8s}{'annmax':>8s}{'corr':>8s}")
+        for s, res in results.items():
+            if res is None:
+                out(f"  {s:<22s}(too few valid blocks)")
+                continue
+            for f in show:
+                if f not in res:
+                    continue
+                d = res[f]
+                out(f"  {s:<22s}{f:<18s}{res['_n']:9d}{d['mean_bias']:8.3f}"
+                    f"{d['var_ratio']:8.3f}{d['p95']:8.3f}{d['p99']:8.3f}"
+                    f"{d['annmax']:8.3f}{d['corr']:8.3f}")
+                rows_csv.append({"scale": s, "field": f, "n": res["_n"], **d})
+
+    scale_res = {}
+    for s in scales:
+        ser = {f: np.concatenate(series[s][f]) for f in fields}
+        lab = s if s == "domain" or not grid_km else \
+            f"{s} (~{int(s.split('x')[0]) * grid_km[0]:.0f}x{int(s.split('x')[0]) * grid_km[1]:.0f}km)"
+        scale_res[lab] = scale_stats(ser, np.concatenate(year_of[s]))
+    table("Area means over b x b blocks of cells and over the whole domain:", scale_res)
+    if regions:
+        yrs = np.concatenate(reg_year)
+        reg_res = {}
+        for r in regions:
+            ser = {f: np.concatenate(reg_series[r][f])[:, None] for f in fields}
+            reg_res[r] = scale_stats(ser, yrs)
+        table(f"Region means ({args.area_mask_file}):", reg_res)
+
+    if rows_csv:
+        pd.DataFrame(rows_csv).to_csv(out_dir / f"{tag}_spatial.csv", index=False)
+        out(f"(numbers also in {tag}_spatial.csv)")
+
+    # figure: wet-area fraction histogram + variance ratio / p99 bias vs scale
+    blk = [(k, v) for k, v in scale_res.items() if v is not None]
+    ncol = 3 if precip else 2
+    fig, axes = plt.subplots(1, ncol, figsize=(5 * ncol, 4))
+    i = 0
+    if precip:
+        ax = axes[0]
+        bins = np.linspace(0, 1, 21)
+        for f in fields:
+            wf = np.concatenate(wet_frac[f])
+            wf = wf[np.isfinite(wf)]
+            if wf.size:
+                ax.hist(wf, bins=bins, histtype="step", density=True, lw=1.5, label=f)
+        ax.set_xlabel("daily wet-area fraction")
+        ax.set_ylabel("density")
+        ax.legend(frameon=False)
+        i = 1
+    for j, (key, ylab_, ref_line) in enumerate((("var_ratio", "variance ratio NN / ref", 1.0),
+                                               ("p99", "p99 relative bias", 0.0))):
+        ax = axes[i + j]
+        for f in show:
+            xs = [k for k, v in blk if f in v]
+            ys = [v[f][key] for k, v in blk if f in v]
+            ax.plot(range(len(xs)), ys, marker="o", label=f)
+            ax.set_xticks(range(len(xs)))
+            ax.set_xticklabels(xs, rotation=30, ha="right", fontsize=8)
+        ax.axhline(ref_line, color="k", ls="--", lw=0.8)
+        ax.set_ylabel(ylab_)
+        ax.set_xlabel("averaging scale")
+        ax.legend(frameon=False)
+    fig.suptitle(f"Spatial structure, {tag}")
+    fig.tight_layout()
+    fig.savefig(out_dir / f"{tag}_spatial.png", dpi=150)
+    plt.close(fig)
+    return lines
+
+
 def main() -> None:
     args = parse_args()
     global NN_SUFFIX
@@ -3981,6 +4329,12 @@ def main() -> None:
         for label, pooled, _, _ in prob_fgc:
             print(f"  {label:<12s} {pooled:.4f}")
 
+    # ---------------- PASS 4: spatial structure ------------------------
+    spatial_lines = spatial_metrics(
+        args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
+        chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag,
+        unit=unit)
+
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
     anom_rows = []
@@ -4543,6 +4897,8 @@ def main() -> None:
                                       prec=6) + "\n")
         if prob_lines:
             f.write("\n" + "\n".join(prob_lines) + "\n")
+        if spatial_lines:
+            f.write("\n" + "\n".join(spatial_lines) + "\n")
     print(f"Stats written to {stats_path}")
 
     # ---------------- figures ------------------------------------------
