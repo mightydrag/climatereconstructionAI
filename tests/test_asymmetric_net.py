@@ -61,6 +61,8 @@ BASE_CFG = dict(
     asym_double_conv=False,
     asym_pad_pow2=False,
     asym_static_features=0,
+    asym_head_features=0,
+    pconv_scaling="mask-sum",
 )
 
 
@@ -186,6 +188,9 @@ SMOKE_CASES = {
     "gnn": dict(gnn_layers=1),
     "nearest_upsample": dict(decoder_upsample="nearest"),
     "lstm": dict(lstm_steps=2, recurrent_steps=2, n_recurrent_steps=2),
+    "head_features": dict(asym_head_features=8),
+    "window_scaling": dict(pconv_scaling="window", asym_double_conv=True,
+                           asym_static_features=4, asym_head_features=8),
     "reference_like": dict(asym_double_conv=True, asym_pad_pow2=True,
                            asym_static_features=4, asym_encoder_layers=3, gnn_layers=1),
 }
@@ -265,4 +270,97 @@ def test_time_pooling_default_string_none_is_off(set_cfg):
     make_model()
     set_cfg(time_pooling="mean")
     with pytest.raises(AssertionError, match="time-pooling"):
+        make_model()
+
+
+# ------------------------------------------- --pconv-scaling / head features --
+
+def _pconv(set_cfg, scaling):
+    from climatereconstructionai.model.partial_conv_module import PConvBlock
+    set_cfg(pconv_scaling=scaling)
+    torch.manual_seed(0)
+    return PConvBlock(4, 5, (3, 3), (1, 1), (1, 1), (1, 1), 1, True, None, False)
+
+
+def test_window_scaling_is_plain_conv_where_valid(set_cfg):
+    blk = _pconv(set_cfg, "window")
+    x = torch.randn(2, 4, 9, 9)
+    out, m = blk(x, torch.ones_like(x))
+    ref = F.conv2d(F.pad(x, (1, 1, 1, 1)), blk.input_conv.weight, blk.input_conv.bias)
+    inner = (slice(None), slice(None), slice(1, -1), slice(1, -1))
+    assert torch.allclose(out[inner], ref[inner], atol=1e-5)
+    assert (m == 1).all()
+
+
+def test_window_scaling_is_mask_sum_times_window(set_cfg):
+    x = torch.randn(2, 4, 9, 9)
+    mask = (torch.rand(2, 4, 9, 9) > 0.3).float()
+    a, _ = _pconv(set_cfg, "mask-sum")(x, mask)
+    blk = _pconv(set_cfg, "window")
+    b, _ = blk(x, mask)
+    bias = blk.input_conv.bias.view(1, -1, 1, 1)
+    valid = b != 0
+    assert torch.allclose(((b - bias) / 36)[valid], (a - bias)[valid], atol=1e-5)
+
+
+def test_window_scaling_keeps_signal_through_the_net(set_cfg):
+    # mask-sum: the signal shrinks ~1/(C*9) per layer and BN (eps 1e-5) cannot
+    # restore it; window: BN sees unit-scale activations everywhere
+    stds = {}
+    for scaling in ("mask-sum", "window"):
+        set_cfg(pconv_scaling=scaling, conv_factor=64, asym_min_channels=16,
+                asym_bottleneck_blocks=2, asym_double_conv=True)
+        model = make_model(target=(40, 40), coarse=(4, 4)).train()
+        seen = []
+        hooks = [mod.register_forward_hook(lambda _m, i, o: seen.append(i[0].std().item()))
+                 for mod in model.modules() if isinstance(mod, torch.nn.BatchNorm2d)]
+        inp, mask = make_input()
+        model(inp, mask)
+        for h in hooks:
+            h.remove()
+        stds[scaling] = min(seen)
+    assert stds["mask-sum"] < 1e-3 < 0.05 < stds["window"]
+
+
+def _fine_detail_effect(model, coarse_seed):
+    """Change of the output by a fine-scale static pattern that averages out
+    on every 2x2 block, for the weather state drawn with coarse_seed."""
+    inp, mask = make_input(seed=coarse_seed)
+    g = torch.Generator().manual_seed(7)
+    d = torch.randn(1, 1, N_STATIC, 20, 20, generator=g)
+    d = d.repeat_interleave(2, -1).repeat_interleave(2, -2)
+    d[..., 1::2] *= -1
+    other = inp.clone()
+    other[:, :, :N_STATIC] += d
+    with torch.no_grad():
+        return model(other, mask) - model(inp, mask)
+
+
+@pytest.mark.parametrize("head_features", [0, 8])
+def test_head_features_make_terrain_effect_weather_dependent(set_cfg, head_features):
+    # window scaling: with mask-sum the weather signal is ~0 at initialisation
+    set_cfg(asym_head_features=head_features, pconv_scaling="window")
+    model = make_model().eval()
+    e1, e2 = _fine_detail_effect(model, 1), _fine_detail_effect(model, 2)
+    rel = (e1 - e2).abs().max() / e1.abs().max()
+    if head_features:
+        assert rel > 1e-3       # nonlinear: the terrain pattern depends on the weather
+    else:
+        assert rel < 1e-4       # linear last stage: the same pattern every day
+
+
+def test_head_features_shape_and_gauss_head(set_cfg):
+    set_cfg(asym_head_features=8, data_types=STATIC_TYPES + COARSE_TYPES + ["tas"],
+            gauss_data_types=["tas"])
+    model = make_model()
+    assert model.head_proj.in_channels == 8 and model.head_proj.out_channels == 2
+    inp, mask = make_input()
+    out = model(inp, mask)
+    assert out.shape == (2, 1, 2, 40, 40) and torch.isfinite(out).all()
+
+
+def test_head_features_reject_hurdle_feature_head(set_cfg):
+    set_cfg(asym_head_features=8, data_types=STATIC_TYPES + COARSE_TYPES + ["pr"],
+            hurdle_data_types=["pr"], hurdle_head="features")
+    with pytest.raises(AssertionError, match="hurdle-head features"):
         make_model()

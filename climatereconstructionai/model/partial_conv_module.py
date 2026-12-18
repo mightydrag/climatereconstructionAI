@@ -26,6 +26,13 @@ class PConvBlock(nn.Module):
             self.trans_pad = F.pad
 
         self.input_conv = nn.Conv2d(in_channels, out_channels, kernel, stride, 0, dilation, groups, bias)
+        # --pconv-scaling: 'mask-sum' (default, the original behaviour) divides
+        # the convolution by the number of valid inputs in the window, i.e. it
+        # averages and shrinks the signal by ~1/(in_channels*kh*kw) per layer;
+        # 'window' rescales by window size / valid inputs (Liu et al. 2018), so a
+        # fully valid window gives exactly the plain convolution
+        self.window_scaling = getattr(cfg, "pconv_scaling", "mask-sum") == "window"
+        self.window_size = float(in_channels // groups * kernel[0] * kernel[1])
         self.mask_conv = nn.Conv2d(in_channels, out_channels, kernel, stride, 0, dilation, groups, False)
 
         if cfg.weights:
@@ -60,7 +67,10 @@ class PConvBlock(nn.Module):
 
         no_update_holes = output_mask == 0
         mask_sum = output_mask.masked_fill_(no_update_holes, 1.0)
-        output.div_(mask_sum)
+        if self.window_scaling:
+            output.mul_(self.window_size / mask_sum)
+        else:
+            output.div_(mask_sum)
         if self.input_conv.bias is not None:
             output.add_(self.input_conv.bias.view(1, -1, 1, 1))
         output = output.masked_fill_(no_update_holes, 0.0)

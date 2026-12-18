@@ -39,7 +39,11 @@ intercomparison: --asym-double-conv (a second 3x3 block per stage),
 --asym-pad-pow2 (zero-pad the coarse grid to powers of two for the encoder, with
 mask 0 so the partial convolutions ignore the padding) and
 --asym-static-features N (a learned 3x3 conv per level on the pooled statics
-instead of the raw pooled fields as skip input).
+instead of the raw pooled fields as skip input). --asym-double-conv adds no
+block after the LAST stage (it produces the output channels), so it adds no
+capacity on the target grid; --asym-head-features N does: the last stage then
+outputs N nonlinear features and a 1x1 conv maps them to the output channels.
+With deep stacks (double conv) also consider --pconv-scaling window.
 """
 import torch
 import torch.nn as nn
@@ -89,6 +93,7 @@ class AsymmetricNet(CRAINet):
         self.double_conv = bool(getattr(cfg, "asym_double_conv", False))
         self.pad_pow2 = bool(getattr(cfg, "asym_pad_pow2", False))
         self.static_features = int(getattr(cfg, "asym_static_features", 0) or 0)
+        self.head_features = int(getattr(cfg, "asym_head_features", 0) or 0)
         assert not cfg.attention, "--asymmetric does not support --attention"
         assert getattr(cfg, "time_pooling", "none") in (None, "none"), (
             "--asymmetric does not support --time-pooling"
@@ -113,6 +118,14 @@ class AsymmetricNet(CRAINet):
         self.n_coarse = in_channels_coarse
 
         dec_out_channels = self._resolve_head_mode(out_channels)
+        if self.head_features:
+            assert self.hurdle_head_mode != "features", (
+                "--asym-head-features cannot be combined with --hurdle-head features "
+                "(that head already has full-resolution features)")
+        # --asym-head-features N: the last stage produces N features, a 1x1
+        # conv maps them to the dec_out_channels the output head expects
+        head_out_channels = dec_out_channels
+        last_out_channels = self.head_features or dec_out_channels
         n_enc = max(1, int(getattr(cfg, "asym_encoder_layers", 1) or 1))
         n_up = max(1, int(getattr(cfg, "asym_up_layers", 4) or 4))
         n_mid = max(0, int(getattr(cfg, "asym_bottleneck_blocks", 1) or 0))
@@ -227,9 +240,10 @@ class AsymmetricNet(CRAINet):
         in_size = self.coarse_size
         for s in range(n_up):
             last = s == n_up - 1
-            out_ch = dec_out_channels if last else max(min_channels, ch // 2)
+            out_ch = last_out_channels if last else max(min_channels, ch // 2)
             conv_config = {
-                "bn": not last,
+                # the last stage gets BN only when it produces features
+                "bn": not last or bool(self.head_features),
                 "in_channels": ch,
                 "out_channels": out_ch,
                 "skip_channels": cfg.skip_layers * skip_ch,
@@ -243,7 +257,9 @@ class AsymmetricNet(CRAINet):
                                  "rec_size": list(self.up_sizes[s])},
                     kernel=(3, 3), stride=(1, 1), activation=nn.ReLU()))
             if last:
-                activation = nn.LeakyReLU() if self.hurdle_head_mode == "features" else None
+                activation = (nn.LeakyReLU()
+                              if self.hurdle_head_mode == "features" or self.head_features
+                              else None)
             else:
                 activation = nn.LeakyReLU()
             decoder_up.append(
@@ -254,6 +270,8 @@ class AsymmetricNet(CRAINet):
             in_size = self.up_sizes[s]
         self.decoder_up = nn.ModuleList(decoder_up)
         self.decoder_up_extra = nn.ModuleList(decoder_up_extra) if self.double_conv else None
+        self.head_proj = (nn.Conv2d(self.head_features, head_out_channels, 1)
+                          if self.head_features else None)
 
         # report the stage grids: a stage whose size is an integer multiple of
         # the coarse grid keeps the coarse cell boundaries aligned with the
@@ -262,12 +280,12 @@ class AsymmetricNet(CRAINet):
         # all aligned, 4 stages start with a non-integer x2.5 step to 20x20)
         print("AsymmetricNet: coarse grid {}x{}{}, encoder {} block(s) {}, bottleneck {} "
               "block(s) + {} GNN layer(s), {} channels; double conv {}, static features {}, "
-              "min channels {}".format(
+              "head features {}, min channels {}".format(
                   *self.coarse_size,
                   f" padded to {self.enc_size[0]}x{self.enc_size[1]}" if self.pad_pow2 else "",
                   n_enc, [f"{h}x{w}" for h, w in enc_sizes], n_mid,
                   self.gnn_layers, enc_out[-1], self.double_conv,
-                  self.static_features or "raw", min_channels))
+                  self.static_features or "raw", self.head_features or "off", min_channels))
         for s, (h, w) in enumerate(self.up_sizes):
             aligned = h % self.coarse_size[0] == 0 and w % self.coarse_size[1] == 0
             print("  up stage {}: {}x{} ({})".format(
@@ -333,5 +351,8 @@ class AsymmetricNet(CRAINet):
             h, h_mask, _ = dec(h, skip, h_mask, skip_mask, None)
             if self.decoder_up_extra is not None and s < len(self.decoder_up_extra):
                 h, h_mask, _ = self.decoder_up_extra[s](h, h_mask, None)
+        if self.head_proj is not None:
+            b = h.shape[0]
+            h = batch_to_sequence(self.head_proj(sequence_to_batch(h)), b)
 
         return self._apply_output(h, coarse_up=coarse_up)
