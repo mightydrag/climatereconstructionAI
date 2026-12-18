@@ -153,7 +153,11 @@ FRACTION OF GAP CLOSED:
   --fgc-baseline era5 uses the ERA5 input fields as the gap baseline instead
   of the run's CERRA coarse input (--era5-template, default: the coarse
   template with 'cerra_dm_' -> 'era5_dm_'; falls back to the CERRA coarse
-  files, then the climatology, when the ERA5 files are missing).
+  files, then the climatology, when the ERA5 files are missing). For the
+  2 deg ERA5 source products the template takes the ERA5 tokens {evar}
+  {elev} {etag} {eprefix} (variables.py), e.g.
+  '{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}_{reg}_2deg.nc'
+  -> era5_dm_pr_2025_remapcon_ger32_2deg.nc for tp.
 
 THRESHOLD (BINARY) MAPS:
   --map-thresholds "bias=0,r2=0.8,spearman=0.9,bias=abs:0.5" draws the
@@ -214,6 +218,10 @@ File-name patterns and --mask-file support these placeholders:
                 resolution; the target products use the high-res suffix,
                 e.g. ..._ger_01deg.nc
     {tag} / {res} can be overridden per run with --tag / --res.
+    ERA5 templates (--era5-template) additionally support:
+    {evar} {elev} {etag} {eprefix}  -> the ERA5/MPI source name, pressure
+                level, product tag and file prefix of the variable
+                (variables.py), e.g. tp -> era5_dm_pr_<year>_remapcon_ger_2deg.nc
 """
 
 import argparse
@@ -265,6 +273,30 @@ try:
 except Exception as exc:
     print(f"WARNING: could not load humidity ({exc}); "
           "--derive-vpd will be skipped")
+
+# CERRA key -> ERA5/MPI source name and product tokens (variables.py, loaded
+# by path like humidity so the compute node does not need the package), for
+# the {evar}/{elev}/{etag}/{eprefix} file-name tokens of --era5-template,
+# e.g. tp -> era5_dm_pr_<year>_remapcon_<reg>_2deg.nc (mpi.var, prefix dm)
+vartab = None
+ERA5_EVAR, ERA5_ELEV, ERA5_ETAG, ERA5_EPREFIX = {}, {}, {}, {}
+try:
+    _vt_spec = importlib.util.spec_from_file_location(
+        "crai_variables",
+        REPO_ROOT / "climatereconstructionai" / "variables.py")
+    vartab = importlib.util.module_from_spec(_vt_spec)
+    _vt_spec.loader.exec_module(vartab)
+    for _k, _v in getattr(vartab, "VARIABLES", {}).items():
+        _e = _v.get("era5") or {}
+        _m = _v.get("mpi") or {}
+        ERA5_EVAR[_k] = _e.get("var") or _m.get("var") or _k
+        _lev = _e.get("level") or _m.get("level")
+        ERA5_ELEV[_k] = f"_lev{int(_lev) * 100}" if _lev else ""
+        ERA5_ETAG[_k] = _e.get("tag", "remapcon")
+        ERA5_EPREFIX[_k] = _e.get("prefix", "dm")
+except Exception as exc:
+    print(f"WARNING: could not load variables.py ({exc}); the "
+          "{evar}/{elev}/{etag}/{eprefix} tokens fall back to the variable name")
 
 DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
@@ -727,10 +759,16 @@ def parse_args() -> argparse.Namespace:
                         "i.e. the driving model's own field as the reference gap")
     p.add_argument("--era5-template", default=None,
                    help="[--fgc-baseline era5] file template of the ERA5 input "
-                        "files used as the FGC gap baseline (tokens {var} {year} "
-                        "{reg}, glob chars ok; default: the coarse template with "
-                        "'cerra_dm_' -> 'era5_dm_'). The NetCDF variable inside is "
-                        "--var-file-coarse, as for the coarse input")
+                        "files used as the FGC gap baseline; default: the coarse "
+                        "template with 'cerra_dm_' -> 'era5_dm_' (the filled "
+                        "0.1 deg copies, named after the CERRA variable). For the "
+                        "2 deg ERA5 source products use the ERA5 tokens, e.g. "
+                        "'{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_"
+                        "{etag}_{reg}_2deg.nc' (tp -> era5_dm_pr_<year>_remapcon_"
+                        "<reg>_2deg.nc). Tokens: {var} {evar} {elev} {etag} "
+                        "{eprefix} {year} {reg}, glob chars ok. The NetCDF "
+                        "variable inside is --var-file-coarse, as for the coarse "
+                        "input")
     p.add_argument("--var-file-coarse", default=None,
                    help="NetCDF variable name in the coarse-input files "
                         "(default: same as --var-file)")
@@ -1046,12 +1084,24 @@ def subst_tokens(s, var, year=None, reg="ger"):
                   DEFAULT_TAG otherwise)
       {res}    -> the resolution suffix (DEFAULT_RES)
       {nn}     -> the evaluation file kind (--nn-suffix: output / sample)
+      {evar}   -> the ERA5/MPI source name of the variable (variables.py:
+                  era5.var, else mpi.var), e.g. tp -> 'pr', t2m -> 'tas';
+                  used in --era5-template for the 2 deg source products,
+                  e.g. era5_dm_pr_<year>_remapcon_<reg>_2deg.nc
+      {elev}   -> pressure-level suffix, e.g. '_lev85000' (q850, ...), else ''
+      {etag}   -> the ERA5 coarse product tag (default 'remapcon')
+      {eprefix}-> the ERA5 file prefix ('dm' daily mean, 'day' for
+                  --stat max/min/sum products)
     """
     s = str(s)
     s = s.replace("{nn}", NN_SUFFIX)
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
+    s = s.replace("{evar}", ERA5_EVAR.get(str(var), str(var)))
+    s = s.replace("{elev}", ERA5_ELEV.get(str(var), ""))
+    s = s.replace("{etag}", ERA5_ETAG.get(str(var), "remapcon"))
+    s = s.replace("{eprefix}", ERA5_EPREFIX.get(str(var), "dm"))
     s = s.replace("{reg}", str(reg))
     s = s.replace("{var}", str(var))
     if year is not None:
