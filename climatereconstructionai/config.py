@@ -509,6 +509,20 @@ def set_common_args():
         help="Disable the batch normalization on the first layer",
     )
     arg_parser.add_argument(
+        "--pconv-scaling",
+        choices=("mask-sum", "window"),
+        default="mask-sum",
+        help="Normalisation of the partial convolutions. 'mask-sum' (default, "
+        "unchanged behaviour): divide by the number of valid inputs in the "
+        "window, which shrinks the signal by ~1/(channels x 3 x 3) per layer; "
+        "BatchNorm (eps 1e-5) cannot undo that once the variance falls below "
+        "eps, so deep or doubled stacks start with vanishing signal and "
+        "gradients. 'window': multiply by window size / valid inputs (Liu et al. "
+        "2018), i.e. a plain convolution where the window is fully valid. "
+        "Changes the trained function: evaluate a checkpoint with the value it "
+        "was trained with",
+    )
+    arg_parser.add_argument(
         "--masked-bn",
         action="store_true",
         help="Use masked batch normalization instead of standard BN",
@@ -734,6 +748,17 @@ def set_common_args():
         help="--asymmetric: number of learned feature maps (one 3x3 conv + "
         "LeakyReLU per level) computed from the pooled statics and used as the "
         "decoder skip input instead of the raw pooled fields (0 = raw fields)",
+    )
+    arg_parser.add_argument(
+        "--asym-head-features",
+        type=int,
+        default=0,
+        help="--asymmetric: the last upsampling stage outputs N feature maps "
+        "(LeakyReLU) on the target grid, mixing the upsampled weather features "
+        "with the full-resolution statics nonlinearly, and a 1x1 conv maps them "
+        "to the output channels. Without it (0, default) the last stage is "
+        "linear, so sub-coarse-cell terrain detail adds the same pattern every "
+        "day. Not with --hurdle-head features (which already does this)",
     )
     arg_parser.add_argument(
         "--asym-up-layers",

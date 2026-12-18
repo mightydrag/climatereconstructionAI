@@ -741,6 +741,33 @@ same inputs and metrics as the other two nets.
 boxes allow more levels), `--asym-static-features N` (learned features per
 pyramid level instead of raw pooled statics). The examples switch all of them on.
 
+Two further options (off by default, so existing runs are unchanged):
+
+- `--asym-head-features N`: the last upsampling stage outputs N feature maps
+  (BN + LeakyReLU) on the target grid and a 1×1 conv maps them to the output
+  channels. Without it the last stage is linear in the full-resolution
+  statics, so terrain detail finer than the previous stage adds the *same*
+  pattern every day (a lapse-rate correction that cannot depend on the
+  weather). `--asym-double-conv` does not help here: it adds no block after
+  the last stage. Not combinable with `--hurdle-head features`, which already
+  has such a layer.
+- `--pconv-scaling window` (all nets): the partial convolutions normally
+  divide by the number of valid inputs in the window (`mask-sum`), which
+  shrinks the signal by ~1/(channels × 9) per layer. BatchNorm cannot undo
+  this once the variance falls below its eps (1e-5), so deep stacks
+  (e.g. with `--asym-double-conv`) start with vanishing signal and gradients
+  and stay flat for hundreds of iterations. `window` multiplies by
+  window size / valid inputs (Liu et al. 2018): a plain convolution where the
+  window is fully valid. It changes the trained function, so evaluate a
+  checkpoint with the value it was trained with (the generator writes model
+  flags into both configs).
+
+Synthetic check (80×80 target, 8×8 coarse, MSE, 300 iterations, validation
+MSE with target variance 0.70): double conv + static features 32 stayed at
+0.70 with `mask-sum` (2 seeds) and reached 0.014 with `window`;
+`--asym-head-features 64` reached 0.018 and its fine-terrain effect varied
+from day to day, whereas without it the variation was ~1e-7.
+
 ### Precipitation loss variants (MSE, SQR, ASYM, STO) and replicas
 
 The intercomparison trains precipitation with four losses. All four exist now,
