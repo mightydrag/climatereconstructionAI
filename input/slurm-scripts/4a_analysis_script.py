@@ -930,7 +930,7 @@ def parse_args() -> argparse.Namespace:
                         "--wet-threshold auto, the ETCCDI wet day); a number is "
                         "taken in the file unit")
     # --- fraction of gap closed ---------------------------------------------
-    p.add_argument("--fgc-error", choices=("mae", "mse"), default="mae",
+    p.add_argument("--fgc-error", choices=("mae", "mse"), default="mse",
                    help="Error measure of the fraction of gap closed: "
                         "1 - E_NN / E_baseline with E = MAE (default) or MSE "
                         "(MSE matches the training loss)")
