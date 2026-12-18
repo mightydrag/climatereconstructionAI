@@ -58,10 +58,13 @@ def test_intercomparison_pdf(tmp_path, var):
             runs += ["--run", f"{model}=--path-original {ref_dir} --path-nn {d} --var {var} "
                               f"--file-pattern-ref ref_{{year}}.nc --file-pattern-nn nn_{{year}}.nc"]
     out = tmp_path / "out"
-    m.main(runs + ["--common", "--year-min 2011 --year-max 2012", "--out-dir", str(out),
+    m.main(runs + ["--hist-points", "P1:40.3:-4.5", "--common", "--year-min 2011 --year-max 2012", "--out-dir", str(out),
                    "--tag", var])
-    assert (out / f"{var}_intercomparison.pdf").stat().st_size > 10_000
+    for name in ("gonzalez_abad_2025", "cordex_ml_bench"):
+        assert (out / f"{var}_{name}.pdf").stat().st_size > 10_000
     df = pd.read_csv(out / f"{var}_intercomparison.csv")
+    cmb = df[df.paper == "CMB26"]
+    df = df[df.paper == "GA25"].rename(columns={"value": "median"})
     if var == "tp":
         assert {"mean_relbias", "p99_relbias", "r01_relbias", "rx1day_relbias",
                 "sdii_relbias", "rmse", "iav_ratio"} <= set(df.metric)
@@ -73,3 +76,8 @@ def test_intercomparison_pdf(tmp_path, var):
         assert "txx_bias" not in set(df.metric)
         sr = df[(df.model == "SMOOTH") & (df.metric == "std_ratio")]["median"]
         assert (sr < 0.9).all()
+        assert {"rmse", "clim_mean", "txx", "ralsd", "pss", "iav"} <= set(cmb.metric)
+        pss = cmb[cmb.metric == "pss"].groupby("model")["value"].mean()
+        assert pss["GOOD"] > pss["SMOOTH"]
+    if var == "tp":
+        assert {"rmse", "clim_mean", "sdii", "rx1day", "ralsd", "lhd"} <= set(cmb.metric)
