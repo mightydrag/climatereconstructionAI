@@ -20,6 +20,11 @@
 #   ERA5_VARS=q850,tp_era5 sbatch ...       inputs trained on ERA5, corrected against
 #                                           ERA5 instead of CERRA (default: all keys
 #                                           with an era5 source; ERA5_VARS= for none)
+#   BC=mbcn sbatch --mem=64G ...            multivariate bias correction (MBCn, joint
+#                                           over all variables of PRE_VARS and of
+#                                           ERA5_VARS) instead of the per-variable QDM;
+#                                           output goes to MPI_MBCN. Use it with the few
+#                                           inputs of one experiment, not with all keys
 #   REG=ger16 sbatch ...                    region of the 2deg reference (default ger)
 # Run "DRY_RUN=1 bash input/slurm-scripts/qdm-mpige.sh preprocess" on a login
 # node first to see the cdo commands (only the preprocess stage has a dry run).
@@ -49,7 +54,10 @@ ERA5="${ERA5:-$WORK/era5_data}"            # pre_process_era5.py / shift_daily.p
 REG="${REG:-ger32}"                           # region of the 2deg reference files
 MPI="${MPI:-$WORK/mpi-ge}"              # preprocessed (raw) MPI fields
 QDM="${QDM:-$WORK/qdm_mpige}"               # fitted transfer functions
-MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields
+MPI_QDM="${MPI_QDM:-$WORK/mpige_2deg_qdm}"  # corrected MPI fields (BC=qdm)
+BC="${BC:-qdm}"                             # bias correction: qdm | mbcn
+case "$BC" in qdm|mbcn) ;; *) echo "ERROR: unknown BC '$BC' (qdm|mbcn)" >&2; exit 2 ;; esac
+MPI_MBCN="${MPI_MBCN:-$WORK/mpige_2deg_mbcn}"  # corrected MPI fields (BC=mbcn)
 SSP="${SSP:-ssp370}"
 MEMBERS="${MEMBERS:-r*i1p1f1}"
 CAL="${CAL:-1985-2015}"                     # calibration period (hist + SSP years)
@@ -112,7 +120,7 @@ LD_LIBRARY_PATH_PRE_CONDA="${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONUNBUFFERED=1       # progress lines appear in the log as they happen
 cd "$REPO"
-echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
+echo "stage=$STAGE bc=$BC ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
 VARTAB=climatereconstructionai/variables.py
 FIT_VARS="$(python3 $VARTAB shorts "$PRE_VARS")"   # e.g. t2m -> 2t, mslp -> msl
 # ERA5-trained inputs: "key short ncname glob" per line (unset = all of them)
@@ -140,38 +148,84 @@ preprocess)
 fit)
     unset LD_LIBRARY_PATH
     mkdir -p "$QDM"
-    if [ -n "$FIT_VARS" ]; then
-        common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
-                --ratio-vars auto --period "$CAL" --group-by-month
-                --precip-trace "$TRACE" --time-floor D)
-        # historical members: EQM on the calibration climate
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
-            --out "$QDM/qdm_hist.npz"
-        # scenario: QDM in 30-year windows (2015-2044 ... 2071-2100)
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
-            --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
-            --out "$QDM/qdm_${SSP}.npz"
+    if [ "$BC" = mbcn ]; then
+        # one joint MBCn over all variables per reference instead of a
+        # per-variable QDM; the scenario is corrected in windows at apply time
+        if [ -n "$FIT_VARS" ]; then
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn fit \
+                --ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto \
+                --period "$CAL" --group month \
+                --precip-trace "$TRACE" --time-floor D --jobs "$JOBS" \
+                --out "$QDM/mbcn_${SSP}"
+        fi
+        mkdir -p "$QDM_ERA5"
+        e5vars=(); e5refs=()
+        while read -r key short name pat; do
+            [ -n "$key" ] || continue
+            e5vars+=("$short:$name"); e5refs+=(--ref "$pat")
+        done <<< "$ERA5_REFS"
+        if [ ${#e5vars[@]} -gt 0 ]; then
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn fit \
+                "${e5refs[@]}" --mod "$HIST,$SCEN" --vars "$(IFS=,; echo "${e5vars[*]}")" \
+                --keys auto --period "$CAL" --group month \
+                --precip-trace "$TRACE" --time-floor D --jobs "$JOBS" \
+                --out "$QDM_ERA5/mbcn_${SSP}"
+        fi
+    else
+        if [ -n "$FIT_VARS" ]; then
+            common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
+                    --ratio-vars auto --period "$CAL" --group-by-month
+                    --precip-trace "$TRACE" --time-floor D)
+            # historical members: EQM on the calibration climate
+            python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
+                --out "$QDM/qdm_hist.npz"
+            # scenario: QDM in 30-year windows (2015-2044 ... 2071-2100)
+            python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
+                --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
+                --out "$QDM/qdm_${SSP}.npz"
+        fi
+        # ERA5-trained inputs: one fit per variable against its ERA5 product; the
+        # dry-day trace only for precipitation (not for humidity, kg/kg)
+        mkdir -p "$QDM_ERA5"
+        while read -r key short name pat; do
+            [ -n "$key" ] || continue
+            echo "--- $key: reference $pat ($name)"
+            tr=()
+            case "$key" in tp*) tr=(--precip-trace "$TRACE") ;; esac
+            e5=(--ref "$pat" --mod "$HIST,$SCEN" --vars "$short:$name" --keys auto
+                --ratio-vars auto --period "$CAL" --group-by-month "${tr[@]}" --time-floor D)
+            python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
+                --out "$QDM_ERA5/qdm_hist_${key}.npz"
+            python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
+                --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
+                --out "$QDM_ERA5/qdm_${SSP}_${key}.npz"
+        done <<< "$ERA5_REFS"
     fi
-    # ERA5-trained inputs: one fit per variable against its ERA5 product; the
-    # dry-day trace only for precipitation (not for humidity, kg/kg)
-    mkdir -p "$QDM_ERA5"
-    while read -r key short name pat; do
-        [ -n "$key" ] || continue
-        echo "--- $key: reference $pat ($name)"
-        tr=()
-        case "$key" in tp*) tr=(--precip-trace "$TRACE") ;; esac
-        e5=(--ref "$pat" --mod "$HIST,$SCEN" --vars "$short:$name" --keys auto
-            --ratio-vars auto --period "$CAL" --group-by-month "${tr[@]}" --time-floor D)
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
-            --out "$QDM_ERA5/qdm_hist_${key}.npz"
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
-            --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
-            --out "$QDM_ERA5/qdm_${SSP}_${key}.npz"
-    done <<< "$ERA5_REFS"
     ;;
 
 apply)
     unset LD_LIBRARY_PATH
+    if [ "$BC" = mbcn ]; then
+        # MBCn adjusts all variables of a member jointly: one call per var set,
+        # output into MPI_MBCN/<key>/ like the QDM output
+        out="$MPI_MBCN"
+        if [ -n "$FIT_VARS" ]; then
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
+                --qdm "$QDM/mbcn_${SSP}" --mod "$HIST" --vars "$FIT_VARS" \
+                --keys auto --window 0 --time-floor D --jobs "$JOBS" --out-dir "$out"
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
+                --qdm "$QDM/mbcn_${SSP}" --mod "$SCEN" --vars "$FIT_VARS" \
+                --keys auto --window 30 --step 10 --time-floor D --jobs "$JOBS" --out-dir "$out"
+        fi
+        if [ -n "$ERA5_SHORTS" ]; then
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
+                --qdm "$QDM_ERA5/mbcn_${SSP}" --mod "$HIST" --vars "$ERA5_SHORTS" \
+                --keys auto --window 0 --time-floor D --jobs "$JOBS" --out-dir "$out"
+            python3 -m climatereconstructionai.quantile_mapping.ensemble_mbcn apply \
+                --qdm "$QDM_ERA5/mbcn_${SSP}" --mod "$SCEN" --vars "$ERA5_SHORTS" \
+                --keys auto --window 30 --step 10 --time-floor D --jobs "$JOBS" --out-dir "$out"
+        fi
+    else
     IFS=, read -ra vars <<< "$APPLY_VARS"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
@@ -201,6 +255,7 @@ apply)
         fi
     done
     [ "$failed" -eq 0 ]
+    fi
     ;;
 
 *)

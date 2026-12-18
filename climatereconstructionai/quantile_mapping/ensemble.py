@@ -527,10 +527,16 @@ def cmd_apply(args):
             if os.path.exists(out) and not args.overwrite:
                 print("  skip (exists) {}".format(out))
                 continue
-            if windowed:
-                apply_windowed(f, out, args.qdm, [var])
-            else:
-                apply_qdm_to_netcdf(f, out, args.qdm, data_types=[var])
+            try:
+                if windowed:
+                    apply_windowed(f, out, args.qdm, [var])
+                else:
+                    apply_qdm_to_netcdf(f, out, args.qdm, data_types=[var])
+            except Exception as exc:
+                raise RuntimeError(
+                    "error while correcting input file:\n  {}\n"
+                    "({}: {})".format(f, type(exc).__name__, exc)
+                ) from exc
             print("  {} -> {}".format(os.path.basename(f), out))
 
 

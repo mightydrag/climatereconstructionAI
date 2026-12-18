@@ -29,6 +29,9 @@
 #     --grid-from FILE 2deg remap-target file   (default: env GRID_FROM, else an
 #                          ERA5/CERRA t2m 2deg file of HIST_START and REG)
 #     --trace X        dry-day threshold, mm    (default: 0.1, see qdm-mpige.sh)
+#     --bc METHOD      bias correction method   (default: qdm; mbcn = joint
+#                          multivariate MBCn, output in MPI_MBCN, 64 GB
+#                          unless --mem is given). Use the same one for fit and apply
 #
 #   ./submit-qdm-mpige.sh -t 04:00:00 --mem=5000 -- preprocess
 #       job name : qdm-mpige-preprocess-ssp370-1985-2015-ger
@@ -93,7 +96,7 @@ while [ $i -lt $n ]; do
     # skip stray blank args (e.g. a '\ ' line continuation leaves a literal space)
     [ -n "${a//[[:space:]]/}" ] || { i=$((i + 1)); continue; }
     case "$a" in
-        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace)
+        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace|--bc)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
             case "${STAGE_ARGS[$i]}" in
                 --*) echo "ERROR: $a needs a value, got '${STAGE_ARGS[$i]}'" >&2; exit 2 ;;
@@ -109,6 +112,7 @@ while [ $i -lt $n ]; do
                 --jobs)      JOBS="${STAGE_ARGS[$i]}" ;;
                 --grid-from) export GRID_FROM="${STAGE_ARGS[$i]}" ;;
                 --trace)     export TRACE="${STAGE_ARGS[$i]}" ;;
+                --bc)        export BC="${STAGE_ARGS[$i]}" ;;
             esac ;;
         *) echo "ERROR: unknown stage option '$a'" >&2; usage ;;
     esac
@@ -124,21 +128,27 @@ if [ -n "$EXPERIMENT" ]; then
     W=/work/uo1075/u244085
     MPI="${MPI:-$W/mpi-ge_$REG}"; QDM="${QDM:-$W/qdm_mpige_$REG}"
     MPI_QDM="${MPI_QDM:-$W/mpige_2deg_qdm_$REG}"
-    export PRE_VARS ERA5_VARS MPI QDM MPI_QDM
+    MPI_MBCN="${MPI_MBCN:-$W/mpige_2deg_mbcn_$REG}"
+    export PRE_VARS ERA5_VARS MPI QDM MPI_QDM MPI_MBCN
     echo "experiment $EXPERIMENT"
     echo "  variables: $ERA5_VARS"
-    echo "  folders  : $MPI  $QDM  $MPI_QDM"
+    echo "  folders  : $MPI  $QDM  $([ "${BC:-qdm}" = mbcn ] && echo "$MPI_MBCN" || echo "$MPI_QDM")"
 fi
 REG="${REG:-ger}"
+BC="${BC:-qdm}"
+case "$BC" in qdm|mbcn) ;; *) echo "ERROR: unknown --bc '$BC' (qdm|mbcn)" >&2; exit 2 ;; esac
+BC_MEM=()     # before SBATCH_OPTS in the command: a --mem given by the user wins
+[ "$BC" = mbcn ] && [ "$STAGE" != preprocess ] && BC_MEM=(--mem=64G)
 
 # the worker script reads these from the environment
-export SSP CAL MEMBERS REG JOBS
+export SSP CAL MEMBERS REG JOBS BC
 
 # ---- tag, job name, log names ------------------------------------------------
 if [ -n "${QDM_JOB_TAG:-}" ]; then
     tag="$QDM_JOB_TAG"
 else
     tag="$STAGE-$SSP-$CAL-$REG"
+    [ "$BC" != qdm ] && tag+="-$BC"
     [ "$MEMBERS" != "all" ] && tag+="-m${MEMBERS}"
 fi
 tag="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._+=-' '_')"
@@ -156,6 +166,7 @@ cmd=(sbatch
      --job-name="$job_name"
      --output="$LOG_DIR/${job_name}.o%j"
      --error="$LOG_DIR/${job_name}.e%j"
+     ${BC_MEM[@]+"${BC_MEM[@]}"}
      ${SBATCH_OPTS[@]+"${SBATCH_OPTS[@]}"}
      "$JOB_SCRIPT" "$STAGE")
 
@@ -176,7 +187,8 @@ fi
 mkdir -p "$LOG_DIR"
 jid="$("${cmd[@]}")"
 echo "  submitted: job id $jid"
+bc_opt=""; [ "$BC" = qdm ] || bc_opt=" --bc $BC"
 case "$STAGE" in
-    preprocess) echo "  next     : ./submit-qdm-mpige.sh --parsable --dependency=afterok:$jid -- fit" ;;
-    fit)        echo "  next     : ./submit-qdm-mpige.sh --dependency=afterok:$jid -- apply" ;;
+    preprocess) echo "  next     : ./submit-qdm-mpige.sh --parsable --dependency=afterok:$jid -- fit$bc_opt" ;;
+    fit)        echo "  next     : ./submit-qdm-mpige.sh --dependency=afterok:$jid -- apply$bc_opt" ;;
 esac
