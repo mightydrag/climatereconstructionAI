@@ -444,9 +444,16 @@ def main(argv=None):
                         outs.append((key, out_file, out_file + ".tmp"))
                 if not outs:
                     continue
+                # unique per job (pid) and per level set: two runs with
+                # different --vars (e.g. q500 added) must not read/clobber
+                # each other's combined tmp -- a stale comb made a later
+                # -sellevel fail with "Level <x> not found" on data that has it
                 comb = os.path.join(args.out, keys_g[0],
-                                    ".{}_{}_{}_{}_{}_levels.nc.tmp".format(
-                                        keys_g[0], args.model, exp, mem, first, last))
+                                    ".{}_{}_{}_{}_{}_{}_{}_levels.nc.tmp".format(
+                                        keys_g[0], args.model, exp, mem, first, last,
+                                        "-".join(str(VARIABLES[k]["level"])
+                                                 for k, _, _ in outs),
+                                        os.getpid()))
                 levels = ",".join(str(VARIABLES[k]["level"]) for k, _, _ in outs)
                 extract = [args.cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
                            "-P", str(args.cdo_threads), "--reduce_dim",
@@ -580,6 +587,12 @@ def main(argv=None):
         rc, log, failed_cmd = 0, "", None
         for cmd in job["cmds"]:
             rc, log = run(cmd, args.dry_run)
+            # cdo only warns (rc 0) when a requested level is missing from the
+            # input; without this the failure surfaces later, confusingly, in a
+            # downstream -sellevel on the combined tmp
+            if rc == 0 and "sellevel" in log and "not found" in log:
+                rc = 1
+                log += "\nERROR: a requested level is missing from the input file(s)"
             if rc:
                 failed_cmd = cmd
                 break
