@@ -156,6 +156,15 @@ FRACTION OF GAP CLOSED:
   stats-file header -- the per-year coarse input files used (or the
   coarse-grid files + --coarse-centers when the baseline is their bilinear
   interpolation), or the climatology fallback when no coarse files exist.
+  --fgc-baseline era5 (default; 'coarse' selects the CERRA coarse input)
+  uses the ERA5 input fields as the gap baseline (--era5-template, default:
+  the coarse template with 'cerra_dm_' -> 'era5_dm_'; falls back to the
+  CERRA coarse files, then the climatology, when the ERA5 files are
+  missing). For the
+  2 deg ERA5 source products the template takes the ERA5 tokens {evar}
+  {elev} {etag} {eprefix} (variables.py), e.g.
+  '{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}_{reg}_2deg.nc'
+  -> era5_dm_pr_2025_remapcon_ger32_2deg.nc for tp.
 
 MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
@@ -215,6 +224,10 @@ File-name patterns and --mask-file support these placeholders:
                 resolution; the target products use the high-res suffix,
                 e.g. ..._ger_01deg.nc
     {tag} / {res} can be overridden per run with --tag / --res.
+    ERA5 templates (--era5-template) additionally support:
+    {evar} {elev} {etag} {eprefix}  -> the ERA5/MPI source name, pressure
+                level, product tag and file prefix of the variable
+                (variables.py), e.g. tp -> era5_dm_pr_<year>_remapcon_ger_2deg.nc
 """
 
 import argparse
@@ -266,6 +279,50 @@ try:
 except Exception as exc:
     print(f"WARNING: could not load humidity ({exc}); "
           "--derive-vpd will be skipped")
+
+# CERRA key -> ERA5/MPI source name and product tokens (variables.py, loaded
+# by path like humidity so the compute node does not need the package), for
+# the {evar}/{elev}/{etag}/{eprefix} file-name tokens of --era5-template.
+# Two naming families exist: the pre_process_era5.py products (ERA5_TWINS
+# channel names, e.g. era5_day_tp_..._2deg.nc, era5_dm_rzwc_..._remapcon_land)
+# and the raw ERA5/MPI source products (CMIP6 names, e.g.
+# era5_dm_pr_2025_remapcon_ger32_2deg.nc); era5_candidates() lists both and
+# the pattern resolution picks the one whose file exists.
+vartab = None
+ERA5_EVAR, ERA5_ELEV, ERA5_ETAG, ERA5_EPREFIX = {}, {}, {}, {}
+
+
+def era5_candidates(var):
+    """[(evar, eprefix, etag, elev)] for `var`: the ERA5_TWINS product name
+    first, then the raw MPI/ERA5 (CMIP6) source name; deduplicated."""
+    cands = []
+    twin = getattr(vartab, "ERA5_TWINS", {}).get(var)
+    if twin:
+        lev = twin.get("level")
+        cands.append((twin.get("var", var), twin.get("prefix", "dm"),
+                      twin.get("tag", "remapcon"),
+                      f"_lev{int(lev) * 100}" if lev else ""))
+    entry = (getattr(vartab, "VARIABLES", {}) or {}).get(var) or {}
+    mv = (entry.get("mpi") or {}).get("var")
+    if mv:
+        cands.append((mv, "dm", "remapcon", ""))
+    if not cands:
+        cands.append((var, "dm", "remapcon", ""))
+    return list(dict.fromkeys(cands))
+
+
+try:
+    _vt_spec = importlib.util.spec_from_file_location(
+        "crai_variables",
+        REPO_ROOT / "climatereconstructionai" / "variables.py")
+    vartab = importlib.util.module_from_spec(_vt_spec)
+    _vt_spec.loader.exec_module(vartab)
+    for _k in getattr(vartab, "VARIABLES", {}):
+        _c = era5_candidates(_k)[0]
+        ERA5_EVAR[_k], ERA5_EPREFIX[_k], ERA5_ETAG[_k], ERA5_ELEV[_k] = _c
+except Exception as exc:
+    print(f"WARNING: could not load variables.py ({exc}); the "
+          "{evar}/{elev}/{etag}/{eprefix} tokens fall back to the variable name")
 
 DROUGHT_METRIC_NAMES = (
     ["intensity_nn", "intensity_ref"]
@@ -552,7 +609,8 @@ def discrete_cmap_norm(cmap, lo, hi, levels, vals):
     return cmap_obj, BoundaryNorm(bounds, ncolors=ncolors, extend=extend), bounds
 
 
-def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
+def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args,
+                            fgc_base="coarse input"):
     """One figure per metric with one panel per evaluated variable (the main
     variable and the derived vpd), sharing vmin/vmax and a discretised
     colour bar (--cbar-levels). Written to <out_dir>/combined_<metric>_*.png."""
@@ -605,7 +663,7 @@ def combined_metric_figures(out_dir, main_var, main_tag, vpd_dir, years, args):
                 da.plot(ax=ax, cmap=cmap_obj, vmin=lo, vmax=hi,
                         cbar_kwargs={"label": key})
             ax.set_title(f"{name}, {ylab}")
-        fig.suptitle(f"{key} per grid cell, {ylab}")
+        fig.suptitle(f"{key} per grid cell, {ylab} (FGC ref: {fgc_base})")
         fig.text(0.99, 0.005, metric_note(key), ha="right", va="bottom",
                  fontsize=7.5, style="italic", color="0.35")
         plt.tight_layout(rect=(0, 0.03, 1, 0.95))
@@ -733,6 +791,28 @@ def parse_args() -> argparse.Namespace:
                         "baseline (tokens {var} {year} {reg}, glob chars ok); overrides "
                         "the args file's --data-file-template, e.g. for runs whose "
                         "inputs are native 2 deg files or whose target is a residual")
+    p.add_argument("--fgc-baseline", choices=("era5", "coarse"), default="era5",
+                   help="Gap baseline of the fraction of gap closed: 'era5' "
+                        "(default) = the ERA5 input fields (--era5-template, "
+                        "default: the coarse template with 'cerra_dm_' -> "
+                        "'era5_dm_'); 'coarse' = the run's CERRA coarse input "
+                        "(--data-file-template / "
+                        "--coarse-template / --coarse-centers files); 'era5' = the "
+                        "ERA5 input fields instead (--era5-template, default: the "
+                        "coarse template with 'cerra_dm_' replaced by 'era5_dm_'), "
+                        "i.e. the driving model's own field as the reference gap")
+    p.add_argument("--era5-template", default=None,
+                   help="[--fgc-baseline era5] file template of the ERA5 input "
+                        "files used as the FGC gap baseline; default: the coarse "
+                        "template with 'cerra_dm_' -> 'era5_dm_' (the filled "
+                        "0.1 deg copies, named after the CERRA variable). For the "
+                        "2 deg ERA5 source products use the ERA5 tokens, e.g. "
+                        "'{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_"
+                        "{etag}_{reg}_2deg.nc' (tp -> era5_dm_pr_<year>_remapcon_"
+                        "<reg>_2deg.nc). Tokens: {var} {evar} {elev} {etag} "
+                        "{eprefix} {year} {reg}, glob chars ok. The NetCDF "
+                        "variable inside is --var-file-coarse, as for the coarse "
+                        "input")
     p.add_argument("--var-file-coarse", default=None,
                    help="NetCDF variable name in the coarse-input files "
                         "(default: same as --var-file)")
@@ -1036,7 +1116,7 @@ def extract_year(path):
 NN_SUFFIX = "output"
 
 
-def subst_tokens(s, var, year=None, reg="ger"):
+def subst_tokens(s, var, year=None, reg="ger", ecand=None):
     """Substitute the file-name tokens in a pattern/path string by plain
     string replacement (unlike str.format(), stray braces cannot crash the
     run; an unknown token stays literal and check_files reports it):
@@ -1049,17 +1129,57 @@ def subst_tokens(s, var, year=None, reg="ger"):
                   DEFAULT_TAG otherwise)
       {res}    -> the resolution suffix (DEFAULT_RES)
       {nn}     -> the evaluation file kind (--nn-suffix: output / sample)
+      {evar}   -> the ERA5/MPI source name of the variable (variables.py:
+                  era5 twin channel, else mpi.var), e.g. tp -> 'pr' or 'tp';
+                  used in --era5-template for the ERA5 products, e.g.
+                  era5_dm_pr_<year>_remapcon_<reg>_2deg.nc
+      {elev}   -> pressure-level suffix, e.g. '_lev85000' (q850, ...), else ''
+      {etag}   -> the ERA5 coarse product tag (default 'remapcon')
+      {eprefix}-> the ERA5 file prefix ('dm' daily mean, 'day' for
+                  --stat max/min/sum products)
+      ecand    -> optional (evar, eprefix, etag, elev) candidate overriding the
+                  default first candidate of era5_candidates(var)
     """
     s = str(s)
     s = s.replace("{nn}", NN_SUFFIX)
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
+    if ecand is not None:
+        s = s.replace("{evar}", ecand[0])
+        s = s.replace("{eprefix}", ecand[1])
+        s = s.replace("{etag}", ecand[2])
+        s = s.replace("{elev}", ecand[3])
+    else:
+        s = s.replace("{evar}", ERA5_EVAR.get(str(var), str(var)))
+        s = s.replace("{elev}", ERA5_ELEV.get(str(var), ""))
+        s = s.replace("{etag}", ERA5_ETAG.get(str(var), "remapcon"))
+        s = s.replace("{eprefix}", ERA5_EPREFIX.get(str(var), "dm"))
     s = s.replace("{reg}", str(reg))
     s = s.replace("{var}", str(var))
     if year is not None:
         s = s.replace("{year}", str(year))
     return s
+
+
+def resolve_pattern_files(tpl, var, reg="ger", year=None):
+    """Substitute a file-name pattern; when it uses the ERA5 tokens
+    ({evar}/{eprefix}/{etag}/{elev}), try era5_candidates(var) in order and
+    return the first whose substituted file(s) exist (glob chars honoured),
+    so both the pre_process_era5 product name and the raw ERA5/MPI source
+    name work. Falls back to the first candidate."""
+    t = str(tpl)
+    if not any(tok in t for tok in ("{evar}", "{eprefix}", "{etag}", "{elev}")):
+        return subst_tokens(t, var, year=year, reg=reg)
+    cands = era5_candidates(var)
+    for cand in cands:
+        s = subst_tokens(t, var, year=year, reg=reg, ecand=cand)
+        if any(c in s for c in "*?["):
+            if glob.glob(s):
+                return s
+        elif Path(s).is_file():
+            return s
+    return subst_tokens(t, var, year=year, reg=reg, ecand=cands[0])
 
 
 def pattern_path(base_dir, pattern, var, year, reg="ger"):
@@ -1146,7 +1266,7 @@ def resolve_inputs(args):
             t = str(tpl)
             if not Path(t).is_absolute():
                 t = str(base / t)
-            t = subst_tokens(t, var, year=year, reg=region)
+            t = resolve_pattern_files(t, var, reg=region, year=year)
             if any(c in t for c in "*?["):
                 m = sorted(glob.glob(t))
                 if m:
@@ -1224,26 +1344,46 @@ def resolve_inputs(args):
 
         # ---- coarse input files (gap baseline for the fraction of gap
         # closed): --data-file-template as in the run's args file (same
-        # tokens/globs as the target template), else --input-file-template
+        # tokens/globs as the target template), else --input-file-template.
+        # --fgc-baseline era5 uses the ERA5 input fields instead (default:
+        # the coarse template with 'cerra_dm_' -> 'era5_dm_'); if those are
+        # missing, the CERRA coarse template is tried before the climatology
+        # fallback
         coarse_files = {}
-        coarse_template = (args.coarse_template or cfg_get("data-file-template")
-                           or cfg_get("input-file-template"))
-        if coarse_template:
-            for y in files:
-                coarse_files[y] = Path(template_file(coarse_template, year=y))
-            absent = [str(f) for f in coarse_files.values() if not f.is_file()]
+        cerra_template = (args.coarse_template or cfg_get("data-file-template")
+                          or cfg_get("input-file-template"))
+        candidates = []
+        if args.fgc_baseline == "era5":
+            era5_tpl = args.era5_template or (
+                cerra_template.replace("cerra_dm_", "era5_dm_")
+                if cerra_template else None)
+            if era5_tpl:
+                candidates.append(era5_tpl)
+        if cerra_template:
+            candidates.append(cerra_template)
+        for coarse_template in candidates:
+            cand_files = {y: Path(template_file(coarse_template, year=y))
+                          for y in files}
+            absent = [str(f) for f in cand_files.values() if not f.is_file()]
             if absent:
+                if coarse_template != candidates[-1]:
+                    print(f"WARNING: {len(absent)} file(s) from\n  {coarse_template}\n"
+                          f"are missing, e.g.\n  {absent[0]}\n"
+                          "  -> trying the next FGC baseline candidate")
+                    continue
                 # e.g. native 2 deg inputs or a residual target: the template
                 # names no file for the TARGET variable -> no coarse baseline
                 print(f"WARNING: {len(absent)} coarse input file(s) from "
                       f"{coarse_template} are missing, e.g.\n  {absent[0]}\n"
                       "  -> fraction of gap closed falls back to the climatology "
                       "baseline (pass --coarse-template to name the coarse files)")
-                coarse_files = {}
-            else:
-                print(f"coarse input: {len(coarse_files)} years from "
-                      f"{coarse_template}")
-        else:
+                continue
+            coarse_files = cand_files
+            src = ("ERA5 input" if args.fgc_baseline == "era5"
+                   and coarse_template == candidates[0] else "coarse input")
+            print(f"{src}: {len(coarse_files)} years from {coarse_template}")
+            break
+        if not candidates:
             # no template: fall back to this variable's INPUT JSON of
             # --test-names (the target JSONs are the last --n-target-data
             # entries), when listed
@@ -1335,18 +1475,27 @@ def resolve_inputs(args):
     }
     # coarse input files: --path-coarse when given (strict: missing files fail
     # in check_files); otherwise default to the reference dir (lenient: only
-    # years whose file exists are used, else climatology-baseline fallback)
+    # years whose file exists are used, else climatology-baseline fallback).
+    # --fgc-baseline era5 swaps the file pattern to the ERA5 input files
+    # (default: the coarse pattern with 'cerra_dm_' -> 'era5_dm_')
     coarse_files = {}
     explicit_coarse = args.path_coarse is not None
     path_coarse = args.path_coarse or args.path_original
+    coarse_pattern = args.file_pattern_coarse
+    if args.fgc_baseline == "era5":
+        coarse_pattern = (args.era5_template
+                          or coarse_pattern.replace("cerra_dm_", "era5_dm_"))
     for y in years:
-        cf = pattern_path(path_coarse, args.file_pattern_coarse, args.var, y)
+        cf = Path(path_coarse) / resolve_pattern_files(coarse_pattern, args.var,
+                                                       year=y)
         if explicit_coarse or Path(cf).is_file():
             coarse_files[y] = cf
     if coarse_files:
         src = "--path-coarse" if explicit_coarse else (
-            f"--path-original with pattern '{args.file_pattern_coarse}' "
+            f"--path-original with pattern '{coarse_pattern}' "
             "(override with --path-coarse/--file-pattern-coarse)")
+        if args.fgc_baseline == "era5":
+            src = f"ERA5 input ({src})"
         print(f"coarse input: {len(coarse_files)} years from {src}")
     else:
         print("coarse input: no coarse files matched -> fraction of gap closed "
@@ -2905,17 +3054,20 @@ def main() -> None:
               + (f" coarse-grid='{args.file_pattern_coarse_grid}'"
                  if coarse_grid_files else ""))
     # which files define the gap for the fraction of gap closed
+    fgc_src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
     if bilinear_coarse:
-        print(f"FGC baseline: bilinear interpolation of the coarse-GRID files "
+        print(f"FGC baseline: bilinear interpolation of the {fgc_src} GRID files "
               f"onto the target grid (cell centers from {args.coarse_centers}):")
         for y in years:
             if y in coarse_grid_files:
                 print(f"  {y}: {coarse_grid_files[y]}")
     elif coarse_files:
-        print(f"FGC baseline: coarse input files on the target grid "
+        print(f"FGC baseline: {fgc_src} files on the target grid "
               f"(--file-pattern-coarse '{args.file_pattern_coarse}'"
               + (f", --coarse-template '{args.coarse_template}'"
-                 if args.coarse_template else "") + "):")
+                 if args.coarse_template else "")
+              + (f", --era5-template '{args.era5_template}'"
+                 if args.era5_template else "") + "):")
         for y in years:
             if y in coarse_files:
                 print(f"  {y}: {coarse_files[y]}")
@@ -3599,8 +3751,8 @@ def main() -> None:
         ok = np.isfinite(coarse_all)
         gap_all = coarse_all[ok] - ref_all[ok]
         e_nn_all = nn_all[ok] - ref_all[ok]
-        fgc_base = ("bilinear-interpolated coarse input" if bilinear_coarse
-                    else "coarse input")
+        src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
+        fgc_base = ("bilinear-interpolated " + src) if bilinear_coarse else src
     else:
         gap_all = ref_all - ref_all.mean()
         e_nn_all = nn_all - ref_all
@@ -3985,9 +4137,11 @@ def main() -> None:
 
         var_ratio_anom_scalar = float(var_n / var_r) if var_r > 0 else np.nan
         fgc_anom_scalar = float(1 - s_fgc_n / s_fgc_d) if s_fgc_d > 0 else np.nan
-        fgc_base_a = (("bilinear-interpolated coarse input" if bilinear_coarse
-                       else "coarse input") if coarse_files_any
-                      else "climatology baseline") + f", {args.fgc_error.upper()}"
+        src_a = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
+        fgc_base_a = (("bilinear-interpolated " + src_a) if bilinear_coarse
+                      else src_a) if coarse_files_any \
+            else "climatology baseline"
+        fgc_base_a += f", {args.fgc_error.upper()}"
         coarse_anom_stats = pooled_from(ca_acc) if ca_acc["n"] >= 2 else {}
         anom_rows = [
             ("Anomaly explained variance:", ev_anom_scalar, "ev"),
@@ -4165,14 +4319,19 @@ def main() -> None:
         f.write(f"output dir:     {out_dir}\n")
         f.write(f"args file:      {args.args_file}\n")
         f.write(f"mask file:      {mask_file}\n")
+        fgc_src = "ERA5 input" if args.fgc_baseline == "era5" else "coarse input"
         if bilinear_coarse:
-            f.write("FGC baseline: bilinear interpolation of the coarse-grid "
+            f.write(f"FGC baseline: bilinear interpolation of the {fgc_src}-grid "
                     f"files onto the target grid (centers {args.coarse_centers})\n")
             for y in sorted(coarse_grid_files):
                 f.write(f"  coarse-grid {y}: {coarse_grid_files[y]}\n")
         elif coarse_files:
-            f.write(f"FGC baseline: coarse input files on the target grid "
-                    f"(pattern '{args.file_pattern_coarse}')\n")
+            f.write(f"FGC baseline: {fgc_src} files on the target grid "
+                    f"(pattern '{args.file_pattern_coarse}'"
+                    + (f", --coarse-template '{args.coarse_template}'"
+                       if args.coarse_template else "")
+                    + (f", --era5-template '{args.era5_template}'"
+                       if args.era5_template else "") + ")\n")
             for y in sorted(coarse_files):
                 f.write(f"  coarse {y}: {coarse_files[y]}\n")
         else:
@@ -4371,7 +4530,8 @@ def main() -> None:
     # metadata line shown in the title of EVERY figure:
     # variable, unit, time span and config name
     meta_line = (f"{var} ({var_file})" + (f" [{unit}]" if unit else "")
-                 + f", {ylab}, config: {config_name or 'manual mode'}")
+                 + f", {ylab}, config: {config_name or 'manual mode'}"
+                 + f", FGC ref: {fgc_base}")
 
     def with_meta(title):
         return f"{title}\n{meta_line}"
@@ -4431,8 +4591,29 @@ def main() -> None:
     def map_and_hist(da, cmap, vmin, vmax, xlabel, unit_label, fname, title,
                      mean_line=True, extra_vlines=(), hist_title=None,
                      hist_range=None, zero_line=0.0):
+        # size the map panel to the map's own aspect (after the 1/cos(lat)
+        # y-stretch set in draw_map): a fixed 2:1 panel leaves large blank
+        # margins beside a tall mid-latitude map
+        fig_h, hist_w, map_w = 5.0, 3.4, 6.0
+        if args.map_zoom == "valid" and da.notnull().any():
+            lat_name, lon_name = detect_spatial_names(da)
+            lat_any = da.notnull().any(dim=lon_name).values
+            lon_any = da.notnull().any(dim=lat_name).values
+            if lat_any.any() and lon_any.any():
+                lat_sel = da[lat_name].values[lat_any]
+                lon_sel = da[lon_name].values[lon_any]
+                if args.map_aspect == "auto":
+                    asp = 1.0 / np.cos(np.radians(float(np.mean(lat_sel))))
+                elif args.map_aspect == "equal":
+                    asp = 1.0
+                else:
+                    asp = float(args.map_aspect)
+                dlat = max(float(lat_sel.max() - lat_sel.min()), 0.5) * 1.04
+                dlon = max(float(lon_sel.max() - lon_sel.min()), 0.5) * 1.04
+                map_w = max(3.0, (dlat * asp / dlon) * (fig_h - 1.3))
         fig, (ax_map, ax_hist) = plt.subplots(
-            1, 2, figsize=(15, 5), gridspec_kw={"width_ratios": [2, 1]}
+            1, 2, figsize=(map_w + hist_w, fig_h),
+            gridspec_kw={"width_ratios": [map_w, hist_w]}
         )
         draw_map(ax_map, da, cmap, vmin, vmax, unit_label)
         ax_map.set_title(with_meta(title))
@@ -5041,7 +5222,8 @@ def main() -> None:
                 print(f"WARNING: {msg}")
             else:
                 combined_metric_figures(out_dir, var, tag,
-                                        vpd_eval_dir, years, args)
+                                        vpd_eval_dir, years, args,
+                                        fgc_base=fgc_base)
 
 
 def run_climate_mode(argv) -> None:
