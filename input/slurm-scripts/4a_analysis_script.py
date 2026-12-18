@@ -281,24 +281,44 @@ except Exception as exc:
 
 # CERRA key -> ERA5/MPI source name and product tokens (variables.py, loaded
 # by path like humidity so the compute node does not need the package), for
-# the {evar}/{elev}/{etag}/{eprefix} file-name tokens of --era5-template,
-# e.g. tp -> era5_dm_pr_<year>_remapcon_<reg>_2deg.nc (mpi.var, prefix dm)
+# the {evar}/{elev}/{etag}/{eprefix} file-name tokens of --era5-template.
+# Two naming families exist: the pre_process_era5.py products (ERA5_TWINS
+# channel names, e.g. era5_day_tp_..._2deg.nc, era5_dm_rzwc_..._remapcon_land)
+# and the raw ERA5/MPI source products (CMIP6 names, e.g.
+# era5_dm_pr_2025_remapcon_ger32_2deg.nc); era5_candidates() lists both and
+# the pattern resolution picks the one whose file exists.
 vartab = None
 ERA5_EVAR, ERA5_ELEV, ERA5_ETAG, ERA5_EPREFIX = {}, {}, {}, {}
+
+
+def era5_candidates(var):
+    """[(evar, eprefix, etag, elev)] for `var`: the ERA5_TWINS product name
+    first, then the raw MPI/ERA5 (CMIP6) source name; deduplicated."""
+    cands = []
+    twin = getattr(vartab, "ERA5_TWINS", {}).get(var)
+    if twin:
+        lev = twin.get("level")
+        cands.append((twin.get("var", var), twin.get("prefix", "dm"),
+                      twin.get("tag", "remapcon"),
+                      f"_lev{int(lev) * 100}" if lev else ""))
+    entry = (getattr(vartab, "VARIABLES", {}) or {}).get(var) or {}
+    mv = (entry.get("mpi") or {}).get("var")
+    if mv:
+        cands.append((mv, "dm", "remapcon", ""))
+    if not cands:
+        cands.append((var, "dm", "remapcon", ""))
+    return list(dict.fromkeys(cands))
+
+
 try:
     _vt_spec = importlib.util.spec_from_file_location(
         "crai_variables",
         REPO_ROOT / "climatereconstructionai" / "variables.py")
     vartab = importlib.util.module_from_spec(_vt_spec)
     _vt_spec.loader.exec_module(vartab)
-    for _k, _v in getattr(vartab, "VARIABLES", {}).items():
-        _e = _v.get("era5") or {}
-        _m = _v.get("mpi") or {}
-        ERA5_EVAR[_k] = _e.get("var") or _m.get("var") or _k
-        _lev = _e.get("level") or _m.get("level")
-        ERA5_ELEV[_k] = f"_lev{int(_lev) * 100}" if _lev else ""
-        ERA5_ETAG[_k] = _e.get("tag", "remapcon")
-        ERA5_EPREFIX[_k] = _e.get("prefix", "dm")
+    for _k in getattr(vartab, "VARIABLES", {}):
+        _c = era5_candidates(_k)[0]
+        ERA5_EVAR[_k], ERA5_EPREFIX[_k], ERA5_ETAG[_k], ERA5_ELEV[_k] = _c
 except Exception as exc:
     print(f"WARNING: could not load variables.py ({exc}); the "
           "{evar}/{elev}/{etag}/{eprefix} tokens fall back to the variable name")
@@ -1091,7 +1111,7 @@ def extract_year(path):
 NN_SUFFIX = "output"
 
 
-def subst_tokens(s, var, year=None, reg="ger"):
+def subst_tokens(s, var, year=None, reg="ger", ecand=None):
     """Substitute the file-name tokens in a pattern/path string by plain
     string replacement (unlike str.format(), stray braces cannot crash the
     run; an unknown token stays literal and check_files reports it):
@@ -1105,28 +1125,56 @@ def subst_tokens(s, var, year=None, reg="ger"):
       {res}    -> the resolution suffix (DEFAULT_RES)
       {nn}     -> the evaluation file kind (--nn-suffix: output / sample)
       {evar}   -> the ERA5/MPI source name of the variable (variables.py:
-                  era5.var, else mpi.var), e.g. tp -> 'pr', t2m -> 'tas';
-                  used in --era5-template for the 2 deg source products,
-                  e.g. era5_dm_pr_<year>_remapcon_<reg>_2deg.nc
+                  era5 twin channel, else mpi.var), e.g. tp -> 'pr' or 'tp';
+                  used in --era5-template for the ERA5 products, e.g.
+                  era5_dm_pr_<year>_remapcon_<reg>_2deg.nc
       {elev}   -> pressure-level suffix, e.g. '_lev85000' (q850, ...), else ''
       {etag}   -> the ERA5 coarse product tag (default 'remapcon')
       {eprefix}-> the ERA5 file prefix ('dm' daily mean, 'day' for
                   --stat max/min/sum products)
+      ecand    -> optional (evar, eprefix, etag, elev) candidate overriding the
+                  default first candidate of era5_candidates(var)
     """
     s = str(s)
     s = s.replace("{nn}", NN_SUFFIX)
     s = s.replace("{var_nc}", VAR_FILE_DEFAULTS.get(str(var), str(var)))
     s = s.replace("{tag}", VAR_TAG_DEFAULTS.get(str(var), DEFAULT_TAG))
     s = s.replace("{res}", DEFAULT_RES)
-    s = s.replace("{evar}", ERA5_EVAR.get(str(var), str(var)))
-    s = s.replace("{elev}", ERA5_ELEV.get(str(var), ""))
-    s = s.replace("{etag}", ERA5_ETAG.get(str(var), "remapcon"))
-    s = s.replace("{eprefix}", ERA5_EPREFIX.get(str(var), "dm"))
+    if ecand is not None:
+        s = s.replace("{evar}", ecand[0])
+        s = s.replace("{eprefix}", ecand[1])
+        s = s.replace("{etag}", ecand[2])
+        s = s.replace("{elev}", ecand[3])
+    else:
+        s = s.replace("{evar}", ERA5_EVAR.get(str(var), str(var)))
+        s = s.replace("{elev}", ERA5_ELEV.get(str(var), ""))
+        s = s.replace("{etag}", ERA5_ETAG.get(str(var), "remapcon"))
+        s = s.replace("{eprefix}", ERA5_EPREFIX.get(str(var), "dm"))
     s = s.replace("{reg}", str(reg))
     s = s.replace("{var}", str(var))
     if year is not None:
         s = s.replace("{year}", str(year))
     return s
+
+
+def resolve_pattern_files(tpl, var, reg="ger", year=None):
+    """Substitute a file-name pattern; when it uses the ERA5 tokens
+    ({evar}/{eprefix}/{etag}/{elev}), try era5_candidates(var) in order and
+    return the first whose substituted file(s) exist (glob chars honoured),
+    so both the pre_process_era5 product name and the raw ERA5/MPI source
+    name work. Falls back to the first candidate."""
+    t = str(tpl)
+    if not any(tok in t for tok in ("{evar}", "{eprefix}", "{etag}", "{elev}")):
+        return subst_tokens(t, var, year=year, reg=reg)
+    cands = era5_candidates(var)
+    for cand in cands:
+        s = subst_tokens(t, var, year=year, reg=reg, ecand=cand)
+        if any(c in s for c in "*?["):
+            if glob.glob(s):
+                return s
+        elif Path(s).is_file():
+            return s
+    return subst_tokens(t, var, year=year, reg=reg, ecand=cands[0])
 
 
 def pattern_path(base_dir, pattern, var, year, reg="ger"):
@@ -1213,7 +1261,7 @@ def resolve_inputs(args):
             t = str(tpl)
             if not Path(t).is_absolute():
                 t = str(base / t)
-            t = subst_tokens(t, var, year=year, reg=region)
+            t = resolve_pattern_files(t, var, reg=region, year=year)
             if any(c in t for c in "*?["):
                 m = sorted(glob.glob(t))
                 if m:
@@ -1433,7 +1481,8 @@ def resolve_inputs(args):
         coarse_pattern = (args.era5_template
                           or coarse_pattern.replace("cerra_dm_", "era5_dm_"))
     for y in years:
-        cf = pattern_path(path_coarse, coarse_pattern, args.var, y)
+        cf = Path(path_coarse) / resolve_pattern_files(coarse_pattern, args.var,
+                                                       year=y)
         if explicit_coarse or Path(cf).is_file():
             coarse_files[y] = cf
     if coarse_files:
