@@ -166,3 +166,34 @@ def test_dry_run_lag_and_soil_column(mp, pool, capsys):
     assert len(rz) == 1 and "--reduce_dim" in rz[0]
     assert "sellevidx(mrsol,3)" in rz[0]
     assert "--ratio-vars tp_era5_lag1" in out and "--keys vsw=rzwc" in out
+
+
+def test_dry_run_grouped_levels_combined_tmp(mp, tmp_path, capsys):
+    """q850_era5+q700_era5+q500_era5 share one raw hus variable: one extract pass
+    with all levels into a per-job unique combined tmp, then one -sellevel per
+    key. The tmp name must carry the level set and the pid, so overlapping runs
+    with different --vars cannot clobber each other's tmp."""
+    root = tmp_path / "CMIP6" / "data"
+    mem = "r1i1p1f1"
+    for y in range(1990, 2015, 5):
+        _touch(str(root / "CMIP/MPI-M/MPI-ESM1-2-LR/historical" / mem / "day" / "hus"
+                   / "gn/v20210901"
+                   / "hus_day_MPI-ESM1-2-LR_historical_{}_gn_{}0101-{}1231.nc"
+                   .format(mem, y, y + 4)))
+    grid = tmp_path / "cerra_2deg.nc"
+    grid.touch()
+    out_dir = tmp_path / "out"
+    rc = mp.main(["--grid-from", str(grid), "--out", str(out_dir), "--pool", str(root),
+                  "--dry-run", "--experiments", "historical:1996-2014",
+                  "--vars", "q850_era5,q700_era5,q500_era5", "--members", mem])
+    assert rc == 0
+    cmds = _cmds(capsys.readouterr().out)
+    extract = [c for c in cmds if "-sellevel,85000,70000,50000" in c]
+    assert len(extract) == 1
+    comb = extract[0].split()[-1]
+    assert comb.endswith("_levels.nc.tmp")
+    assert "85000-70000-50000" in comb          # level set in the tmp name
+    assert comb.startswith(str(out_dir / "q850_era5" / ".q850_era5_"))
+    for lev in ("85000", "70000", "50000"):
+        per = [c for c in cmds if "-sellevel,{} ".format(lev) in c + " "]
+        assert len(per) == 1 and per[0].split()[-2] == comb
