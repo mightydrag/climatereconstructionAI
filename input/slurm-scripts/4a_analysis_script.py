@@ -21,8 +21,8 @@ Two input modes:
                                centers, one 'lon lat' per line) and
                                --coarse-file-template, the gap baseline is instead
                                the coarse-grid field interpolated onto the target
-                               grid (--coarse-interp: nearest = closest cell,
-                               default; linear = bilinear)
+                               grid (--coarse-interp: linear = bilinear,
+                               default; nearest = closest cell)
       - years                <- --start-year/--end-year (CLI --year-min/--year-max
                                override)
       - cell mask            <- --steady-mask-file (template), else
@@ -102,7 +102,7 @@ DISTRIBUTION MATCHING:
   (1 - MAE(NN, ref) / MAE(coarse input, ref), per grid cell and pooled;
   with --coarse-centers the coarse input is first interpolated
   from the coarse grid (centers from the txt file, method --coarse-interp:
-  nearest = closest cell, default) onto the target grid;
+  linear = bilinear, default) onto the target grid;
   falls back to the no-skill climatology baseline when no coarse input
   files are given); ROC curves
   with AUC and Peirce skill score (PSS) for exceedance events at the
@@ -169,6 +169,35 @@ FRACTION OF GAP CLOSED:
   '{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}_{reg}_2deg.nc'
   -> era5_dm_pr_2025_remapcon_ger32_2deg.nc for tp.
 
+FRACTION OF GAP CLOSED ON TAIL EVENTS (--fgc-tail):
+  The FGC above averages over ALL days, so it is dominated by ordinary days.
+  --fgc-tail restricts it to the days of an event, e.g. droughts:
+    --fgc-tail le:0.1          rzwc: days with ref <= the cell's p10
+    --fgc-tail ge:0.9,ge:0.95  vpd: days with ref >= the cell's p90 / p95
+    --fgc-tail lt:abs:1        tp: dry days, ref < 1 (FILE units, e.g. mm/day)
+  Each token is OP:THRESHOLD, OP in lt/le/gt/ge. A plain number in (0, 1) is
+  a quantile of the reference, taken PER GRID CELL over all evaluated years
+  (an extra pre-pass over the reference files); 'abs:<value>' is a fixed
+  threshold in file units. Use le/ge (not lt/gt) for quantiles of
+  precipitation: its low quantiles are often exactly 0.
+  Two FGC maps per token, always ratio-of-sums over all years (the errors are
+  only summed on the event days, with the --fgc-error measure):
+    obs: days where the REFERENCE is in the tail -- "how well does the NN get
+         the observed events right compared with the baseline";
+    any: days where the reference, the NN OR the baseline is in the tail
+         (same threshold) -- also penalises false alarms. Conditioning on
+         the observed events alone rewards a model that predicts the tail
+         too often (the forecaster's dilemma), so read both.
+  Cells with fewer than --fgc-tail-min-days event days (summed over the
+  years) are NaN. Results: rows 'MAE <op> <thr>' / '... any' in the per-metric
+  FGC table and heatmap (pooled = ratio of the error sums over all cells and
+  days), maps fraction_gap_closed_tail_<key>[_any] and tail_<key>_days in the
+  maps file, and one map + histogram figure per token and conditioning.
+  Default --fgc-tail auto: precipitation lt:abs:<1 mm/day in the file
+  unit>,le:0.25 (dry days and the driest quarter), rzwc le:0.1, vpd ge:0.9,
+  other variables off; --fgc-tail off disables it. --fgc-tail-vpd (default
+  auto = ge:0.9) is the spec of the --derive-vpd evaluation.
+
 MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
   levels instead of a continuous gradient (0/1 = continuous).
@@ -194,6 +223,19 @@ DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
   climatology baseline, no coarse VPD input). After both evaluations,
   combined figures with one panel per variable (main variable and vpd) are
   drawn per metric into <out-dir>/combined_<metric>_*.png.
+
+SPATIAL STRUCTURE (PASS 4, per year; --spatial-metrics, auto: precipitation):
+  per-cell scores cannot tell a spatially independent random draw from a
+  coherent one. Pass 4 reports, for the evaluated field (use --nn-suffix
+  sample), the reference and the coarse input on the cells valid in all of
+  them: the distribution of the daily wet-area fraction (share of cells >=
+  the wet-day threshold) and its correlation with the reference; and the
+  statistics of AREA MEANS over --spatial-block-sizes b x b blocks, the whole
+  domain and the regions of --area-mask-file (e.g. catchments): variance
+  ratio, relative biases of the mean, p95, p99 and mean annual maximum, and
+  the correlation with the reference. Independent noise shows up as a
+  variance ratio / p99 bias that falls with the block size. Output: a table
+  in the stats file, <tag>_spatial.csv and <tag>_spatial.png.
 
 PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   for hurdle runs the <name>_hurdle_params.nc files (p_wet, gamma_shape,
@@ -836,11 +878,12 @@ def parse_args() -> argparse.Namespace:
                         "is used as-is, i.e. the coarse value at the same grid "
                         "point as the NN")
     p.add_argument("--coarse-interp", choices=("nearest", "linear"),
-                   default="nearest",
+                   default="linear",
                    help="How a coarse field on a different (e.g. 2 deg) grid is "
-                        "put onto the target grid for the FGC baseline: 'nearest' "
-                        "(default) = the value of the closest coarse cell; "
-                        "'linear' = bilinear interpolation")
+                        "put onto the target grid for the FGC baseline: 'linear' "
+                        "(default) = bilinear interpolation; 'nearest' = the "
+                        "value of the closest coarse cell (blocky: the FGC map "
+                        "then shows the 2 deg cells)")
     p.add_argument("--file-pattern-coarse-grid",
                    default="cerra_dm_{var}_{year}_{tag}_ger_2deg.nc",
                    help="[manual mode, with --coarse-centers] file name pattern of the "
@@ -929,11 +972,46 @@ def parse_args() -> argparse.Namespace:
                         ">= threshold; 'auto': 1 mm/day in the file unit (as "
                         "--wet-threshold auto, the ETCCDI wet day); a number is "
                         "taken in the file unit")
+    p.add_argument("--spatial-metrics", choices=("auto", "on", "off"), default="auto",
+                   help="Pass 4, spatial structure: daily wet-area fraction "
+                        "(precipitation) and statistics of area means over "
+                        "--spatial-block-sizes blocks, the whole domain and the "
+                        "--area-mask-file regions; auto: on for precipitation. "
+                        "Use with --nn-suffix sample to judge a random draw")
+    p.add_argument("--spatial-block-sizes", default="5,10,20,40",
+                   help="Pass 4: edge lengths (grid cells) of the square blocks "
+                        "the fields are averaged over (comma-separated)")
+    p.add_argument("--spatial-min-valid", type=float, default=0.5,
+                   help="Pass 4: minimum share of valid cells for a block or "
+                        "region mean (else NaN)")
+    p.add_argument("--area-mask-file", default=None,
+                   help="Pass 4: NetCDF on the target grid with region masks, "
+                        "e.g. catchments: an integer variable whose distinct "
+                        "positive values are the regions, or one 0/1 variable")
+    p.add_argument("--area-mask-var", default=None,
+                   help="Pass 4: variable in --area-mask-file (default: the "
+                        "first variable with >= 2 dimensions)")
     # --- fraction of gap closed ---------------------------------------------
     p.add_argument("--fgc-error", choices=("mae", "mse"), default="mae",
                    help="Error measure of the fraction of gap closed: "
                         "1 - E_NN / E_baseline with E = MAE (default) or MSE "
                         "(MSE matches the training loss)")
+    p.add_argument("--fgc-tail", default="auto",
+                   help="Fraction of gap closed restricted to tail-event days, "
+                        "comma-separated OP:THR tokens, OP in lt/le/gt/ge; THR "
+                        "a quantile in (0,1) of the reference per grid cell "
+                        "(over all years) or 'abs:<value>' in file units. "
+                        "'auto' (default): precipitation lt:abs:<1 mm/day in the "
+                        "file unit>,le:0.25; rzwc le:0.1; vpd ge:0.9; other "
+                        "variables off. 'off' disables. See FRACTION OF GAP "
+                        "CLOSED ON TAIL EVENTS")
+    p.add_argument("--fgc-tail-min-days", type=int, default=10,
+                   help="Minimum number of event days of a grid cell (over all "
+                        "years) for its tail FGC; fewer -> NaN. Default 10")
+    p.add_argument("--fgc-tail-vpd", default="auto",
+                   help="--fgc-tail spec for the derived VPD evaluation "
+                        "(--derive-vpd); 'auto' (default) = ge:0.9, 'off' "
+                        "disables")
     p.add_argument("--fgc-min-gap", type=float, default=0.05,
                    help="Per-metric fraction of gap closed: only where the "
                         "coarse input has a real gap -- |bias| and |delta p98| "
@@ -1838,12 +1916,28 @@ def read_coarse_centers(path):
     return np.array(sorted(set(lons))), np.array(sorted(set(lats)))
 
 
+def interp_to_grid(da, coords, method):
+    """Put a coarse field onto the target coordinates. 'nearest' = closest
+    coarse cell everywhere; 'linear' = bilinear between the coarse cell
+    centers, and outside the outermost centers (half a coarse cell at the box
+    edge, where xarray's interp gives NaN) the closest coarse cell, so the
+    edge cells keep their baseline."""
+    if method == "nearest":
+        # reindex (not interp) also reaches beyond the outermost centers
+        return da.reindex(coords, method="nearest")
+    out = da.interp(coords, method=method)
+    if method == "linear":
+        # reindex (not interp) also reaches beyond the outermost centers
+        out = out.fillna(da.reindex(coords, method="nearest"))
+    return out
+
+
 def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
-                interp="nearest"):
+                interp="linear"):
     """Open a coarse-input file (lowres values on a grid) and align it to the
     (already aligned) reference field: same time axis, same grid (a differing
     coarse grid is interpolated onto the reference grid with method `interp`,
-    default nearest = closest coarse cell), the reference NaN pattern and the
+    main() passes --coarse-interp, default linear = bilinear), the reference NaN pattern and the
     cell mask."""
     coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     coarse = ensure_datetime_time(coarse, file_coarse)
@@ -1870,8 +1964,8 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
         if rename:
             coarse = coarse.rename(rename)
         coarse = coarse.sortby(r_lat).sortby(r_lon)
-        coarse = coarse.interp({r_lat: ref[r_lat].values, r_lon: ref[r_lon].values},
-                               method=interp)
+        coarse = interp_to_grid(coarse, {r_lat: ref[r_lat].values,
+                                         r_lon: ref[r_lon].values}, interp)
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
@@ -1880,10 +1974,10 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
 
 
 def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
-                         keep_mask=None, interp="nearest"):
+                         keep_mask=None, interp="linear"):
     """Interpolate a coarse-GRID input field onto the reference (HR) grid with
-    method `interp` ('nearest' = closest coarse cell, default; 'linear' =
-    bilinear). The coarse cell centers are taken from the txt file (clon/clat,
+    method `interp` ('linear' = bilinear, default; 'nearest' = closest coarse
+    cell). The coarse cell centers are taken from the txt file (clon/clat,
     see read_coarse_centers), not from the file's own coordinates. The result
     gets the reference time axis, NaN pattern and cell mask."""
     da = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
@@ -1898,9 +1992,10 @@ def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
     da = da.rename({c_lat: r_lat, c_lon: r_lon})
     da = da.assign_coords({r_lat: clat, r_lon: clon}).sortby(r_lat).sortby(r_lon)
     da = align_time_to_ref(da, ref, f"coarse-grid file\n  {file_coarse}")
-    # xarray interp on the 2-D grid; 'linear' is bilinear, 'nearest' takes the
-    # closest coarse cell; points outside the convex hull become NaN
-    out = da.interp({r_lat: ref[r_lat], r_lon: ref[r_lon]}, method=interp)
+    # 'linear' is bilinear, 'nearest' takes the closest coarse cell; with
+    # 'linear' the edge margin outside the outermost centers falls back to
+    # the closest cell (interp_to_grid)
+    out = interp_to_grid(da, {r_lat: ref[r_lat], r_lon: ref[r_lon]}, interp)
     out = xr.where(np.isnan(ref), np.nan, out)
     out = xr.align(out, ref, join="exact")[0]
     if keep_mask is not None:
@@ -2498,6 +2593,111 @@ def fgc_err(x, kind):
     return x ** 2 if kind == "mse" else np.abs(x)
 
 
+TAIL_OPS = ("lt", "le", "gt", "ge")
+RZWC_NAMES = {"rzwc", "vsw"}
+
+
+def resolve_fgc_tail(spec, var, var_file, unit):
+    """--fgc-tail 'auto' -> the default events of the drought focus: dry days
+    (< 1 mm/day) and the driest quarter for precipitation, the driest 10 %
+    for root-zone soil moisture, the highest 10 % for VPD; '' for any other
+    variable. 'off'/'none'/'' -> ''. Anything else is returned unchanged."""
+    s = str(spec or "").strip()
+    if s.lower() in ("", "off", "none", "no", "0", "false"):
+        return ""
+    if s.lower() != "auto":
+        return s
+    names = {str(n).lower() for n in (var, var_file) if n}
+    if is_precip(var, var_file):
+        mm = resolve_wet_threshold("auto", var, var_file, unit) or 1.0
+        return f"lt:abs:{mm:g},le:0.25"
+    if names & RZWC_NAMES:
+        return "le:0.1"
+    if "vpd" in names:
+        return "ge:0.9"
+    return ""
+
+
+def parse_fgc_tail(spec):
+    """Parse --fgc-tail ('le:0.1,ge:0.9,lt:abs:1') into a list of dicts with
+    op, q (quantile or None), value (fixed threshold or None), key (file-safe
+    name) and label (for tables and titles)."""
+    out = []
+    for tok in str(spec or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        parts = tok.split(":")
+        op = parts[0].strip().lower()
+        if op not in TAIL_OPS or len(parts) not in (2, 3) \
+                or (len(parts) == 3 and parts[1].strip().lower() != "abs"):
+            raise ValueError(f"--fgc-tail: cannot parse {tok!r}; expected "
+                             "OP:QUANTILE or OP:abs:VALUE with OP in "
+                             f"{'/'.join(TAIL_OPS)}, e.g. le:0.1 or lt:abs:1")
+        sym = {"lt": "<", "le": "<=", "gt": ">", "ge": ">="}[op]
+        if len(parts) == 3:
+            v = float(parts[2])
+            out.append({"op": op, "q": None, "value": v,
+                        "key": f"{op}_abs{v:g}".replace("-", "m"),
+                        "label": f"{sym} {v:g}"})
+        else:
+            q = float(parts[1])
+            if not 0 < q < 1:
+                raise ValueError(f"--fgc-tail: quantile {q} in {tok!r} must lie "
+                                 "in (0, 1); use OP:abs:VALUE for a fixed "
+                                 "threshold")
+            out.append({"op": op, "q": q, "value": None,
+                        "key": f"{op}_{qlabel(q)}",
+                        "label": f"{sym} {qlabel(q)}"})
+    return out
+
+
+def tail_event(da, thr, op):
+    """Boolean tail-event field: da OP thr (thr scalar or per-cell map);
+    NaN is never an event."""
+    if op == "lt":
+        return da < thr
+    if op == "le":
+        return da <= thr
+    if op == "gt":
+        return da > thr
+    return da >= thr
+
+
+def tail_thresholds(specs, years, files, chunks, var_file, var_file_nn,
+                    keep_mask, rename_nn):
+    """Per-cell thresholds of the --fgc-tail specs: reference quantiles over
+    ALL evaluated years (one extra pass over the reference files), fixed
+    values as floats. Returns one threshold per spec."""
+    qs = sorted({s["q"] for s in specs if s["q"] is not None})
+    qmap = {}
+    if qs:
+        print(f"--- --fgc-tail pre-pass: per-cell reference quantiles {qs} over "
+              f"{len(years)} years ---")
+        refs = [load_pair(str(files[y][0]), str(files[y][1]), chunks, var_file,
+                          var_file_nn=var_file_nn, keep_mask=keep_mask,
+                          rename_nn=rename_nn)[1] for y in years]
+        ref_all = xr.concat(refs, dim="time")
+        lat_n, lon_n = detect_spatial_names(ref_all)
+        ref_all = ref_all.chunk({"time": -1, lat_n: 40, lon_n: 40})
+        qda = ref_all.quantile(qs, dim="time", skipna=True).compute()
+        for q in qs:
+            qmap[q] = qda.sel(quantile=q, drop=True)
+    thr = []
+    for s in specs:
+        if s["q"] is None:
+            thr.append(float(s["value"]))
+        else:
+            m = qmap[s["q"]]
+            thr.append(m)
+            vals = m.values[np.isfinite(m.values)]
+            if vals.size:
+                print(f"  {s['label']}: per-cell threshold median "
+                      f"{float(np.median(vals)):.4g}, range "
+                      f"{float(vals.min()):.4g} .. {float(vals.max()):.4g}")
+    return thr
+
+
 def qlabel(q):
     """0.02 -> 'p02', 0.5 -> 'p50', 0.995 -> 'p99.5'."""
     v = q * 100
@@ -3012,6 +3212,322 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files, coarse_grid_fi
     return lines, fgc_extra
 
 
+def parse_int_list(spec):
+    """'5,10,20' -> [5, 10, 20] (positive integers, sorted, unique)."""
+    vals = sorted({int(s) for s in str(spec).split(",") if s.strip()})
+    if any(v < 1 for v in vals):
+        raise SystemExit(f"block sizes must be >= 1, got '{spec}'")
+    return vals
+
+
+def block_means(x, valid, b, min_frac):
+    """Means of (T, H, W) over non-overlapping b x b blocks of the cells
+    where `valid` is True; NaN for blocks with fewer than min_frac * b * b
+    valid cells. The grid is cropped to a multiple of b (remainder dropped).
+    Returns (T, H // b * W // b) float32."""
+    T, H, W = x.shape
+    hb, wb = H // b, W // b
+    if hb == 0 or wb == 0:
+        return np.full((T, 0), np.nan, dtype=np.float32)
+    xs = np.where(valid, x, 0.0)[:, :hb * b, :wb * b].reshape(T, hb, b, wb, b)
+    n = valid[:, :hb * b, :wb * b].reshape(T, hb, b, wb, b).sum(axis=(2, 4))
+    s = xs.sum(axis=(2, 4))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n >= max(1, min_frac * b * b), s / n, np.nan)
+    return m.reshape(T, -1).astype(np.float32)
+
+
+def read_region_masks(path, var_name, ref):
+    """Region masks for the area-mean statistics from a NetCDF file on the
+    target grid: either one integer variable whose distinct positive values
+    are the regions (e.g. catchment IDs), or a 0/1 variable (one region).
+    Returns {name: bool array (lat, lon)}."""
+    lat_n, lon_n = detect_spatial_names(ref)
+    with xr.open_dataset(path) as ds:
+        name = var_name or next(v for v in ds.data_vars if ds[v].ndim >= 2)
+        da = ds[name].squeeze(drop=True)
+        da = da.rename({detect_spatial_names(ds)[0]: lat_n,
+                        detect_spatial_names(ds)[1]: lon_n})
+        da = da.reindex_like(ref.isel(time=0, drop=True), method="nearest",
+                             tolerance=1e-3).transpose(lat_n, lon_n)
+        vals = np.nan_to_num(da.values.astype("float64"), nan=0.0)
+        ids = [v for v in np.unique(vals) if v > 0]
+    if len(ids) == 1:
+        return {name: vals == ids[0]}
+    return {f"{name}_{int(v) if float(v).is_integer() else v}": vals == v for v in ids}
+
+
+def spatial_metrics(args, var, years, files, coarse_files, coarse_grid_files,
+                    clon, clat, chunks, var_file, var_file_nn, var_file_coarse,
+                    keep_mask, out_dir, tag, unit=""):
+    """PASS 4 (per year): spatial structure of the evaluated field next to the
+    reference and the coarse input. Per-cell scores (CRPS, wet-day frequency,
+    ...) cannot tell spatially independent from spatially coherent fields;
+    these statistics can:
+      * daily wet-area fraction (precipitation): share of the valid cells with
+        value >= the wet-day threshold, per day -- its distribution and its
+        day-by-day correlation with the reference;
+      * scale dependence: means over b x b blocks of cells for every
+        --spatial-block-sizes b and over the whole domain; per scale the
+        variance ratio, relative biases of the p95/p99 and of the mean annual
+        maximum of the block means, and the correlation with the reference.
+        Independent per-cell noise shows up as a variance ratio that falls
+        with the block size;
+      * regions (--area-mask-file, e.g. catchments): the same statistics of
+        each region's daily mean.
+    All fields use the cells valid in all of them on each day. Run it on
+    --nn-suffix sample to judge a random draw. Returns the lines for the
+    stats file."""
+    lines = []
+
+    def out(s=""):
+        print(s)
+        lines.append(s)
+
+    precip = is_precip(var, var_file)
+    mode = args.spatial_metrics
+    if mode == "off" or (mode == "auto" and not precip):
+        return lines
+    min_frac = args.spatial_min_valid
+    sizes = parse_int_list(args.spatial_block_sizes)
+    wet_thr = None
+    if precip:
+        wet_thr = resolve_wet_threshold(args.wet_threshold, var, var_file, unit) \
+            or resolve_wet_threshold("auto", var, var_file, unit) or 1.0
+
+    have_coarse = bool(coarse_files or coarse_grid_files)
+    nn_label = f"NN {NN_SUFFIX}"
+    fields = ["reference", nn_label] + (["coarse input"] if have_coarse else [])
+
+    scales = {f"{b}x{b}": [] for b in sizes}
+    scales["domain"] = []
+    series = {s: {f: [] for f in fields} for s in scales}
+    year_of = {s: [] for s in scales}
+    wet_frac = {f: [] for f in fields}
+    regions = None
+    reg_series = None
+    reg_year = []
+    grid_km = None
+
+    for year in years:
+        print(f"--- year {year} (pass 4: spatial structure) ---")
+        nn, ref = load_pair(str(files[year][0]), str(files[year][1]), chunks, var_file,
+                            var_file_nn=var_file_nn, keep_mask=keep_mask,
+                            rename_nn=args.rename_nn)
+        coarse = None
+        if year in coarse_grid_files:
+            coarse = load_coarse_bilinear(str(coarse_grid_files[year]), clon, clat, ref,
+                                          chunks, var_file_coarse, keep_mask=keep_mask,
+                                          interp=args.coarse_interp)
+        elif year in coarse_files:
+            coarse = load_coarse(str(coarse_files[year]), ref, chunks, var_file_coarse,
+                                 keep_mask=keep_mask, interp=args.coarse_interp)
+        lat_n, lon_n = detect_spatial_names(ref)
+        if grid_km is None:
+            la, lo = ref[lat_n].values, ref[lon_n].values
+            dlat = float(np.abs(np.diff(la)).mean()) if la.size > 1 else np.nan
+            dlon = float(np.abs(np.diff(lo)).mean()) if lo.size > 1 else np.nan
+            grid_km = (dlat * 111.2, dlon * 111.2 * np.cos(np.deg2rad(float(np.mean(la)))))
+        if args.area_mask_file and regions is None:
+            regions = read_region_masks(args.area_mask_file, args.area_mask_var, ref)
+            reg_series = {r: {f: [] for f in fields} for r in regions}
+
+        vals = {"reference": ref, nn_label: nn}
+        if coarse is not None:
+            vals["coarse input"] = coarse
+        arr = {f: vals[f].transpose("time", lat_n, lon_n).values.astype("float64")
+               for f in fields if f in vals}
+        if have_coarse and "coarse input" not in arr:
+            # this year has no coarse file: keep the fields aligned with NaN
+            arr["coarse input"] = np.full_like(arr["reference"], np.nan)
+        valid = np.ones(arr["reference"].shape, dtype=bool)
+        for f in fields:
+            if f == "coarse input" and coarse is None:
+                continue
+            valid &= np.isfinite(arr[f])
+        T = valid.shape[0]
+
+        if precip:
+            n_ok = valid.sum(axis=(1, 2))
+            for f in fields:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    wf = np.where(n_ok > 0,
+                                  (valid & (arr[f] >= wet_thr)).sum(axis=(1, 2)) / n_ok,
+                                  np.nan)
+                if f == "coarse input" and coarse is None:
+                    wf = np.full(T, np.nan)
+                wet_frac[f].append(wf)
+
+        for b in sizes:
+            s = f"{b}x{b}"
+            for f in fields:
+                series[s][f].append(block_means(arr[f], valid, b, min_frac))
+            year_of[s].append(np.full(T, year))
+        for f in fields:
+            n = valid.sum(axis=(1, 2))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                m = np.where(n > 0, np.where(valid, arr[f], 0.0).sum(axis=(1, 2)) / n,
+                             np.nan)
+            series["domain"][f].append(m[:, None].astype(np.float32))
+        year_of["domain"].append(np.full(T, year))
+        if regions:
+            for r, msk in regions.items():
+                v = valid & msk[None]
+                n = v.sum(axis=(1, 2))
+                ok = n >= max(1, min_frac * msk.sum())
+                for f in fields:
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        m = np.where(ok, np.where(v, arr[f], 0.0).sum(axis=(1, 2)) / n,
+                                     np.nan)
+                    reg_series[r][f].append(m)
+            reg_year.append(np.full(T, year))
+
+    def scale_stats(ser, yrs):
+        """Pooled statistics of block-mean series {field: (time, blocks)}."""
+        ref_ = ser["reference"]
+        res = {}
+        ok_all = np.isfinite(ref_)
+        for f in fields:
+            ok_all &= np.isfinite(ser[f]) | (f == "coarse input" and
+                                             not np.isfinite(ser[f]).any())
+        r = ref_[ok_all]
+        if r.size < 3:
+            return None
+        ann_ref = annual_max(ref_, ok_all, yrs)
+        for f in fields:
+            x = ser[f][ok_all]
+            if not np.isfinite(x).any():
+                continue
+            vr = float(np.var(x) / np.var(r)) if np.var(r) > 0 else np.nan
+            d = {"mean_bias": float(x.mean() / r.mean() - 1) if r.mean() != 0 else np.nan,
+                 "var_ratio": vr}
+            for q in (0.95, 0.99):
+                pr = float(np.quantile(r, q))
+                d[f"p{int(q * 100)}"] = float(np.quantile(x, q) / pr - 1) if pr != 0 else np.nan
+            ann = annual_max(ser[f], ok_all, yrs)
+            d["annmax"] = float(np.nanmean(ann) / np.nanmean(ann_ref) - 1) \
+                if np.nanmean(ann_ref) != 0 else np.nan
+            d["corr"] = float(np.corrcoef(x, r)[0, 1]) if f != "reference" else 1.0
+            res[f] = d
+        res["_n"] = int(r.size)
+        return res
+
+    def annual_max(a, ok, yrs):
+        """Mean over blocks of the annual maxima, per year -> (n_years,)."""
+        out_ = []
+        for y in np.unique(yrs):
+            sel = yrs == y
+            v = np.where(ok[sel], a[sel], -np.inf).max(axis=0)
+            v = v[np.isfinite(v)]
+            out_.append(v.mean() if v.size else np.nan)
+        return np.array(out_)
+
+    out()
+    out("=== Spatial structure (pass 4; fields restricted to the cells valid in all of "
+        "them on each day) ===")
+    out(f"Evaluated field: {nn_label}. A spatially independent random draw keeps the "
+        "per-cell statistics but loses variance when averaged over areas: watch the "
+        "variance ratio and the p99 bias as the block size grows.")
+    if grid_km:
+        out(f"Grid spacing ~{grid_km[0]:.1f} km (N-S) x {grid_km[1]:.1f} km (E-W).")
+    rows_csv = []
+    show = [f for f in fields if f != "reference"]
+    if precip:
+        out()
+        out(f"Daily wet-area fraction (share of cells >= {wet_thr:g} {unit}):")
+        out(f"  {'field':<18s}{'mean':>8s}{'sd':>8s}{'p05':>8s}{'p50':>8s}{'p95':>8s}"
+            f"{'<10%':>8s}{'>90%':>8s}{'corr':>8s}")
+        wf_ref = np.concatenate(wet_frac["reference"])
+        for f in fields:
+            wf = np.concatenate(wet_frac[f])
+            ok = np.isfinite(wf) & np.isfinite(wf_ref)
+            if not ok.any():
+                continue
+            w = wf[ok]
+            c = float(np.corrcoef(w, wf_ref[ok])[0, 1]) if f != "reference" else 1.0
+            out(f"  {f:<18s}{w.mean():8.3f}{w.std():8.3f}{np.quantile(w, 0.05):8.3f}"
+                f"{np.median(w):8.3f}{np.quantile(w, 0.95):8.3f}"
+                f"{(w < 0.1).mean():8.3f}{(w > 0.9).mean():8.3f}{c:8.3f}")
+            rows_csv.append({"scale": "wet_area_fraction", "field": f, "mean": w.mean(),
+                             "sd": w.std(), "frac_below_0.1": (w < 0.1).mean(),
+                             "frac_above_0.9": (w > 0.9).mean(), "corr": c})
+
+    def table(title, results):
+        out()
+        out(title)
+        out("  relative biases (NN / ref - 1) of the mean, p95, p99 and mean annual "
+            "maximum of the area means; variance ratio var(NN) / var(ref)")
+        out(f"  {'scale':<22s}{'field':<18s}{'n':>9s}{'mean':>8s}{'var_r':>8s}"
+            f"{'p95':>8s}{'p99':>8s}{'annmax':>8s}{'corr':>8s}")
+        for s, res in results.items():
+            if res is None:
+                out(f"  {s:<22s}(too few valid blocks)")
+                continue
+            for f in show:
+                if f not in res:
+                    continue
+                d = res[f]
+                out(f"  {s:<22s}{f:<18s}{res['_n']:9d}{d['mean_bias']:8.3f}"
+                    f"{d['var_ratio']:8.3f}{d['p95']:8.3f}{d['p99']:8.3f}"
+                    f"{d['annmax']:8.3f}{d['corr']:8.3f}")
+                rows_csv.append({"scale": s, "field": f, "n": res["_n"], **d})
+
+    scale_res = {}
+    for s in scales:
+        ser = {f: np.concatenate(series[s][f]) for f in fields}
+        lab = s if s == "domain" or not grid_km else \
+            f"{s} (~{int(s.split('x')[0]) * grid_km[0]:.0f}x{int(s.split('x')[0]) * grid_km[1]:.0f}km)"
+        scale_res[lab] = scale_stats(ser, np.concatenate(year_of[s]))
+    table("Area means over b x b blocks of cells and over the whole domain:", scale_res)
+    if regions:
+        yrs = np.concatenate(reg_year)
+        reg_res = {}
+        for r in regions:
+            ser = {f: np.concatenate(reg_series[r][f])[:, None] for f in fields}
+            reg_res[r] = scale_stats(ser, yrs)
+        table(f"Region means ({args.area_mask_file}):", reg_res)
+
+    if rows_csv:
+        pd.DataFrame(rows_csv).to_csv(out_dir / f"{tag}_spatial.csv", index=False)
+        out(f"(numbers also in {tag}_spatial.csv)")
+
+    # figure: wet-area fraction histogram + variance ratio / p99 bias vs scale
+    blk = [(k, v) for k, v in scale_res.items() if v is not None]
+    ncol = 3 if precip else 2
+    fig, axes = plt.subplots(1, ncol, figsize=(5 * ncol, 4))
+    i = 0
+    if precip:
+        ax = axes[0]
+        bins = np.linspace(0, 1, 21)
+        for f in fields:
+            wf = np.concatenate(wet_frac[f])
+            wf = wf[np.isfinite(wf)]
+            if wf.size:
+                ax.hist(wf, bins=bins, histtype="step", density=True, lw=1.5, label=f)
+        ax.set_xlabel("daily wet-area fraction")
+        ax.set_ylabel("density")
+        ax.legend(frameon=False)
+        i = 1
+    for j, (key, ylab_, ref_line) in enumerate((("var_ratio", "variance ratio NN / ref", 1.0),
+                                               ("p99", "p99 relative bias", 0.0))):
+        ax = axes[i + j]
+        for f in show:
+            xs = [k for k, v in blk if f in v]
+            ys = [v[f][key] for k, v in blk if f in v]
+            ax.plot(range(len(xs)), ys, marker="o", label=f)
+            ax.set_xticks(range(len(xs)))
+            ax.set_xticklabels(xs, rotation=30, ha="right", fontsize=8)
+        ax.axhline(ref_line, color="k", ls="--", lw=0.8)
+        ax.set_ylabel(ylab_)
+        ax.set_xlabel("averaging scale")
+        ax.legend(frameon=False)
+    fig.suptitle(f"Spatial structure, {tag}")
+    fig.tight_layout()
+    fig.savefig(out_dir / f"{tag}_spatial.png", dpi=150)
+    plt.close(fig)
+    return lines
+
+
 def main() -> None:
     args = parse_args()
     global NN_SUFFIX
@@ -3214,6 +3730,18 @@ def main() -> None:
     # per-season moment sums (--seasonal), accumulated over the years
     seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
 
+    # ---- --fgc-tail: per-cell event thresholds (pre-pass) --------------
+    tail_spec = resolve_fgc_tail(args.fgc_tail, var, var_file, unit)
+    if tail_spec:
+        print(f"--fgc-tail: {tail_spec}"
+              + (" (auto)" if str(args.fgc_tail).strip().lower() == "auto" else ""))
+    tail_specs = parse_fgc_tail(tail_spec)
+    tail_thr = (tail_thresholds(tail_specs, years, files, chunks, var_file,
+                                var_file_nn, keep_mask, args.rename_nn)
+                if tail_specs else [])
+    # multi-year sums per (spec index, conditioning): num, den, cnt
+    tail_acc = {}
+
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
         print(f"--- year {year} (pass 1) ---")
@@ -3267,6 +3795,22 @@ def main() -> None:
         fgc_num_y = fgc_err(err.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_den_y = fgc_err(gap_e.where(fgc_ok), args.fgc_error).sum("time", min_count=1)
         fgc_y = xr.where(fgc_den_y > 1e-12, 1 - fgc_num_y / fgc_den_y, np.nan)
+        # --fgc-tail: the same error sums, restricted to the event days
+        # (obs: reference in the tail; any: reference, NN or baseline)
+        tail_members = {}
+        if tail_specs:
+            base_field = coarse if coarse is not None else ref.mean("time")
+            for i, (spec, thr_i) in enumerate(zip(tail_specs, tail_thr)):
+                ev_obs = tail_event(ref, thr_i, spec["op"])
+                ev_any = (ev_obs | tail_event(nn, thr_i, spec["op"])
+                          | tail_event(base_field, thr_i, spec["op"]))
+                for cond, ev in (("obs", ev_obs), ("any", ev_any)):
+                    ok_t = fgc_ok & ev
+                    tail_members[f"tail{i}_{cond}_num"] = fgc_err(
+                        err.where(ok_t), args.fgc_error).sum("time")
+                    tail_members[f"tail{i}_{cond}_den"] = fgc_err(
+                        gap_e.where(ok_t), args.fgc_error).sum("time")
+                    tail_members[f"tail{i}_{cond}_cnt"] = ok_t.sum("time")
         # FGC for the bias (delta mean) and the variance ratio, per grid cell;
         # without a coarse input these stay NaN (no meaningful gap baseline)
         # The coarse input is often close to the ideal value of these metrics
@@ -3373,6 +3917,7 @@ def main() -> None:
             "fgc": fgc_y,
             "fgc_num": fgc_num_y,
             "fgc_den": fgc_den_y,
+            **tail_members,
             "fgc_bias": fgc_bias_y,
             "fgc_vr": fgc_vr_y,
             # moment sums as flat variables (a Dataset cannot hold a dict)
@@ -3494,6 +4039,9 @@ def main() -> None:
         fgc_maps.append(stats["fgc"])
         fgc_num_maps.append(stats["fgc_num"])
         fgc_den_maps.append(stats["fgc_den"])
+        for k in tail_members:
+            v = stats[k].astype("float64")
+            tail_acc[k] = v if k not in tail_acc else tail_acc[k] + v
         fgc_bias_maps.append(stats["fgc_bias"])
         fgc_vr_maps.append(stats["fgc_vr"])
         if fgc_mom_y is not None:
@@ -3578,6 +4126,19 @@ def main() -> None:
     r2_map = corr_map ** 2
     var_ratio_map = mean_over_years(var_ratio_maps)
     fgc_map = fgc_over_years(fgc_maps, fgc_num_maps, fgc_den_maps)
+    # --fgc-tail: per-cell maps (ratio-of-sums over all years) and pooled
+    # values (ratio of the sums over all cells and days)
+    tail_results = []  # (spec, cond, map, pooled, event-days map)
+    for i, spec in enumerate(tail_specs):
+        for cond in ("obs", "any"):
+            num = tail_acc[f"tail{i}_{cond}_num"]
+            den = tail_acc[f"tail{i}_{cond}_den"]
+            cnt = tail_acc[f"tail{i}_{cond}_cnt"]
+            ok_c = (cnt >= args.fgc_tail_min_days) & (den > 1e-12)
+            tmap = xr.where(ok_c, 1 - num / den, np.nan)
+            d_sum = float(den.sum())
+            pooled = 1 - float(num.sum()) / d_sum if d_sum > 1e-12 else np.nan
+            tail_results.append((spec, cond, tmap, pooled, cnt))
     if args.fgc_aggregate == "mean-of-ratios" or not fgc_mom_maps:
         fgc_bias_map = mean_over_years(fgc_bias_maps)
         fgc_vr_map = mean_over_years(fgc_vr_maps)
@@ -3925,6 +4486,18 @@ def main() -> None:
         for label, pooled, _, _ in fgc_rows:
             print(f"  {label:<12s} {pooled:.4f}")
 
+    if tail_results:
+        e_lbl = args.fgc_error.upper()
+        print(f"Fraction of gap closed on tail-event days (--fgc-tail, {e_lbl}; "
+              "obs = reference in the tail, any = reference, NN or baseline):")
+        for spec, cond, tmap, pooled, cnt in tail_results:
+            label = f"{e_lbl} {spec['label']}" + (" any" if cond == "any" else "")
+            fgc_rows.append((label, pooled, tmap, None))
+            n_ev = float(cnt.sum())
+            n_cells = int(np.isfinite(tmap.values).sum())
+            print(f"  {label:<18s} {pooled:.4f}  ({n_ev:.0f} event cell-days, "
+                  f"{n_cells} cells >= {args.fgc_tail_min_days} days)")
+
     # VALUE-style pooled scalars (on the pooled QQ samples)
     sp_pooled = cell_rank_stats(nn_all, ref_all, pct_qs, rocss_qs, wet_thr,
                                 thr_specs=thr_specs)
@@ -3980,6 +4553,12 @@ def main() -> None:
         print("Fraction of gap closed per metric, probabilistic / spell scores:")
         for label, pooled, _, _ in prob_fgc:
             print(f"  {label:<12s} {pooled:.4f}")
+
+    # ---------------- PASS 4: spatial structure ------------------------
+    spatial_lines = spatial_metrics(
+        args, var, years, files, coarse_files, coarse_grid_files, clon, clat,
+        chunks, var_file, var_file_nn, var_file_coarse, keep_mask, out_dir, tag,
+        unit=unit)
 
     # ---------------- PASS 2: deseasonalized EV / correlation -----------
     ev_anom_map = corr_anom_map = r2_anom_map = ubrmse_anom_map = None
@@ -4275,6 +4854,10 @@ def main() -> None:
         "fraction_gap_closed": fgc_map,
         "fraction_gap_closed_bias": fgc_bias_map,
         "fraction_gap_closed_varratio": fgc_vr_map,
+        **{f"fraction_gap_closed_tail_{sp['key']}" + ("_any" if c == "any" else ""): m
+           for sp, c, m, _, _ in tail_results},
+        **{f"tail_{sp['key']}_days": n
+           for sp, c, _, _, n in tail_results if c == "obs"},
         **{f"error_q{int(q * 100):02d}": q_maps_mean[q] for q in error_quantiles},
         "spearman": spearman_map,
         **({"kge": kge_map} if kge_map is not None else {}),
@@ -4543,6 +5126,8 @@ def main() -> None:
                                       prec=6) + "\n")
         if prob_lines:
             f.write("\n" + "\n".join(prob_lines) + "\n")
+        if spatial_lines:
+            f.write("\n" + "\n".join(spatial_lines) + "\n")
     print(f"Stats written to {stats_path}")
 
     # ---------------- figures ------------------------------------------
@@ -4838,6 +5423,13 @@ def main() -> None:
                  "Fraction of gap closed", "Fraction of gap closed",
                  "fraction_gap_closed",
                  f"Fraction of gap closed per grid cell, {ylab}")
+    for spec, cond, tmap, pooled, _ in tail_results:
+        map_and_hist(tmap, "RdBu_r", -1, 1,
+                     "Fraction of gap closed", "Fraction of gap closed",
+                     f"fraction_gap_closed_tail_{spec['key']}"
+                     + ("_any" if cond == "any" else ""),
+                     f"FGC on tail days, {spec['label']} ({cond}), "
+                     f"pooled {pooled:.3f}")
     if deseasonalize:
         map_and_hist(var_ratio_anom_map, "RdBu_r", 1 - dev, 1 + dev,
                      "Variance ratio (anomalies)", "Variance ratio (NN/ref, deseasonalized)",
@@ -5233,6 +5825,9 @@ def main() -> None:
                 val = getattr(args, flag)
                 if val is not None and val != "":
                     cmd += ["--" + flag.replace("_", "-"), str(val)]
+            # 'auto' resolves to ge:0.9 for the vpd evaluation, 'off' disables
+            cmd += ["--fgc-tail", args.fgc_tail_vpd or "off",
+                    "--fgc-tail-min-days", str(args.fgc_tail_min_days)]
             print("Evaluating derived VPD:\n  " + " ".join(cmd))
             rc = subprocess.run(cmd).returncode
             if rc != 0:
