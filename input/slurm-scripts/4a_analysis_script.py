@@ -156,10 +156,11 @@ FRACTION OF GAP CLOSED:
   stats-file header -- the per-year coarse input files used (or the
   coarse-grid files + --coarse-centers when the baseline is their bilinear
   interpolation), or the climatology fallback when no coarse files exist.
-  --fgc-baseline era5 uses the ERA5 input fields as the gap baseline instead
-  of the run's CERRA coarse input (--era5-template, default: the coarse
-  template with 'cerra_dm_' -> 'era5_dm_'; falls back to the CERRA coarse
-  files, then the climatology, when the ERA5 files are missing). For the
+  --fgc-baseline era5 (default; 'coarse' selects the CERRA coarse input)
+  uses the ERA5 input fields as the gap baseline (--era5-template, default:
+  the coarse template with 'cerra_dm_' -> 'era5_dm_'; falls back to the
+  CERRA coarse files, then the climatology, when the ERA5 files are
+  missing). For the
   2 deg ERA5 source products the template takes the ERA5 tokens {evar}
   {elev} {etag} {eprefix} (variables.py), e.g.
   '{era5_root}/{evar}/era5_{eprefix}_{evar}{elev}_{year}_{etag}_{reg}_2deg.nc'
@@ -789,9 +790,12 @@ def parse_args() -> argparse.Namespace:
                         "baseline (tokens {var} {year} {reg}, glob chars ok); overrides "
                         "the args file's --data-file-template, e.g. for runs whose "
                         "inputs are native 2 deg files or whose target is a residual")
-    p.add_argument("--fgc-baseline", choices=("coarse", "era5"), default="coarse",
-                   help="Gap baseline of the fraction of gap closed: 'coarse' "
-                        "(default) = the run's coarse input (--data-file-template / "
+    p.add_argument("--fgc-baseline", choices=("era5", "coarse"), default="era5",
+                   help="Gap baseline of the fraction of gap closed: 'era5' "
+                        "(default) = the ERA5 input fields (--era5-template, "
+                        "default: the coarse template with 'cerra_dm_' -> "
+                        "'era5_dm_'); 'coarse' = the run's CERRA coarse input "
+                        "(--data-file-template / "
                         "--coarse-template / --coarse-centers files); 'era5' = the "
                         "ERA5 input fields instead (--era5-template, default: the "
                         "coarse template with 'cerra_dm_' replaced by 'era5_dm_'), "
