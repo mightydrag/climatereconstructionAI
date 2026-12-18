@@ -21,8 +21,8 @@ Two input modes:
                                centers, one 'lon lat' per line) and
                                --coarse-file-template, the gap baseline is instead
                                the coarse-grid field interpolated onto the target
-                               grid (--coarse-interp: nearest = closest cell,
-                               default; linear = bilinear)
+                               grid (--coarse-interp: linear = bilinear,
+                               default; nearest = closest cell)
       - years                <- --start-year/--end-year (CLI --year-min/--year-max
                                override)
       - cell mask            <- --steady-mask-file (template), else
@@ -102,7 +102,7 @@ DISTRIBUTION MATCHING:
   (1 - MAE(NN, ref) / MAE(coarse input, ref), per grid cell and pooled;
   with --coarse-centers the coarse input is first interpolated
   from the coarse grid (centers from the txt file, method --coarse-interp:
-  nearest = closest cell, default) onto the target grid;
+  linear = bilinear, default) onto the target grid;
   falls back to the no-skill climatology baseline when no coarse input
   files are given); ROC curves
   with AUC and Peirce skill score (PSS) for exceedance events at the
@@ -193,8 +193,10 @@ FRACTION OF GAP CLOSED ON TAIL EVENTS (--fgc-tail):
   FGC table and heatmap (pooled = ratio of the error sums over all cells and
   days), maps fraction_gap_closed_tail_<key>[_any] and tail_<key>_days in the
   maps file, and one map + histogram figure per token and conditioning.
-  --fgc-tail-vpd passes its own spec to the --derive-vpd evaluation (e.g.
-  ge:0.9 there while the main variable uses another).
+  Default --fgc-tail auto: precipitation lt:abs:<1 mm/day in the file
+  unit>,le:0.25 (dry days and the driest quarter), rzwc le:0.1, vpd ge:0.9,
+  other variables off; --fgc-tail off disables it. --fgc-tail-vpd (default
+  auto = ge:0.9) is the spec of the --derive-vpd evaluation.
 
 MAP COLOUR BARS:
   --cbar-levels N (default 11) discretises every map colour bar into N
@@ -863,11 +865,12 @@ def parse_args() -> argparse.Namespace:
                         "is used as-is, i.e. the coarse value at the same grid "
                         "point as the NN")
     p.add_argument("--coarse-interp", choices=("nearest", "linear"),
-                   default="nearest",
+                   default="linear",
                    help="How a coarse field on a different (e.g. 2 deg) grid is "
-                        "put onto the target grid for the FGC baseline: 'nearest' "
-                        "(default) = the value of the closest coarse cell; "
-                        "'linear' = bilinear interpolation")
+                        "put onto the target grid for the FGC baseline: 'linear' "
+                        "(default) = bilinear interpolation; 'nearest' = the "
+                        "value of the closest coarse cell (blocky: the FGC map "
+                        "then shows the 2 deg cells)")
     p.add_argument("--file-pattern-coarse-grid",
                    default="cerra_dm_{var}_{year}_{tag}_ger_2deg.nc",
                    help="[manual mode, with --coarse-centers] file name pattern of the "
@@ -961,20 +964,22 @@ def parse_args() -> argparse.Namespace:
                    help="Error measure of the fraction of gap closed: "
                         "1 - E_NN / E_baseline with E = MAE (default) or MSE "
                         "(MSE matches the training loss)")
-    p.add_argument("--fgc-tail", default="",
+    p.add_argument("--fgc-tail", default="auto",
                    help="Fraction of gap closed restricted to tail-event days, "
                         "comma-separated OP:THR tokens, OP in lt/le/gt/ge; THR "
                         "a quantile in (0,1) of the reference per grid cell "
-                        "(over all years) or 'abs:<value>' in file units. E.g. "
-                        "'le:0.1' (low rzwc), 'ge:0.9' (high vpd), 'lt:abs:1' "
-                        "(tp dry days). Default off; see FRACTION OF GAP "
+                        "(over all years) or 'abs:<value>' in file units. "
+                        "'auto' (default): precipitation lt:abs:<1 mm/day in the "
+                        "file unit>,le:0.25; rzwc le:0.1; vpd ge:0.9; other "
+                        "variables off. 'off' disables. See FRACTION OF GAP "
                         "CLOSED ON TAIL EVENTS")
     p.add_argument("--fgc-tail-min-days", type=int, default=10,
                    help="Minimum number of event days of a grid cell (over all "
                         "years) for its tail FGC; fewer -> NaN. Default 10")
-    p.add_argument("--fgc-tail-vpd", default="",
+    p.add_argument("--fgc-tail-vpd", default="auto",
                    help="--fgc-tail spec for the derived VPD evaluation "
-                        "(--derive-vpd); default off")
+                        "(--derive-vpd); 'auto' (default) = ge:0.9, 'off' "
+                        "disables")
     p.add_argument("--fgc-min-gap", type=float, default=0.05,
                    help="Per-metric fraction of gap closed: only where the "
                         "coarse input has a real gap -- |bias| and |delta p98| "
@@ -1879,12 +1884,28 @@ def read_coarse_centers(path):
     return np.array(sorted(set(lons))), np.array(sorted(set(lats)))
 
 
+def interp_to_grid(da, coords, method):
+    """Put a coarse field onto the target coordinates. 'nearest' = closest
+    coarse cell everywhere; 'linear' = bilinear between the coarse cell
+    centers, and outside the outermost centers (half a coarse cell at the box
+    edge, where xarray's interp gives NaN) the closest coarse cell, so the
+    edge cells keep their baseline."""
+    if method == "nearest":
+        # reindex (not interp) also reaches beyond the outermost centers
+        return da.reindex(coords, method="nearest")
+    out = da.interp(coords, method=method)
+    if method == "linear":
+        # reindex (not interp) also reaches beyond the outermost centers
+        out = out.fillna(da.reindex(coords, method="nearest"))
+    return out
+
+
 def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
-                interp="nearest"):
+                interp="linear"):
     """Open a coarse-input file (lowres values on a grid) and align it to the
     (already aligned) reference field: same time axis, same grid (a differing
     coarse grid is interpolated onto the reference grid with method `interp`,
-    default nearest = closest coarse cell), the reference NaN pattern and the
+    main() passes --coarse-interp, default linear = bilinear), the reference NaN pattern and the
     cell mask."""
     coarse = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
     coarse = ensure_datetime_time(coarse, file_coarse)
@@ -1911,8 +1932,8 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
         if rename:
             coarse = coarse.rename(rename)
         coarse = coarse.sortby(r_lat).sortby(r_lon)
-        coarse = coarse.interp({r_lat: ref[r_lat].values, r_lon: ref[r_lon].values},
-                               method=interp)
+        coarse = interp_to_grid(coarse, {r_lat: ref[r_lat].values,
+                                         r_lon: ref[r_lon].values}, interp)
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
@@ -1921,10 +1942,10 @@ def load_coarse(file_coarse, ref, chunks, var_file_coarse, keep_mask=None,
 
 
 def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
-                         keep_mask=None, interp="nearest"):
+                         keep_mask=None, interp="linear"):
     """Interpolate a coarse-GRID input field onto the reference (HR) grid with
-    method `interp` ('nearest' = closest coarse cell, default; 'linear' =
-    bilinear). The coarse cell centers are taken from the txt file (clon/clat,
+    method `interp` ('linear' = bilinear, default; 'nearest' = closest coarse
+    cell). The coarse cell centers are taken from the txt file (clon/clat,
     see read_coarse_centers), not from the file's own coordinates. The result
     gets the reference time axis, NaN pattern and cell mask."""
     da = xr.open_dataset(file_coarse, chunks=chunks)[var_file_coarse]
@@ -1939,9 +1960,10 @@ def load_coarse_bilinear(file_coarse, clon, clat, ref, chunks, var_file_coarse,
     da = da.rename({c_lat: r_lat, c_lon: r_lon})
     da = da.assign_coords({r_lat: clat, r_lon: clon}).sortby(r_lat).sortby(r_lon)
     da = align_time_to_ref(da, ref, f"coarse-grid file\n  {file_coarse}")
-    # xarray interp on the 2-D grid; 'linear' is bilinear, 'nearest' takes the
-    # closest coarse cell; points outside the convex hull become NaN
-    out = da.interp({r_lat: ref[r_lat], r_lon: ref[r_lon]}, method=interp)
+    # 'linear' is bilinear, 'nearest' takes the closest coarse cell; with
+    # 'linear' the edge margin outside the outermost centers falls back to
+    # the closest cell (interp_to_grid)
+    out = interp_to_grid(da, {r_lat: ref[r_lat], r_lon: ref[r_lon]}, interp)
     out = xr.where(np.isnan(ref), np.nan, out)
     out = xr.align(out, ref, join="exact")[0]
     if keep_mask is not None:
@@ -2540,6 +2562,28 @@ def fgc_err(x, kind):
 
 
 TAIL_OPS = ("lt", "le", "gt", "ge")
+RZWC_NAMES = {"rzwc", "vsw"}
+
+
+def resolve_fgc_tail(spec, var, var_file, unit):
+    """--fgc-tail 'auto' -> the default events of the drought focus: dry days
+    (< 1 mm/day) and the driest quarter for precipitation, the driest 10 %
+    for root-zone soil moisture, the highest 10 % for VPD; '' for any other
+    variable. 'off'/'none'/'' -> ''. Anything else is returned unchanged."""
+    s = str(spec or "").strip()
+    if s.lower() in ("", "off", "none", "no", "0", "false"):
+        return ""
+    if s.lower() != "auto":
+        return s
+    names = {str(n).lower() for n in (var, var_file) if n}
+    if is_precip(var, var_file):
+        mm = resolve_wet_threshold("auto", var, var_file, unit) or 1.0
+        return f"lt:abs:{mm:g},le:0.25"
+    if names & RZWC_NAMES:
+        return "le:0.1"
+    if "vpd" in names:
+        return "ge:0.9"
+    return ""
 
 
 def parse_fgc_tail(spec):
@@ -3339,7 +3383,11 @@ def main() -> None:
     seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
 
     # ---- --fgc-tail: per-cell event thresholds (pre-pass) --------------
-    tail_specs = parse_fgc_tail(args.fgc_tail)
+    tail_spec = resolve_fgc_tail(args.fgc_tail, var, var_file, unit)
+    if tail_spec:
+        print(f"--fgc-tail: {tail_spec}"
+              + (" (auto)" if str(args.fgc_tail).strip().lower() == "auto" else ""))
+    tail_specs = parse_fgc_tail(tail_spec)
     tail_thr = (tail_thresholds(tail_specs, years, files, chunks, var_file,
                                 var_file_nn, keep_mask, args.rename_nn)
                 if tail_specs else [])
@@ -5421,9 +5469,9 @@ def main() -> None:
                 val = getattr(args, flag)
                 if val is not None and val != "":
                     cmd += ["--" + flag.replace("_", "-"), str(val)]
-            if args.fgc_tail_vpd:
-                cmd += ["--fgc-tail", args.fgc_tail_vpd,
-                        "--fgc-tail-min-days", str(args.fgc_tail_min_days)]
+            # 'auto' resolves to ge:0.9 for the vpd evaluation, 'off' disables
+            cmd += ["--fgc-tail", args.fgc_tail_vpd or "off",
+                    "--fgc-tail-min-days", str(args.fgc_tail_min_days)]
             print("Evaluating derived VPD:\n  " + " ".join(cmd))
             rc = subprocess.run(cmd).returncode
             if rc != 0:
