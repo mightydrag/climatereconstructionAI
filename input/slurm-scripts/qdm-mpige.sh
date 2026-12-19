@@ -29,8 +29,8 @@
 #SBATCH -p compute
 #SBATCH --account=kd1418
 #SBATCH -c 32
-#SBATCH --mem=20000
-#SBATCH --time=04:00:00
+#SBATCH --mem=50000
+#SBATCH --time=01:00:00
 #SBATCH --output=logs/qdm-mpige_%j.out
 #SBATCH --error=logs/qdm-mpige_%j.err
 #SBATCH --mail-user=mats.militzer@studium.uni-hamburg.de
@@ -68,12 +68,14 @@ if [ -z "${GRID_FROM:-}" ]; then
 fi
 # 2deg CERRA reference; '*' folder because u/v live in uv/, the year pattern
 # keeps t2m from matching t2m_10dmean
-REF="$ERA5/*/era5_dm_{key}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
+# {var} (ERA5 short name: 2t, msl, ...), not {key}: --keys auto maps 2t -> t2m,
+# the CERRA folder key, but the ERA5 files are named era5_dm_2t_..., in 2t/
+REF="$ERA5/*/era5_dm_{var}_[12][0-9][0-9][0-9]_*_${REG}_2deg.nc"
 
 # config keys (folder names) to process. Everything else -- CERRA names, folder
 # keys, which variables are corrected multiplicatively -- comes from the shared
 # table climatereconstructionai/variables.py
-DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700"
+DEFAULT_VARS="t2m,t2max,t2min,dewpoint,relative_humidity,mslp,u,v,tp,t850,rh850,u850,v850,t700,rh700,u700,v700,t500,rh500,u500,v500,q850,q700,q500,z850,z700,z500"
 #DEFAULT_VARS+=",tp_10dsum,tp_30dsum,t2m_10dmean,relative_humidity_10dmean"
 # root-zone soil moisture (JSBACH mrsol over 0-1 m) and its memory windows,
 # next-day predictors of the start-day precipitation runs (CERRA --leads 1)
@@ -108,8 +110,8 @@ fi
 set -u
 # the env's libstdc++ first: the system one in /lib64 lacks GLIBCXX_3.4.29
 # (needed by libLerc, loaded via Pillow/torchvision)
-LD_LIBRARY_PATH_PRE_CONDA="${LD_LIBRARY_PATH:-}"
-export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+#LD_LIBRARY_PATH_PRE_CONDA="${LD_LIBRARY_PATH:-}"
+#export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONUNBUFFERED=1       # progress lines appear in the log as they happen
 cd "$REPO"
 echo "stage=$STAGE ssp=$SSP calibration=$CAL members=$MEMBERS repo=$REPO"
@@ -130,7 +132,9 @@ preprocess)
     # the env's libicuuc, which needs a newer GLIBCXX than spack's libstdc++
     # ("version `GLIBCXX_3.4.30' not found"). Run the cdo stage without it.
     echo "grid: $GRID_FROM"
-    LD_LIBRARY_PATH="$LD_LIBRARY_PATH_PRE_CONDA" python3 notebooks/mpige_preprocess.py \
+    unset LD_LIBRARY_PATH
+    #LD_LIBRARY_PATH="$LD_LIBRARY_PATH_PRE_CONDA" 
+    python3 notebooks/mpige_preprocess.py \
         --grid-from "$GRID_FROM" --out "$MPI" \
         --experiments "historical:${HIST_START}-2014" "${SSP}:2015-2100" \
         --vars "$ALL_VARS" --members "$MEMBERS" --jobs "$JOBS" \
@@ -138,7 +142,7 @@ preprocess)
     ;;
 
 fit)
-    unset LD_LIBRARY_PATH
+    #unset LD_LIBRARY_PATH
     mkdir -p "$QDM"
     if [ -n "$FIT_VARS" ]; then
         common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
@@ -171,7 +175,6 @@ fit)
     ;;
 
 apply)
-    unset LD_LIBRARY_PATH
     IFS=, read -ra vars <<< "$APPLY_VARS"
     pids=()
     for v in "${vars[@]}"; do       # one process per variable, in parallel
