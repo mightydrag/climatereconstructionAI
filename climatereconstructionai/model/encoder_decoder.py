@@ -60,6 +60,13 @@ class DecoderBlock(nn.Module):
         if getattr(cfg, "decoder_upsample", "bilinear") != "nearest":
             self.up_conv = nn.Conv2d(conv_config['in_channels'], conv_config['in_channels'],
                                      kernel_size=3, padding=1, bias=bias)
+        # forward() concatenates the skip input once when skip_layers is set,
+        # while the configs size it as skip_layers * channels: only 0 and 1
+        # agree (--disable-skip-layers gives exactly these)
+        if cfg.skip_layers not in (0, 1):
+            raise ValueError(
+                "skip_layers must be 0 or 1 (the decoder concatenates the skip "
+                "input once), got {}".format(cfg.skip_layers))
         self.partial_conv = PConvBlock(conv_config['in_channels'] + conv_config['skip_channels'],
                                        conv_config['out_channels'], kernel, stride, padding, dilation, groups, bias,
                                        activation, conv_config['bn'])

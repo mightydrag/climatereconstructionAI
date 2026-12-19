@@ -48,6 +48,57 @@ def channel_thresholds(threshold, train_stats=None):
     return thresholds
 
 
+_target_mask_note_shown = False
+
+
+def target_mask_sources(n_targets):
+    """Input entry whose mask the loss applies to each target channel.
+
+    The losses mask target channel c with input-mask channel c, i.e. with the
+    mask of the c-th input entry (each entry spans n_channel_steps channels).
+    With the inputs in the same order as the targets (infilling) that is the
+    target's own mask; with statics first (--n-highres-inputs > 1, e.g. the
+    asymmetric net) it is the mask of a static field such as orography.
+    Returns [(target name, input entry name), ...].
+    """
+    n_targets_total = cfg.n_target_data or 0
+    names = list(cfg.data_types)
+    inputs = names[:len(names) - n_targets_total] if n_targets_total else names
+    targets = names[len(names) - n_targets_total:] if n_targets_total else names
+    steps = max(1, int(getattr(cfg, "n_channel_steps", 1) or 1))
+    # gt keeps one channel per target entry (cfg.gt_channels), in order
+    return [(targets[c], inputs[c // steps] if c // steps < len(inputs) else None)
+            for c in range(min(n_targets, len(targets)))]
+
+
+def check_target_masks(n_mask_channels, n_targets):
+    """Fail clearly if there are fewer input-mask channels than targets, and
+    say once which input masks the per-target losses use when they are not
+    the targets' own (e.g. statics first in the native/asymmetric layout).
+    Behaviour is unchanged: this only checks and reports."""
+    global _target_mask_note_shown
+    if n_mask_channels < n_targets:
+        raise ValueError(
+            "the losses mask target channel c with input-mask channel c, but "
+            "there are {} input-mask channels for {} targets".format(
+                n_mask_channels, n_targets))
+    if _target_mask_note_shown:
+        return
+    _target_mask_note_shown = True
+    try:
+        pairs = target_mask_sources(n_targets)
+    except (AttributeError, TypeError, IndexError):
+        return
+    foreign = [(t, s) for t, s in pairs if s != t]
+    if foreign:
+        print("Note: the losses mask each target with the mask of an input "
+              "entry, not the target's own: "
+              + ", ".join("{} <- {}".format(t, s) for t, s in foreign)
+              + ". This is harmless where those inputs are valid on the whole "
+              "loss region (e.g. terrain fields NaN only where the land "
+              "steady mask is 0).")
+
+
 def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
     data_dict = dict(zip(list(tensor_keys), [None] * len(tensor_keys)))
 
@@ -75,6 +126,7 @@ def prepare_data_dict(img_mask, loss_mask, output, gt, tensor_keys):
         output = output[:, :-len(gauss_channels)]
     # the per-channel losses use mask[:, c] for target channel c; drop the
     # remaining input-mask channels so mask broadcasts against gt
+    check_target_masks(mask.shape[1], gt.shape[1])
     if mask.shape[1] > gt.shape[1]:
         mask = mask[:, :gt.shape[1]]
 
