@@ -1,0 +1,150 @@
+#!/bin/bash
+# ============================================================================
+# Step 7: climate (unpaired) evaluation of the MPI-GE-driven run of an
+# experiment, i.e. of the inference jobs submitted by 6_apply_mpi_qdm.py.
+#
+# A free-running MPI-GE member has its own weather, so the day-by-day 4a
+# metrics are meaningless; this submits 4b_climate_evaluation.py (distribution
+# metrics per season and member, gap closed against the coarse QDM input) for
+# every member of the experiment's per-member run directories:
+#
+#   <ML_PATH>/evaluations/<config-name>/<run-name>-mpi-<exp>-<member>/data/
+#       cerra_dm_<var>_<reg>_<year>_crai_<nn>.nc
+#
+# Usage:
+#   ./7_evaluate_mpi.sh EXPERIMENT [options]
+#
+#   EXPERIMENT       experiment key of notebooks/cerra_experiment_config.py
+#   --var KEY        target variable to evaluate (default: the experiment's
+#                    config-name, i.e. its first target)
+#   --ssp SSP        scenario of the MPI run (default: ssp370)
+#   --historical     evaluate the historical run (default years 1985-2014)
+#   --years Y1-Y2    NN years (default: scenario 2015-2100 / historical 1985-2014)
+#   --members M      member numbers for 4b, e.g. 1-30 (default: 1-30)
+#   --member-format FMT  member tag format (default 'r{}i1p1f1')
+#   --ref hyras|cerra reference: HYRAS on the target grid (default) or the
+#                    CERRA 0.1 deg target files of the experiment
+#   --nn-suffix S    NN output: output|sample (default: sample -- the fair one
+#                    for distributional metrics, see the 4b docstring)
+#   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years,
+#                    used as --coarse)
+#   --out-dir DIR    default <ML_PATH>/evaluations/<config>/analysis_climate_mpi_<exp>_<years>
+#   --dry-run        print the sbatch command only
+# ============================================================================
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="${WORK:-/work/uo1075/u244085}"
+ML_PATH="${ML_PATH:-$WORK/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions}"
+MODEL="${MODEL:-MPI-ESM1-2-LR}"
+HYRAS="${HYRAS:-$WORK/hyras_01deg}"
+MEMBERS="1-30"
+MEMBER_FORMAT='r{}i1p1f1'
+SSP="ssp370"; HIST=0; YEARS=""; VAR=""; REF="hyras"; NN_SUFFIX="sample"
+QDM_DIR=""; OUT_DIR=""; DRY=0; EXP_NAME=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --var) VAR="$2"; shift 2 ;;
+        --ssp) SSP="$2"; shift 2 ;;
+        --historical) HIST=1; shift ;;
+        --years) YEARS="$2"; shift 2 ;;
+        --members) MEMBERS="$2"; shift 2 ;;
+        --member-format) MEMBER_FORMAT="$2"; shift 2 ;;
+        --ref) REF="$2"; shift 2 ;;
+        --nn-suffix) NN_SUFFIX="$2"; shift 2 ;;
+        --qdm-dir) QDM_DIR="$2"; shift 2 ;;
+        --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --dry-run) DRY=1; shift ;;
+        -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) if [ -z "$EXP_NAME" ]; then EXP_NAME="$1"; shift; else echo "ERROR: unknown argument '$1'" >&2; exit 2; fi ;;
+    esac
+done
+[ -n "$EXP_NAME" ] || { echo "ERROR: EXPERIMENT missing" >&2; sed -n '2,30p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+MPIEXP="$([ "$HIST" = 1 ] && echo historical || echo "$SSP")"
+[ -n "$YEARS" ] || YEARS=$([ "$HIST" = 1 ] && echo 1985-2014 || echo 2015-2100)
+
+# ---- resolve the experiment: region, config-name, run-name, target --------
+RES="$(python3 - "$REPO" "$EXP_NAME" <<'PY'
+import fnmatch, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "notebooks"))
+import cerra_experiment_config as cfg
+key = sys.argv[2]
+hits = fnmatch.filter(list(cfg.EXPERIMENTS), key)
+if len(hits) != 1:
+    sys.exit("ERROR: {!r} matches {} experiments".format(key, len(hits)))
+c = cfg.EXPERIMENTS[hits[0]]
+config_name, run_name = cfg.experiment_names(hits[0], c)
+print(cfg.cfg_reg(c), config_name, run_name, cfg.cfg_targets(c, hits[0])[0])
+PY
+)"
+read -r REG CONFIG_NAME RUN_NAME TARGET_KEY <<< "$RES"
+VAR="${VAR:-$TARGET_KEY}"
+SHORT="$(python3 "$REPO/climatereconstructionai/variables.py" shorts "$VAR")"
+QDM_DIR="${QDM_DIR:-$WORK/mpige_2deg_qdm_${REG}/years}"
+Y1="${YEARS%-*}"; Y2="${YEARS#*-}"
+OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/analysis_climate_mpi_${MPIEXP}_${YEARS}}"
+TAG="${RUN_NAME#cerra-}"
+
+# reference: HYRAS on the 0.1 deg grid, or the experiment's CERRA target files
+if [ "$REF" = hyras ]; then
+    REF_PAT="$HYRAS/$SHORT/hyras_dm_${SHORT}_{year}_${REG}_01deg.nc"
+else
+    tpl="$(sed -n "s/^--target-file-template[[:space:]]\+\(.*\)$/\1/p" "$REPO/input/levante/eval-cnn-cerra-${TAG}.txt")"
+    [ -n "$tpl" ] || { echo "ERROR: no --target-file-template in eval-cnn-cerra-${TAG}.txt" >&2; exit 1; }
+    REF_PAT="$(printf '%s' "$tpl" | sed "s/{var}/$SHORT/g; s/{reg}/$REG/g")"
+fi
+REF_VAR="$SHORT"
+
+NN_PAT="$ML_PATH/evaluations/$CONFIG_NAME/${RUN_NAME}-mpi-${MPIEXP}-{member}/data/cerra_dm_${VAR}_${REG}_{year}_crai_${NN_SUFFIX}.nc"
+COARSE_PAT="$QDM_DIR/$VAR/${VAR}_day_${MODEL}_${MPIEXP}_{member}_qdm_{year}.nc"
+mtpl="$(sed -n "s/^--steady-mask-file[[:space:]]\+\(.*\)$/\1/p" "$REPO/input/levante/eval-cnn-cerra-${TAG}.txt")"
+[ -n "$mtpl" ] || { echo "ERROR: no --steady-mask-file in eval-cnn-cerra-${TAG}.txt" >&2; exit 1; }
+MASK_REL="$(printf '%s' "$mtpl" | sed "s/{var}/$VAR/g; s/{reg}/$REG/g; s/{year}/$Y1/g")"
+MASK_FILE=""
+for cand in "$MASK_REL" "$ML_PATH/data/masks/$MASK_REL" "$WORK/cerra_data/mask/$MASK_REL"; do
+    if [ -f "$cand" ]; then MASK_FILE="$cand"; break; fi
+done
+[ -n "$MASK_FILE" ] || MASK_FILE="$ML_PATH/data/masks/$MASK_REL"   # default; the job log shows it
+
+CMD=(python3 "$REPO/input/slurm-scripts/4b_climate_evaluation.py"
+     --var "$VAR" --nn "$NN_PAT" --members "$MEMBERS" --member-format "$MEMBER_FORMAT"
+     --var-file-nn "$SHORT" --ref "$REF_PAT" --var-file-ref "$REF_VAR"
+     --coarse "$COARSE_PAT" --var-file-coarse "$SHORT"
+     --years "$YEARS" --mask-file "$MASK_FILE" --mask-var "$SHORT"
+     --out-dir "$OUT_DIR" --tag "${VAR}_mpi_${MPIEXP}")
+CMDLINE="$(printf '%q ' "${CMD[@]}")"
+
+echo "7_evaluate_mpi: $EXP_NAME   mpi run: ${RUN_NAME}-mpi-${MPIEXP}-<member>"
+echo "  var        : $VAR (file name $SHORT)   ref: $REF ($REF_VAR)"
+echo "  nn         : $NN_PAT"
+echo "  coarse     : $COARSE_PAT"
+echo "  members    : $MEMBERS (format $MEMBER_FORMAT)   years: $YEARS"
+echo "  mask       : $MASK_FILE"
+echo "  out-dir    : $OUT_DIR"
+echo "  command    : $CMDLINE"
+
+if [ "$DRY" = 1 ]; then echo "DRY RUN -- nothing submitted"; exit 0; fi
+
+LOG_DIR="${LOG_DIR:-$REPO/input/slurm-scripts/eval_slurm_output}"
+mkdir -p "$LOG_DIR" "$OUT_DIR"
+JOB="$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_${Y1}-${Y2}.sh"
+cat > "$JOB" <<EOF
+#!/bin/bash
+#SBATCH -J 7-eval-mpi-${VAR}-${MPIEXP}
+#SBATCH -p compute
+#SBATCH --account=uo1075
+#SBATCH -c 8
+#SBATCH --mem=64G
+#SBATCH --time=04:00:00
+#SBATCH --output=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.out
+#SBATCH --error=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.err
+set -euo pipefail
+source ~/.bashrc || true
+mamba activate crai
+cd "$REPO"
+exec $CMDLINE
+EOF
+chmod +x "$JOB"
+echo "job script : $JOB"
+sbatch "$JOB"
