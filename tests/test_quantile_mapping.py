@@ -224,3 +224,29 @@ def test_mod_fut_grid_mismatch_raises():
     qdm = QuantileDeltaMapping(["tas"])
     with pytest.raises(ValueError):
         qdm.fit("tas", ref, hist, mod_fut=fut[:, :1, :])
+
+
+def test_fit_hist_from_reuses_calibration_and_matches_full_fit():
+    """Scenario windows share ref/mod: reusing the first window's calibration
+    quantiles must give exactly the same transfer functions as a full fit,
+    also for ratio variables (jitter random stream)."""
+    import numpy as np
+    import pandas as pd
+    from climatereconstructionai.quantile_mapping.quantile_mapping import (
+        QuantileDeltaMapping)
+    rng = np.random.default_rng(1)
+    t = pd.date_range("1985-01-01", periods=730, freq="D").values
+    tf = pd.date_range("2015-01-01", periods=730, freq="D").values
+    ref = rng.gamma(0.5, 2.0, (730, 3, 4))
+    mod = rng.gamma(0.5, 2.5, (730, 3, 4))
+    futs = [rng.gamma(0.5, 3.0, (730, 3, 4)) for _ in range(2)]
+
+    def new():
+        return QuantileDeltaMapping(["tp"], group_by_month=True, trace=0.1,
+                                    ratio={"tp": True})
+    first = new().fit("tp", ref, mod, time=t, mod_fut=futs[0], fut_time=tf)
+    full = new().fit("tp", ref, mod, time=t, mod_fut=futs[1], fut_time=tf)
+    reuse = new().fit("tp", ref, mod, time=t, mod_fut=futs[1], fut_time=tf,
+                      hist_from=first)
+    for q in ("q_ref", "q_mod", "q_fut"):
+        np.testing.assert_array_equal(getattr(full, q)["tp"], getattr(reuse, q)["tp"])
