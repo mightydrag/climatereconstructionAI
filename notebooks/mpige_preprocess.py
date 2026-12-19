@@ -455,8 +455,10 @@ def main(argv=None):
                                                  for k, _, _ in outs),
                                         os.getpid()))
                 levels = ",".join(str(VARIABLES[k]["level"]) for k, _, _ in outs)
+                # NO --reduce_dim here: a single-level combined tmp would lose its
+                # plev axis and the per-key -sellevel would abort ("Level <x> not found")
                 extract = [args.cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
-                           "-P", str(args.cdo_threads), "--reduce_dim",
+                           "-P", str(args.cdo_threads),
                            "-sellevel,{}".format(levels),
                            "-selyear,{}/{}".format(first, last), "-mergetime"]
                 extract += files + [comb]
