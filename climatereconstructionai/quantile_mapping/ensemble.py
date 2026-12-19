@@ -433,10 +433,17 @@ def cmd_fit(args):
         fut_members = open_members(args.fut_mod, mod_name, args.member_regex,
                                    fut_years, args.time_floor,
                                    parse_keys(args.keys).get(mod_name))
+        # read every member ONCE: the windows overlap (30 y, step 10), so lazy
+        # slicing would decompress each year from disk ~3 times
+        fut_members = OrderedDict((k, da.load()) for k, da in fut_members.items())
+        first = None
         for qdm, years in zip(qdms, windows):
             fut_v, fut_t = _load_window(fut_members, years, ref_p.shape[1:])
+            # the calibration quantiles are the same for every window
             qdm.fit(mod_name, ref_p, mod_p, time=time_p, mod_fut=fut_v,
-                    fut_time=fut_t)
+                    fut_time=fut_t, hist_from=first)
+            if first is None:
+                first = qdm
             print("  window {}-{}: {} members x {} steps".format(
                 years[0], years[1], len(fut_members),
                 fut_v.shape[0] // len(fut_members)))

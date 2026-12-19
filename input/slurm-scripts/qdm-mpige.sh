@@ -144,15 +144,28 @@ preprocess)
 fit)
     #unset LD_LIBRARY_PATH
     mkdir -p "$QDM"
+    # Every fit below is independent (variables, historical vs scenario): run
+    # them as parallel processes, at most FIT_JOBS at a time. Memory per
+    # process ~3 GB (historical) / ~5 GB (scenario, 50 members): FIT_JOBS x 5 GB
+    # must fit into --mem. One log per fit: qdm-mpige_fit_<name>_<jobid>.log
+    FIT_JOBS="${FIT_JOBS:-6}"
+    fit_pids=()
+    run_fit() {         # run_fit NAME ARGS... (background, throttled)
+        local name="$1"; shift
+        while [ "$(jobs -rp | wc -l)" -ge "$FIT_JOBS" ]; do wait -n || true; done
+        echo "start fit: $name"
+        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "$@" \
+            > "qdm-mpige_fit_${name}_${SLURM_JOB_ID:-local}.log" 2>&1 &
+        fit_pids+=("$!:$name")
+    }
     if [ -n "$FIT_VARS" ]; then
         common=(--ref "$REF" --mod "$HIST,$SCEN" --vars "$FIT_VARS" --keys auto
                 --ratio-vars auto --period "$CAL" --group-by-month
                 --precip-trace "$TRACE" --time-floor D)
         # historical members: EQM on the calibration climate
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
-            --out "$QDM/qdm_hist.npz"
+        run_fit hist "${common[@]}" --out "$QDM/qdm_hist.npz"
         # scenario: QDM in 30-year windows (2015-2044 ... 2071-2100)
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${common[@]}" \
+        run_fit "$SSP" "${common[@]}" \
             --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
             --out "$QDM/qdm_${SSP}.npz"
     fi
@@ -166,12 +179,21 @@ fit)
         case "$key" in tp*) tr=(--precip-trace "$TRACE") ;; esac
         e5=(--ref "$pat" --mod "$HIST,$SCEN" --vars "$short:$name" --keys auto
             --ratio-vars auto --period "$CAL" --group-by-month "${tr[@]}" --time-floor D)
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
-            --out "$QDM_ERA5/qdm_hist_${key}.npz"
-        python3 -m climatereconstructionai.quantile_mapping.ensemble fit "${e5[@]}" \
+        run_fit "hist_${key}" "${e5[@]}" --out "$QDM_ERA5/qdm_hist_${key}.npz"
+        run_fit "${SSP}_${key}" "${e5[@]}" \
             --fut-mod "$SCEN" --fut-period 2015-2100 --window 30 --step 10 \
             --out "$QDM_ERA5/qdm_${SSP}_${key}.npz"
     done <<< "$ERA5_REFS"
+    failed=0
+    for p in "${fit_pids[@]}"; do
+        if wait "${p%%:*}"; then
+            echo "done fit: ${p#*:}"
+        else
+            echo "fit FAILED: ${p#*:} (see qdm-mpige_fit_${p#*:}_*.log)" >&2
+            failed=1
+        fi
+    done
+    [ "$failed" -eq 0 ]
     ;;
 
 apply)

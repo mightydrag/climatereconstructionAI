@@ -169,7 +169,8 @@ class QuantileDeltaMapping:
         out[dry] = rng.uniform(0.0, self.trace, int(dry.sum()))
         return out
 
-    def fit(self, data_type, ref, mod, time=None, mod_fut=None, fut_time=None):
+    def fit(self, data_type, ref, mod, time=None, mod_fut=None, fut_time=None,
+            hist_from=None):
         """Fit QDM transfer functions for one variable.
 
         ref, mod: (time, lat, lon) arrays (numpy or xarray) of the reference
@@ -177,6 +178,11 @@ class QuantileDeltaMapping:
         calibration period. mod_fut: model/driving data of the application
         period (e.g. a scenario window); if None, the calibration model data is
         used (EQM). mod_fut may have a different length than ref/mod.
+        hist_from: another QuantileDeltaMapping already fitted on the SAME
+        ref/mod of this variable (e.g. the first scenario window): its
+        calibration quantiles are reused instead of being recomputed. The
+        jitter random stream is advanced exactly as in a full fit, so q_fut is
+        identical to fitting from scratch.
         """
         if data_type not in self.data_types:
             raise ValueError(
@@ -211,8 +217,12 @@ class QuantileDeltaMapping:
         m = self._jitter(data_type, m, rng)
         # EQM: share the (jittered) calibration data so that q_fut == q_mod exactly
         f = m if f is None else self._jitter(data_type, f, rng)
-        self.q_ref[data_type] = self._quantiles_per_group(r, groups)
-        self.q_mod[data_type] = self._quantiles_per_group(m, groups)
+        if hist_from is not None and data_type in hist_from.q_ref:
+            self.q_ref[data_type] = hist_from.q_ref[data_type]
+            self.q_mod[data_type] = hist_from.q_mod[data_type]
+        else:
+            self.q_ref[data_type] = self._quantiles_per_group(r, groups)
+            self.q_mod[data_type] = self._quantiles_per_group(m, groups)
         self.q_fut[data_type] = self._quantiles_per_group(f, f_groups)
         return self
 

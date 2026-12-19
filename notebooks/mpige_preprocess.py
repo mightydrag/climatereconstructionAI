@@ -455,8 +455,11 @@ def main(argv=None):
                                                  for k, _, _ in outs),
                                         os.getpid()))
                 levels = ",".join(str(VARIABLES[k]["level"]) for k, _, _ in outs)
-                # NO --reduce_dim here: a single-level combined tmp would lose its
-                # plev axis and the per-key -sellevel would abort ("Level <x> not found")
+                # NO --reduce_dim here: when only one level of the group is
+                # still missing (the others exist), the combined tmp would hold
+                # a single level, --reduce_dim would drop the plev axis, and the
+                # per-key -sellevel below would abort with "Level <x> not found".
+                # The per-key step squeezes the axis instead.
                 extract = [args.cdo, "-O", "-L", "-f", "nc4", "-z", "zip_4",
                            "-P", str(args.cdo_threads),
                            "-sellevel,{}".format(levels),
