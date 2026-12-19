@@ -197,3 +197,32 @@ def test_dry_run_grouped_levels_combined_tmp(mp, tmp_path, capsys):
     for lev in ("85000", "70000", "50000"):
         per = [c for c in cmds if "-sellevel,{} ".format(lev) in c + " "]
         assert len(per) == 1 and per[0].split()[-2] == comb
+
+
+def test_grouped_levels_extract_keeps_level_axis(mp, tmp_path, capsys):
+    """Only one key of a level group still missing (q850/q700 exist, q500 new):
+    the combined tmp then holds ONE level. The extract must not use
+    --reduce_dim, or the plev axis is dropped and the per-key -sellevel aborts
+    with 'Level 50000 not found'."""
+    root = tmp_path / "CMIP6" / "data"
+    mem = "r1i1p1f1"
+    for y in range(1990, 2015, 5):
+        _touch(str(root / "CMIP/MPI-M/MPI-ESM1-2-LR/historical" / mem / "day" / "hus"
+                   / "gn/v20210901"
+                   / "hus_day_MPI-ESM1-2-LR_historical_{}_gn_{}0101-{}1231.nc"
+                   .format(mem, y, y + 4)))
+    grid = tmp_path / "cerra_2deg.nc"
+    grid.touch()
+    out_dir = tmp_path / "out"
+    for key in ("q850_era5", "q700_era5"):
+        _touch(mp.out_path(str(out_dir), key, "MPI-ESM1-2-LR", "historical", mem,
+                           1996, 2014))
+    rc = mp.main(["--grid-from", str(grid), "--out", str(out_dir), "--pool", str(root),
+                  "--dry-run", "--experiments", "historical:1996-2014",
+                  "--vars", "q850_era5,q700_era5,q500_era5", "--members", mem])
+    assert rc == 0
+    cmds = _cmds(capsys.readouterr().out)
+    extract = [c for c in cmds if "-mergetime" in c and "-sellevel,50000" in c]
+    assert len(extract) == 1 and "--reduce_dim" not in extract[0]
+    per = [c for c in cmds if "-remap," in c and "-sellevel,50000" in c]
+    assert len(per) == 1 and "--reduce_dim" in per[0]
