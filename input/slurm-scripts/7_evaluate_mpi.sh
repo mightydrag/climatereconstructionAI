@@ -23,11 +23,19 @@
 #   --members M      member numbers for 4b, e.g. 1-30 (default: 1-30)
 #   --member-format FMT  member tag format (default 'r{}i1p1f1')
 #   --ref hyras|cerra reference: HYRAS on the target grid (default) or the
-#                    CERRA 0.1 deg target files of the experiment
-#   --nn-suffix S    NN output: output|sample (default: sample -- the fair one
-#                    for distributional metrics, see the 4b docstring)
-#   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years,
-#                    used as --coarse)
+#                    CERRA 0.1 deg target files of the experiment. HYRAS
+#                    (notebooks/prepare_hyras.py) has t2m, t2max, t2min,
+#                    dewpoint, tp and relative_humidity only
+#   --ref-years Y1-Y2  reference years (default: --years). Required for a
+#                    scenario run: neither HYRAS nor CERRA cover 2026-2100
+#   --hyras-reg R    region tag of the HYRAS files (default: the experiment's)
+#   --nn-suffix S    NN output: output|sample (default: sample if the
+#                    experiment writes samples (--write-sample: hurdle and
+#                    Gaussian heads) -- the fair one for distributional
+#                    metrics, see the 4b docstring -- otherwise output)
+#   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years),
+#                    used as --coarse when the target has a QDM-corrected
+#                    counterpart (<var>_era5 or <var>); otherwise no gap closed
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/analysis_climate_mpi_<exp>_<years>
 #   --dry-run        print the sbatch command only
 # ============================================================================
@@ -40,7 +48,7 @@ MODEL="${MODEL:-MPI-ESM1-2-LR}"
 HYRAS="${HYRAS:-$WORK/hyras_01deg}"
 MEMBERS="1-30"
 MEMBER_FORMAT='r{}i1p1f1'
-SSP="ssp370"; HIST=0; YEARS=""; VAR=""; REF="hyras"; NN_SUFFIX="sample"
+SSP="ssp370"; HIST=0; YEARS=""; VAR=""; REF="hyras"; NN_SUFFIX=""; REF_YEARS=""; HYRAS_REG=""
 QDM_DIR=""; OUT_DIR=""; DRY=0; EXP_NAME=""
 
 while [ $# -gt 0 ]; do
@@ -52,17 +60,28 @@ while [ $# -gt 0 ]; do
         --members) MEMBERS="$2"; shift 2 ;;
         --member-format) MEMBER_FORMAT="$2"; shift 2 ;;
         --ref) REF="$2"; shift 2 ;;
+        --ref-years) REF_YEARS="$2"; shift 2 ;;
+        --hyras-reg) HYRAS_REG="$2"; shift 2 ;;
         --nn-suffix) NN_SUFFIX="$2"; shift 2 ;;
         --qdm-dir) QDM_DIR="$2"; shift 2 ;;
         --out-dir) OUT_DIR="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) if [ -z "$EXP_NAME" ]; then EXP_NAME="$1"; shift; else echo "ERROR: unknown argument '$1'" >&2; exit 2; fi ;;
     esac
 done
-[ -n "$EXP_NAME" ] || { echo "ERROR: EXPERIMENT missing" >&2; sed -n '2,30p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ -n "$EXP_NAME" ] || { echo "ERROR: EXPERIMENT missing" >&2; sed -n '2,40p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 MPIEXP="$([ "$HIST" = 1 ] && echo historical || echo "$SSP")"
 [ -n "$YEARS" ] || YEARS=$([ "$HIST" = 1 ] && echo 1985-2014 || echo 2015-2100)
+if [ -z "$REF_YEARS" ]; then
+    if [ "$HIST" = 1 ]; then REF_YEARS="$YEARS"
+    else
+        echo "ERROR: --ref-years is required for a scenario run ($SSP $YEARS): the" \
+             "$REF reference has no data after 2025 (e.g. --ref-years 1991-2020)" >&2
+        exit 2
+    fi
+fi
+case "$REF" in hyras|cerra) ;; *) echo "ERROR: --ref must be hyras or cerra" >&2; exit 2 ;; esac
 
 # ---- resolve the experiment: region, config-name, run-name, target --------
 RES="$(python3 - "$REPO" "$EXP_NAME" <<'PY'
@@ -85,20 +104,46 @@ QDM_DIR="${QDM_DIR:-$WORK/mpige_2deg_qdm_${REG}/years}"
 Y1="${YEARS%-*}"; Y2="${YEARS#*-}"
 OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/analysis_climate_mpi_${MPIEXP}_${YEARS}}"
 TAG="${RUN_NAME#cerra-}"
+EVAL_CFG="$REPO/input/levante/eval-cnn-cerra-${TAG}.txt"
+[ -f "$EVAL_CFG" ] || { echo "ERROR: eval config not found: $EVAL_CFG" >&2; exit 1; }
+# samples exist only for heads that draw them (--write-sample)
+if [ -z "$NN_SUFFIX" ]; then
+    if grep -q '^--write-sample' "$EVAL_CFG"; then NN_SUFFIX=sample; else NN_SUFFIX=output; fi
+fi
 
 # reference: HYRAS on the 0.1 deg grid, or the experiment's CERRA target files
 if [ "$REF" = hyras ]; then
-    REF_PAT="$HYRAS/$SHORT/hyras_dm_${SHORT}_{year}_${REG}_01deg.nc"
+    # prepare_hyras.py: <out>/<key>/hyras_dm_<key>_<year>_<region>_<res>.nc,
+    # variable inside named as in CERRA (= $SHORT)
+    case "$VAR" in
+        t2m|t2max|t2min|dewpoint|tp|relative_humidity) ;;
+        *) echo "ERROR: no HYRAS field for $VAR (HYRAS: t2m, t2max, t2min, dewpoint," \
+                "tp, relative_humidity); use --ref cerra" >&2; exit 2 ;;
+    esac
+    REF_PAT="$HYRAS/$VAR/hyras_dm_${VAR}_{year}_${HYRAS_REG:-$REG}_01deg.nc"
 else
-    tpl="$(sed -n "s/^--target-file-template[[:space:]]\+\(.*\)$/\1/p" "$REPO/input/levante/eval-cnn-cerra-${TAG}.txt")"
+    tpl="$(sed -n "s/^--target-file-template[[:space:]]\+\(.*\)$/\1/p" "$EVAL_CFG")"
     [ -n "$tpl" ] || { echo "ERROR: no --target-file-template in eval-cnn-cerra-${TAG}.txt" >&2; exit 1; }
     REF_PAT="$(printf '%s' "$tpl" | sed "s/{var}/$SHORT/g; s/{reg}/$REG/g")"
 fi
 REF_VAR="$SHORT"
 
 NN_PAT="$ML_PATH/evaluations/$CONFIG_NAME/${RUN_NAME}-mpi-${MPIEXP}-{member}/data/cerra_dm_${VAR}_${REG}_{year}_crai_${NN_SUFFIX}.nc"
-COARSE_PAT="$QDM_DIR/$VAR/${VAR}_day_${MODEL}_${MPIEXP}_{member}_qdm_{year}.nc"
-mtpl="$(sed -n "s/^--steady-mask-file[[:space:]]\+\(.*\)$/\1/p" "$REPO/input/levante/eval-cnn-cerra-${TAG}.txt")"
+# the QDM files hold the inputs: use the target's own corrected counterpart if
+# the experiment has one (e.g. t2max -> t2max_era5); tp, rzwc, ... have none
+COARSE_KEY=""
+for k in "${VAR}_era5" "$VAR"; do
+    if [ -d "$QDM_DIR/$k" ]; then COARSE_KEY="$k"; break; fi
+done
+COARSE_ARGS=()
+if [ -n "$COARSE_KEY" ]; then
+    COARSE_PAT="$QDM_DIR/$COARSE_KEY/${COARSE_KEY}_day_${MODEL}_${MPIEXP}_{member}_qdm_{year}.nc"
+    COARSE_SHORT="$(python3 "$REPO/climatereconstructionai/variables.py" shorts "$COARSE_KEY")"
+    COARSE_ARGS=(--coarse "$COARSE_PAT" --var-file-coarse "$COARSE_SHORT")
+else
+    COARSE_PAT="none (no QDM field for $VAR under $QDM_DIR: no gap closed)"
+fi
+mtpl="$(sed -n "s/^--steady-mask-file[[:space:]]\+\(.*\)$/\1/p" "$EVAL_CFG")"
 [ -n "$mtpl" ] || { echo "ERROR: no --steady-mask-file in eval-cnn-cerra-${TAG}.txt" >&2; exit 1; }
 MASK_REL="$(printf '%s' "$mtpl" | sed "s/{var}/$VAR/g; s/{reg}/$REG/g; s/{year}/$Y1/g")"
 MASK_FILE=""
@@ -110,13 +155,13 @@ done
 CMD=(python3 "$REPO/input/slurm-scripts/4b_climate_evaluation.py"
      --var "$VAR" --nn "$NN_PAT" --members "$MEMBERS" --member-format "$MEMBER_FORMAT"
      --var-file-nn "$SHORT" --ref "$REF_PAT" --var-file-ref "$REF_VAR"
-     --coarse "$COARSE_PAT" --var-file-coarse "$SHORT"
+     --ref-years "$REF_YEARS" ${COARSE_ARGS[@]+"${COARSE_ARGS[@]}"}
      --years "$YEARS" --mask-file "$MASK_FILE" --mask-var "$SHORT"
      --out-dir "$OUT_DIR" --tag "${VAR}_mpi_${MPIEXP}")
 CMDLINE="$(printf '%q ' "${CMD[@]}")"
 
 echo "7_evaluate_mpi: $EXP_NAME   mpi run: ${RUN_NAME}-mpi-${MPIEXP}-<member>"
-echo "  var        : $VAR (file name $SHORT)   ref: $REF ($REF_VAR)"
+echo "  var        : $VAR (file name $SHORT)   ref: $REF ($REF_VAR, years $REF_YEARS)"
 echo "  nn         : $NN_PAT"
 echo "  coarse     : $COARSE_PAT"
 echo "  members    : $MEMBERS (format $MEMBER_FORMAT)   years: $YEARS"

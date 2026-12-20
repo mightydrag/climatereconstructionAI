@@ -6,8 +6,16 @@ submit-qdm-mpige.sh --experiment ...) and drives a trained CERRA experiment
 with it, one inference job per MPI-GE member:
 
   1. split every needed corrected member file into per-year files
-     (cdo splityear) under <qdm-dir>/years/<key>/, so the eval job's
-     per-year data-file-template can point at them;
+     (cdo del29feb + splityear) under <qdm-dir>/years/<key>/, so the eval
+     job's per-year data-file-template can point at them. 29 February is
+     dropped: MPI-ESM1-2-LR has a proleptic Gregorian calendar, while the
+     CERRA targets and masks the eval job loads next to it have 365 days;
+  1b. build the per-year target and mask files the eval job needs next to the
+     inputs under <qdm-dir>/years/_frame/: links to the experiment's own files
+     where they exist, otherwise copies of a reference year with the year
+     changed (cdo setyear) -- scenario years have no CERRA targets or input
+     masks. The targets only give the output grid and time axis; the "gt"
+     the eval job writes for such years is a placeholder, not an observation;
   2. write a per-member eval config next to the experiment's own
      input/levante/eval-cnn-cerra-<tag>.txt: same model, masks, targets and
      steady masks, but --run-name <run>-mpi-<exp>-<member> (so each member's
@@ -88,10 +96,89 @@ def find_members(qdm_dir, keys, exp, model):
     for key in keys:
         hits = glob.glob(os.path.join(
             qdm_dir, key, "{}_day_{}_{}_*_*_qdm.nc".format(key, model, exp)))
-        tags = {re.search(r"_({})_(r\d+i\d+p\d+f\d)_\d{{4}}".format(exp), h).group(1)
-                for h in hits}
+        tags = set()
+        for h in hits:
+            m = re.search(r"_{}_(r\d+i\d+p\d+f\d+)_\d{{4}}".format(re.escape(exp)),
+                          os.path.basename(h))
+            if m:
+                tags.add(m.group(1))
         members = tags if members is None else members & tags
     return sorted(members or [])
+
+
+def get_cfg(text, flag, default=None):
+    """Value of "--<flag> <value>" in an eval config (as slurm-eval-crai.sh)."""
+    m = re.search(r"^--{}[ \t]+(\S+)".format(re.escape(flag)), text, re.M)
+    if m:
+        return m.group(1)
+    if default is None:
+        raise ValueError("config has no --{} line".format(flag))
+    return default
+
+
+def subst(tpl, year, var, reg):
+    return tpl.replace("{year}", str(year)).replace("{var}", var).replace("{reg}", reg)
+
+
+def var_keys(names):
+    """CERRA short names -> folder keys, as map_types in slurm-eval-crai.sh."""
+    if not names:
+        return []
+    out = subprocess.run([sys.executable, os.path.join(REPO, "climatereconstructionai",
+                                                       "variables.py"), "keys", names],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    return [k for k in out.split(",") if k]
+
+
+def build_frame(base_cfg, years, years_dir, input_keys, dry_run):
+    """Per-year target and mask files for the eval job (see step 1b).
+    Returns (target template, mask template) of the frame directory."""
+    reg = get_cfg(base_cfg, "region", "ger")
+    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
+    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
+    targets = vars_[len(vars_) - n_target:]
+    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
+    mask_vars = [v for v in vars_[:len(vars_) - n_target] if v not in statics] + targets
+    missing_in = sorted(set(input_keys) - set(mask_vars))
+    if missing_in:
+        raise ValueError("QDM inputs not among the eval config's data types: {}".format(
+            ", ".join(missing_in)))
+    frame = os.path.join(years_dir, "_frame")
+    out_tpl = {"target": os.path.join(frame, "target", "{var}", "{var}_{reg}_{year}.nc"),
+               "mask": os.path.join(frame, "mask", "{var}", "{var}_{reg}_{year}_mask.nc")}
+    src_tpl = {"target": get_cfg(base_cfg, "target-file-template"),
+               "mask": get_cfg(base_cfg, "mask-file-template")}
+    # reference years: the experiment's test period first, then the CERRA years
+    ref_years = list(range(int(get_cfg(base_cfg, "start-year")),
+                           int(get_cfg(base_cfg, "end-year")) + 1)) + list(range(1985, 2026))
+    n_link = n_copy = 0
+    for kind, names in (("target", targets), ("mask", mask_vars)):
+        for v in names:
+            ref = next((subst(src_tpl[kind], y, v, reg) for y in ref_years
+                        if os.path.isfile(subst(src_tpl[kind], y, v, reg))), None)
+            for y in years:
+                dst = subst(out_tpl[kind], y, v, reg)
+                if os.path.lexists(dst):
+                    continue
+                real = subst(src_tpl[kind], y, v, reg)
+                if os.path.isfile(real):
+                    n_link += 1
+                    if not dry_run:
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        os.symlink(real, dst)
+                    continue
+                if ref is None:
+                    raise ValueError("no {} file of {} for any reference year: {}".format(
+                        kind, v, src_tpl[kind]))
+                n_copy += 1
+                if not dry_run:
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    subprocess.run(["cdo", "-s", "setyear,{}".format(y), ref, dst],
+                                   check=True, cwd=REPO)
+    print("frame      : {} ({} link(s), {} placeholder(s) via cdo setyear)".format(
+        frame, n_link, n_copy))
+    # {var}, {year}, {reg} stay in the templates: slurm-eval-crai.sh fills them
+    return out_tpl["target"], out_tpl["mask"]
 
 
 def replace_line(text, flag, value):
@@ -153,6 +240,8 @@ def main():
     print("members    : {}".format(", ".join(members)))
     print("eval config: {}".format(eval_config))
 
+    target_tpl, mask_tpl = build_frame(base_cfg, years, years_dir, keys, a.dry_run)
+
     job_ids = []
     for member in members:
         # ---- 1. per-year split of the corrected files ----------------------
@@ -167,8 +256,8 @@ def main():
                                   "{}_day_{}_{}_{}_qdm_".format(k, MODEL, exp, member))
             missing = [y for y in years if not os.path.isfile("{}{}.nc".format(prefix, y))]
             if missing:
-                cmd = ["cdo", "-s", "splityear", srcs[0], prefix]
-                print("split {} -> {}<{year}>.nc ({} year(s) missing)".format(srcs[0], prefix,
+                cmd = ["cdo", "-s", "splityear", "-del29feb", srcs[0], prefix]
+                print("split {} -> {}<year>.nc ({} year(s) missing)".format(srcs[0], prefix,
                                                                               len(missing)))
                 if not a.dry_run:
                     os.makedirs(out_key_dir, exist_ok=True)
@@ -179,6 +268,8 @@ def main():
                                 "{{var}}_day_{}_{}_{}_qdm_{{year}}.nc".format(MODEL, exp, member))
         cfg = replace_line(base_cfg, "run-name", "{}-mpi-{}-{}".format(run_name, exp, member))
         cfg = replace_line(cfg, "data-file-template", data_tpl)
+        cfg = replace_line(cfg, "target-file-template", target_tpl)
+        cfg = replace_line(cfg, "mask-file-template", mask_tpl)
         cfg = replace_line(cfg, "start-year", str(years[0]))
         cfg = replace_line(cfg, "end-year", str(years[-1]))
         out_name = "eval-cnn-cerra-{}-mpi-{}-{}.txt".format(tag, exp, member)
@@ -191,7 +282,7 @@ def main():
         # ---- 3. submit one inference job per member -------------------------
         cmd = ["sbatch", "-J", "crai-eval-{}".format(out_name[:-4]),
                "--output=eval_slurm_output/%x.o%j", "--error=eval_slurm_output/%x.e%j",
-               "--export=ALL,CONFIG_FILE={}".format(out_name)]
+               "--export=ALL,CONFIG_FILE={},REPO_DIR={}".format(out_name, REPO)]
         if a.dependency:
             cmd += ["--dependency=afterok:{}".format(a.dependency)]
         cmd.append(os.path.join(REPO, "input", "slurm-scripts", "slurm-eval-crai.sh"))
