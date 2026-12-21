@@ -43,9 +43,11 @@ Usage:
                   per-region folders as in submit-qdm-mpige.sh --experiment)
   --eval-config F eval config of the experiment (default: derived from the
                   experiment name in input/levante/). Use it when the config
-                  hash in the run name changed since training: run-name and
-                  config-name are then taken from this file, so the outputs
-                  sit next to the trained run (pass the same file to step 7)
+                  hash in the run name changed since training: run-name,
+                  config-name and the MPI inputs are then taken from this
+                  file, so the trained model gets exactly its inputs and the
+                  outputs sit next to the trained run (pass the same file to
+                  step 7)
   --dependency JID  sbatch --dependency=afterok:JID (e.g. the QDM apply job)
   --dry-run       print the split commands, configs and sbatch calls only
 
@@ -133,15 +135,22 @@ def var_keys(names):
     return [k for k in out.split(",") if k]
 
 
+def config_inputs(base_cfg):
+    """Dynamic inputs of an eval config (data types minus statics and targets),
+    as folder keys, plus its targets."""
+    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
+    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
+    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
+    inputs = [v for v in vars_[:len(vars_) - n_target] if v not in statics]
+    return inputs, vars_[len(vars_) - n_target:]
+
+
 def build_frame(base_cfg, years, years_dir, input_keys, dry_run):
     """Per-year target and mask files for the eval job (see step 1b).
     Returns (target template, mask template) of the frame directory."""
     reg = get_cfg(base_cfg, "region", "ger")
-    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
-    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
-    targets = vars_[len(vars_) - n_target:]
-    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
-    mask_vars = [v for v in vars_[:len(vars_) - n_target] if v not in statics] + targets
+    inputs, targets = config_inputs(base_cfg)
+    mask_vars = inputs + targets
     missing_in = sorted(set(input_keys) - set(mask_vars))
     if missing_in:
         raise ValueError("QDM inputs not among the eval config's data types: {}".format(
@@ -225,11 +234,6 @@ def main():
     years_dir = os.path.join(qdm_dir, "years")
     years = parse_years(a.years) if a.years else \
         (list(range(1985, 2015)) if a.historical else list(range(2015, 2101)))
-    members = parse_members(a.members, a.member_format) or find_members(qdm_dir, keys, exp, MODEL)
-    if not members:
-        sys.exit("ERROR: no member files found under {}/<key>/{}_day_{}_{}_*".format(
-            qdm_dir, "<key>", MODEL, exp))
-
     eval_config = a.eval_config or os.path.join(LEVANTE, "eval-cnn-cerra-{}.txt".format(tag))
     if not os.path.isfile(eval_config):
         sys.exit("ERROR: eval config not found: {}\n(run notebooks/cerra_experiment_config.py "
@@ -241,6 +245,19 @@ def main():
         run_name = get_cfg(base_cfg, "run-name", run_name)
         config_name = get_cfg(base_cfg, "config-name", config_name)
         tag = run_name[len("cerra-"):] if run_name.startswith("cerra-") else run_name
+        # inputs of the trained model, not of the current experiment definition
+        cfg_keys, _ = config_inputs(base_cfg)
+        dropped = [k for k in keys if k not in cfg_keys]
+        if dropped:
+            print("note       : the current definition of {} also lists {}; the trained "
+                  "model in --eval-config does not use them -- ignored".format(
+                      key, ", ".join(dropped)))
+        keys = cfg_keys
+
+    members = parse_members(a.members, a.member_format) or find_members(qdm_dir, keys, exp, MODEL)
+    if not members:
+        sys.exit("ERROR: no member files found under {}/<key>/{}_day_{}_{}_*".format(
+            qdm_dir, "<key>", MODEL, exp))
 
     print("experiment : {} (target {}, box {})".format(key, config_name, region))
     print("mpi run    : {}   years {}-{}".format(exp, years[0], years[-1]))
