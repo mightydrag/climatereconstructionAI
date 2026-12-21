@@ -42,7 +42,10 @@ Usage:
   --qdm-dir DIR   corrected MPI files (default: $WORK/mpige_2deg_qdm_<reg>,
                   per-region folders as in submit-qdm-mpige.sh --experiment)
   --eval-config F eval config of the experiment (default: derived from the
-                  experiment name in input/levante/)
+                  experiment name in input/levante/). Use it when the config
+                  hash in the run name changed since training: run-name and
+                  config-name are then taken from this file, so the outputs
+                  sit next to the trained run (pass the same file to step 7)
   --dependency JID  sbatch --dependency=afterok:JID (e.g. the QDM apply job)
   --dry-run       print the split commands, configs and sbatch calls only
 
@@ -233,6 +236,11 @@ def main():
                  "{} first)".format(eval_config, key))
     with open(eval_config) as fh:
         base_cfg = fh.read()
+    if a.eval_config:
+        # names of the trained run, not of the current experiment definition
+        run_name = get_cfg(base_cfg, "run-name", run_name)
+        config_name = get_cfg(base_cfg, "config-name", config_name)
+        tag = run_name[len("cerra-"):] if run_name.startswith("cerra-") else run_name
 
     print("experiment : {} (target {}, box {})".format(key, config_name, region))
     print("mpi run    : {}   years {}-{}".format(exp, years[0], years[-1]))
