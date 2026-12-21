@@ -36,6 +36,9 @@
 #   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years),
 #                    used as --coarse when the target has a QDM-corrected
 #                    counterpart (<var>_era5 or <var>); otherwise no gap closed
+#   --eval-config F  eval config of the trained run (default: derived from the
+#                    experiment name). Pass the same file as to step 6 when the
+#                    config hash changed: run-name and config-name come from it
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/analysis_climate_mpi_<exp>_<years>
 #   --dry-run        print the sbatch command only
 # ============================================================================
@@ -49,7 +52,7 @@ HYRAS="${HYRAS:-$WORK/hyras_01deg}"
 MEMBERS="1-30"
 MEMBER_FORMAT='r{}i1p1f1'
 SSP="ssp370"; HIST=0; YEARS=""; VAR=""; REF="hyras"; NN_SUFFIX=""; REF_YEARS=""; HYRAS_REG=""
-QDM_DIR=""; OUT_DIR=""; DRY=0; EXP_NAME=""
+QDM_DIR=""; OUT_DIR=""; DRY=0; EXP_NAME=""; EVAL_CFG_ARG=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,6 +68,7 @@ while [ $# -gt 0 ]; do
         --nn-suffix) NN_SUFFIX="$2"; shift 2 ;;
         --qdm-dir) QDM_DIR="$2"; shift 2 ;;
         --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --eval-config) EVAL_CFG_ARG="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) if [ -z "$EXP_NAME" ]; then EXP_NAME="$1"; shift; else echo "ERROR: unknown argument '$1'" >&2; exit 2; fi ;;
@@ -98,13 +102,21 @@ print(cfg.cfg_reg(c), config_name, run_name, cfg.cfg_targets(c, hits[0])[0])
 PY
 )"
 read -r REG CONFIG_NAME RUN_NAME TARGET_KEY <<< "$RES"
+if [ -n "$EVAL_CFG_ARG" ]; then
+    [ -f "$EVAL_CFG_ARG" ] || { echo "ERROR: eval config not found: $EVAL_CFG_ARG" >&2; exit 1; }
+    # names of the trained run (as step 6 --eval-config), not of the current definition
+    v="$(sed -n "s/^--run-name[[:space:]]\+\(\S\+\).*/\1/p" "$EVAL_CFG_ARG" | head -1)"
+    [ -n "$v" ] && RUN_NAME="$v"
+    v="$(sed -n "s/^--config-name[[:space:]]\+\(\S\+\).*/\1/p" "$EVAL_CFG_ARG" | head -1)"
+    [ -n "$v" ] && CONFIG_NAME="$v"
+fi
 VAR="${VAR:-$TARGET_KEY}"
 SHORT="$(python3 "$REPO/climatereconstructionai/variables.py" shorts "$VAR")"
 QDM_DIR="${QDM_DIR:-$WORK/mpige_2deg_qdm_${REG}/years}"
 Y1="${YEARS%-*}"; Y2="${YEARS#*-}"
 OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/analysis_climate_mpi_${MPIEXP}_${YEARS}}"
 TAG="${RUN_NAME#cerra-}"
-EVAL_CFG="$REPO/input/levante/eval-cnn-cerra-${TAG}.txt"
+EVAL_CFG="${EVAL_CFG_ARG:-$REPO/input/levante/eval-cnn-cerra-${TAG}.txt}"
 [ -f "$EVAL_CFG" ] || { echo "ERROR: eval config not found: $EVAL_CFG" >&2; exit 1; }
 # samples exist only for heads that draw them (--write-sample)
 if [ -z "$NN_SUFFIX" ]; then
