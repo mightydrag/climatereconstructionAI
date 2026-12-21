@@ -25,8 +25,10 @@ def masked_batch_norm(input: Tensor, mask: Tensor, weight: Optional[Tensor], bia
     if training:
         num_elements = mask.sum(_dims)
 
-        # mean = (input * mask).sum(_dims) / num_elements  # (C,)
-        mean = input.sum(_dims) / num_elements  # (C,)
+        # mean and variance over the same (valid) pixels. PConvBlock zeroes its
+        # output where the mask is 0, so the unmasked sum gave the same mean
+        # there; the mask keeps it right for any other caller
+        mean = (input * mask).sum(_dims) / num_elements  # (C,)
         var = (((input - mean[_slice]) * mask) ** 2).sum(_dims) / num_elements  # (C,)
 
         if running_mean is not None:
