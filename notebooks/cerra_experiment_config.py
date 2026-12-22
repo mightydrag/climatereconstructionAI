@@ -571,6 +571,15 @@ VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_no
                    steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-upper-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
+# ablations of the upper-air run: nonlinear 0.1 deg terrain head, near-surface inputs, both
+VPD_TERRAIN = dict(asym_head_features=64)
+_vpd = dict(box=VPD_BOX, method="l1", local_norm="gridpoint", steady_region="gerbox",
+            **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+VPD_SURFACE = ["t2max", "t2min", "dewpoint", "u", "v"]
+add(f"vpd-{VPD_BOX}-upper-terrainhead", exp(VPD_TARGETS, UPPER_AIR_PR, **_vpd, **VPD_TERRAIN), era5="only")
+add(f"vpd-{VPD_BOX}-upper-sfc", exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **_vpd), era5="only")
+add(f"vpd-{VPD_BOX}-upper-sfc-terrainhead", exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **_vpd, **VPD_TERRAIN), era5="only")
+
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
 # this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no

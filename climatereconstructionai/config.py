@@ -736,6 +736,15 @@ def set_common_args():
         "decoder skip input instead of the raw pooled fields (0 = raw fields)",
     )
     arg_parser.add_argument(
+        "--asym-head-features",
+        type=int,
+        default=0,
+        help="--asymmetric: number of activated feature maps the last (full "
+        "resolution) decoder stage produces before a 1x1 output conv, so the "
+        "target-grid statics can interact with the weather state (0 = the last "
+        "stage is a linear conv straight to the outputs, as in older checkpoints)",
+    )
+    arg_parser.add_argument(
         "--asym-up-layers",
         type=int,
         default=4,

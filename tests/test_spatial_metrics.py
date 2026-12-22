@@ -73,8 +73,8 @@ def test_spatial_metrics_flags_independent_noise(tmp_path, monkeypatch):
         data["ref"] = _field(ref, 2001)
         out = tmp_path / name
         out.mkdir()
-        lines = m.spatial_metrics(args, "tp", [2001], {2001: (f"nn_{name}", "ref")}, {}, {},
-                                  None, None, None, "tp", None, None, None, out, "tp", unit="mm")
+        lines = m.spatial_metrics(args, "tp", [2001], {2001: (f"nn_{name}", "ref")}, {},
+                                  None, "tp", None, None, out, "tp", unit="mm")
         assert lines and (out / "tp_spatial.png").exists()
         import pandas as pd
         res[name] = pd.read_csv(out / "tp_spatial.csv")

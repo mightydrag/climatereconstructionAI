@@ -40,6 +40,10 @@ intercomparison: --asym-double-conv (a second 3x3 block per stage),
 mask 0 so the partial convolutions ignore the padding) and
 --asym-static-features N (a learned 3x3 conv per level on the pooled statics
 instead of the raw pooled fields as skip input).
+--asym-head-features N: the last stage is otherwise a single linear 3x3 conv, so
+the full-resolution statics only add a day-independent pattern to the raw output;
+with N > 0 it produces N activated feature maps mapped to the outputs by a 1x1
+conv, so the 0.1 deg terrain can interact with the weather state.
 """
 import torch
 import torch.nn as nn
@@ -113,6 +117,10 @@ class AsymmetricNet(CRAINet):
         self.n_coarse = in_channels_coarse
 
         dec_out_channels = self._resolve_head_mode(out_channels)
+        self.head_features = int(getattr(cfg, "asym_head_features", 0) or 0)
+        assert not (self.head_features and self.hurdle_head_mode == "features"), (
+            "--asym-head-features is redundant with --hurdle-head features"
+        )
         n_enc = max(1, int(getattr(cfg, "asym_encoder_layers", 1) or 1))
         n_up = max(1, int(getattr(cfg, "asym_up_layers", 4) or 4))
         n_mid = max(0, int(getattr(cfg, "asym_bottleneck_blocks", 1) or 0))
@@ -227,9 +235,9 @@ class AsymmetricNet(CRAINet):
         in_size = self.coarse_size
         for s in range(n_up):
             last = s == n_up - 1
-            out_ch = dec_out_channels if last else max(min_channels, ch // 2)
+            out_ch = (self.head_features or dec_out_channels) if last else max(min_channels, ch // 2)
             conv_config = {
-                "bn": not last,
+                "bn": not last or bool(self.head_features),
                 "in_channels": ch,
                 "out_channels": out_ch,
                 "skip_channels": cfg.skip_layers * skip_ch,
@@ -243,17 +251,21 @@ class AsymmetricNet(CRAINet):
                                  "rec_size": list(self.up_sizes[s])},
                     kernel=(3, 3), stride=(1, 1), activation=nn.ReLU()))
             if last:
-                activation = nn.LeakyReLU() if self.hurdle_head_mode == "features" else None
+                activation = (nn.LeakyReLU() if self.head_features
+                              or self.hurdle_head_mode == "features" else None)
             else:
                 activation = nn.LeakyReLU()
             decoder_up.append(
                 DecoderBlock(conv_config=conv_config, kernel=(3, 3), stride=(1, 1),
-                             activation=activation, bias=last)
+                             activation=activation, bias=last and not self.head_features)
             )
             ch = out_ch
             in_size = self.up_sizes[s]
         self.decoder_up = nn.ModuleList(decoder_up)
         self.decoder_up_extra = nn.ModuleList(decoder_up_extra) if self.double_conv else None
+        # nonlinear full-resolution head (--asym-head-features)
+        self.head_conv = (nn.Conv2d(self.head_features, dec_out_channels, 1)
+                          if self.head_features else None)
 
         # report the stage grids: a stage whose size is an integer multiple of
         # the coarse grid keeps the coarse cell boundaries aligned with the
@@ -333,5 +345,9 @@ class AsymmetricNet(CRAINet):
             h, h_mask, _ = dec(h, skip, h_mask, skip_mask, None)
             if self.decoder_up_extra is not None and s < len(self.decoder_up_extra):
                 h, h_mask, _ = self.decoder_up_extra[s](h, h_mask, None)
+
+        if self.head_conv is not None:
+            b = h.shape[0]
+            h = batch_to_sequence(self.head_conv(sequence_to_batch(h)), b)
 
         return self._apply_output(h, coarse_up=coarse_up)

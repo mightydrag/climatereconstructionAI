@@ -67,17 +67,33 @@ default `analysis`), next to the NN `data` folder.
 **Which NN file.** `--nn-suffix output|sample` (`NN_SUFFIX`): the mean / point
 forecast or the single random draw (`--write-sample`). The default file
 pattern is `cerra_dm_{var}_{reg}_{year}_crai_{nn}.nc`; `{reg}` comes from the
-run's args file, so Germany and `ceu` runs both resolve. To compare a native or
-asymmetric run with an older filled run, point `--coarse-template` at the same
-blocky `lowres_values_in_highres_grid` files, so both are measured against the
-same baseline.
+run's args file, so Germany and `ceu` runs both resolve.
 
-**Fraction of gap closed.** `1 - E_NN / E_coarse` with
+**Fraction of gap closed.** `1 - E_NN / E_baseline` with
 
 | option | values | meaning |
 |---|---|---|
+| `--fgc-baseline` (`FGC_BASELINE`) | `era5` (default), `coarse`, `climatology`, or a file template | the field to beat, see below |
+| `--coarse-interp` | `linear` (default), `nearest` | how a 2° baseline is put onto the target grid |
 | `--fgc-error` (`FGC_ERROR`) | `mae` (default), `mse` | error measure; `mse` matches an MSE training loss |
 | `--fgc-aggregate` (`FGC_AGGREGATE`) | `ratio-of-sums` (default), `mean-of-ratios` | per-cell value over the years: sum the errors over all years and divide once (robust for dry cells and years with a tiny baseline error, e.g. precipitation), or the old behaviour, one ratio per year averaged |
+
+The baseline files are found from the reference folder and `variables.py`;
+nothing has to be named:
+
+- `era5`: `era5_data/<name>/era5_*_<year>_remapcon_<reg>_2deg.nc` next to
+  `cerra_data`, e.g. `2d` for dewpoint, `tp` for `tp_startday`. If files are
+  missing, `coarse` is tried, then the climatology.
+- `coarse`: the CERRA target averaged to 2° (the run's `--data-file-template`,
+  else `cerra_dm_<var>_<year>_remapcon*_<reg>_2deg.nc`). For an ERA5-driven run
+  this is a very strict baseline: the model never sees the CERRA field.
+- a template, e.g. `"/path/{var}/x_{var}_{year}_{reg}.nc"`; the files must exist.
+
+The baseline actually used and its files are in the log and at the top of the
+stats file. Compare the FGC of two runs only if that line is the same. This one
+option replaces `--coarse-template`, `--era5-template`, `--path-coarse`,
+`--file-pattern-coarse`, `--file-pattern-coarse-grid`, `--coarse-centers` and
+`--var-file-coarse`.
 
 The default changed from the old per-year average to `ratio-of-sums`: per-cell
 maps of precipitation runs evaluated before and after this change are not
@@ -425,12 +441,8 @@ only enter the hash of native experiments.
 - 2° → 0.1° is a factor of 20, not a power of 2, so the 2° grid is resized to the
   size of the encoder level it joins.
 - The eval config's `--data-file-template` points to the 2° input files, which
-  the evaluation job needs. The 4a script uses the same template, with `{var}`
-  = the target, for its coarse baseline; for a native run (and for a residual
-  target) that file does not exist, so the script now warns and falls back to
-  the climatology baseline. Pass `--coarse-template` to name the baseline
-  files, e.g. the blocky 0.1° file of the target:
-  `--coarse-template "/work/.../cerra_data/{var}/cerra_dm_{var}_{year}_{reg}_lowres_values_2deg_filled_highres_grid_01deg.nc"`.
+  the evaluation job needs. The baseline of the fraction of gap closed is found
+  separately (`--fgc-baseline`, section 1b).
 - MPI-GE: `notebooks/mpige_preprocess.py` already writes the MPI fields on this
   2° grid, so no extra 0.1° fill step is needed at inference.
 
