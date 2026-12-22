@@ -1,33 +1,48 @@
 #!/usr/bin/env python3
 """CERRA experiment generator (DAILY data).
- 
+
 Writes the JSON file lists and the train/eval config files for the CRAINet
 downscaling runs. Script version of cerra_experiment_config.ipynb.
- 
-=============================================================================
- QUICK START
-=============================================================================
- The working set (section 3): one experiment per model (two VPD modes), ERA5 predictors,
- CERRA targets, each with a -smoke test:
-    vpd-ger16-daily-joint-asym-q-vpdloss-boxland-era5        Tmax, Tmin, Td (VPD)
-    t2m-td-ger16-daily-joint-asym-q-vpdloss-boxland-era5     T, Td (VPD from T mean)
-    tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5  precipitation
-    rzwc-ger16-daily-aggtd-asym-boxland-era5                 root-zone soil water
- All use the asymmetric U-Net (predictors on their 2 deg grid): 2a needs only
- masks (--mode masks); the ERA5 2 deg products are read directly, their gaps
- (sea of the land-only rzwc) get mask 0 and are skipped by the partial
- convolutions.
 
+=============================================================================
+ WHERE TO CHANGE WHAT      (everything you normally edit is in sections 2 and 3)
+=============================================================================
+ one model only (VPD / precipitation / soil water):
+    learning rate, batch size, validation, early stopping
+                                         section 3.x   VPD_TRAIN, TTD_TRAIN, TP_TRAIN, RZWC_TRAIN
+    predictors, box, loss region, head   section 3.x
+    a new experiment                     section 3.x   one more add(...)
+ all models:
+    which experiments are written        2a  selected (or the command line)
+    training / validation / test years   2b  splits
+    training flags                       2c  MODEL_DEFAULTS, SMOKE_FLAGS
+    loss setups                          2d  METHODS
+    predictor lists, asymmetric U-Net    2e  UPPER_AIR_PR, ASYM
+ rarely: paths 1a, variables 1b (climatereconstructionai/variables.py), boxes 1c
+
+ Priority (later wins): MODEL_DEFAULTS < box < target-variable defaults
+    (as_target in variables.py) < method < window < flags of exp(), which include
+    the *_TRAIN dicts. A value in a *_TRAIN dict is therefore always the one used.
+ Any changed value gives a new run name, never a silent overwrite.
+
+=============================================================================
+ USAGE
+=============================================================================
     python3 cerra_experiment_config.py list                    # table of the experiments
-    python3 cerra_experiment_config.py "*-smoke"               # the smoke tests first
-    python3 cerra_experiment_config.py vpd-ger16-daily-joint-upper-atmo-q-boxland-era5
+    python3 cerra_experiment_config.py "tp-*-smoke"            # the smoke tests first
+    python3 cerra_experiment_config.py tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5
     python3 cerra_experiment_config.py all                     # every experiment
     CERRA_SELECTED=... python3 cerra_experiment_config.py
-    (in Jupyter: set `selected` in section 4)
+    (in Jupyter: set `selected` in section 2a)
 
  Ablations and all older experiments (cerra_experiments_old.py), on request:
     CERRA_OLD_EXPERIMENTS=1 python3 cerra_experiment_config.py list
     CERRA_OLD_EXPERIMENTS=1 python3 cerra_experiment_config.py t2max-ceu-daily
+
+ The asymmetric U-Net reads the predictors on their 2 deg grid: 2a needs only
+ masks (--mode masks); the ERA5 2 deg products are read directly, their gaps
+ (sea of the land-only rzwc) get mask 0 and are skipped by the partial
+ convolutions.
 
 =============================================================================
  ADD AN EXPERIMENT = one add() call in section 3 (or cerra_experiments_old.py)
@@ -36,62 +51,8 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
         era5=True | "only", smoke=True)
     era5=True: also <name>-era5 (inputs replaced by their ERA5 twins) + its smoke
     test; era5="only": only the ERA5 version; smoke=True: also <name>-smoke.
+    Arguments and examples of exp(): its docstring in section 1d.
 
- Examples of exp() (the value passed to add())
-    # Germany box (default), default loss
-    "t2m-ger":          exp("t2m", DRIVERS),
-    # 16 x 16 deg box (2 deg: 8 x 8) / 32 x 32 deg Central Europe (2 deg: 16 x 16)
-    "t2m-ger16":        exp("t2m", DRIVERS, box="ger16"),
-    "t2m-ger32-boxland": exp("t2m", DRIVERS, box="ger32", steady_region="boxland"),
-    # Central Europe box, plain L1, +-1 day window, seasonal inputs
-    "t2m-ceu-l1":       exp("t2m", DRIVERS + SEASON, box="ceu", method="l1", window=(1, 1)),
-    # precipitation: hurdle-gamma head with ensemble / Bernoulli-gamma
-    "tp-ceu-hurdle":    exp("tp", ["tp"] + DRIVERS + SEASON, box="ceu", method="hurdle", window=(1, 1)),
-    "tp-ger-bg":        exp("tp", ["tp"] + DRIVERS, method="bernoulli_gamma", window=(2, 0)),
-    # soil moisture with a causal window (past 6 days only)
-    "rzwc-ceu":         exp("rzwc", ["rzwc", "tp", "t2max"] + SEASON, box="ceu", method="l1", window=(6, 0)),
-    # variations
-    "t2m-ceu-boxland":  exp("t2m", DRIVERS, box="ceu", steady_region="boxland"),  # loss on all land of the box
-    "t2m-ceu-noorog":   exp("t2m", DRIVERS, box="ceu", static=[]),                # no orography
-    "t2m-ceu-summer":   exp("t2m", DRIVERS, box="ceu", input_months=[5, 6, 7, 8, 9]),
-    "t2m-ceu-long":     exp("t2m", DRIVERS, box="ceu", lr=1e-4, max_iter=200_000),   # any flag of config.py
-    # multi-target run: one model with several target channels (they become
-    # the LAST --data-types entries; n_target_data/out_channels default to 3)
-    "t2max-t2min-dewpoint-ger": exp(["t2max", "t2min", "dewpoint"], DRIVERS, box="ger"),
- 
- Arguments of exp()
-    TARGET         key of VARIABLES (2a), or a list of keys = multi-target run
-                   INPUTS   list of VARIABLES keys
-    box            key of BOXES (2b), default "ger"  method   key of METHODS (2c), default "default"
-                   a box entry may set high_res (fine-grid suffix of its products,
-                   e.g. "0125deg") and d01=True (products of the direct native ->
-                   0.1 deg route, names remapcon_d01_...) besides reg /
-                   steady_region / dataset_name
-    window         (days before, days after) -> --lstm-steps; None = no temporal window
-    static         static fields, default ["orography"]
-                   Inputs with an `era5` source in variables.py (q850, q700) are
-                   read from the ERA5 products instead of CERRA (see ERA5_NC_TPL);
-                   they can only be inputs, not targets or static fields
-    input_grid     "filled" (default): inputs as blocky 2 deg values on the 0.1 deg grid;
-                   "native": inputs on their own 2 deg grid (the _ger_2deg products),
-                   static fields first as the 0.1 deg primary stream, no attention
-                   (see NATIVE_NC_TPL)
-    steady_region  steady mask region; default = the box's one; "" = plain steady mask
-                   (land in Germany). Masks of 2a_grid_change_cerra_ger.py (STEADY_REGIONS):
-                   "germany" (= "", by name), "gerbox" (land of the Germany bounding box
-                   5.8-15.1E, 47.2-55.1N), "boxland" (all land of the box),
-                   "land128" (land of the 12.8 deg core 3.6-16.4E, 44.6-57.4N)
-    replicas       N > 1: N copies of the experiment with different random seeds
-                   (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
-    **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
-                   overrides everything else; value None removes the flag
- 
- Priority (later wins): MODEL_DEFAULTS < box < target-variable defaults < method
-                        < window < **flags
- 
- New variable -> climatereconstructionai/variables.py (shared with the MPI-GE
-                 preprocessing and QDM)   New box -> BOXES (2b)   New method -> METHODS (2c)
- 
 =============================================================================
  WHAT THE SCRIPT DOES
 =============================================================================
@@ -109,40 +70,35 @@ import hashlib
 import json
 import os
 import sys
- 
- 
+
+
 # =============================================================================
-# 1. PATHS AND DATA LAYOUT (shared by all experiments)
+# 1. SETUP -- rarely changed (paths, variables, boxes, helper functions)
 # =============================================================================
+
+# ---- 1a. paths and file names ------------------------------------------------
 ml_path = "/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions"
 data_root = "/work/uo1075/u244085/cerra_data"
 # products of input/slurm-scripts/pre_process_era5.py (its ERA5_BASE); read for
 # the input variables with an era5 source in variables.py (q850, q700, ...)
 era5_root = "/work/uo1075/u244085/era5_data"
- 
+
 res = "2deg"                  # coarse input resolution (part of the file names)
 high_res = "01deg"            # target grid
 other = "remapcon"   # default processing suffix of the target/static files
                                 # (the ger16/ger32 boxes use plain "remapcon" for their
                                 # 0.1 deg products, processed without --land-only: exp())
 # year of the static files (orography, lsm, ...): STATIC_YEAR in variables.py
- 
+
 mask_folder = f"{data_root}/mask"
 mask_folder_test = f"{data_root}/test/mask"
 steady_mask_year = 1985
- 
-splits = {
-    "train": (1985, 2014),
-    "val":   (2015, 2019),
-    "test":  (2020, 2025),
-}
- 
- 
-# =============================================================================
-# 2. BUILDING BLOCKS
-# =============================================================================
- 
-# ---- 2a. VARIABLES ----------------------------------------------------------
+
+config_out_dir = f"{ml_path}/input/levante"
+train_prefix = "train-cnn-cerra-"   # prefixes expected by input/slurm-scripts/submit-*-cerra.sh
+eval_prefix = "eval-cnn-cerra-"
+
+# ---- 1b. VARIABLES ----------------------------------------------------------
 #   key        = data folder name under data_root (used in INPUTS / TARGET)
 #   short      = CERRA short name (`cdo showname`), goes into --data-types
 #   other      = (optional) file processing suffix if it differs from `other`
@@ -170,21 +126,8 @@ static_year = _VARTAB.STATIC_YEAR          # year of every static file
 STEADY_REGIONS = _VARTAB.STEADY_REGIONS    # steady_region names (loss areas)
 # CERRA input keys -> their ERA5 twins (<key>_era5, variables.py ERA5_TWINS)
 era5_twin = _VARTAB.era5_twin
- 
-# ---- input groups (just lists, combine with +) ----
-DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
-UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
-UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
-# specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
-# MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
-UPPER_ATMO_Q = ["q850", "q700"]
-SOIL_STATIC = ["orography","vwp","vtso"]
-THERMO = ["t2max", "t2min", "dewpoint",
-          "mslp", "u", "v", "tp"]
 
-OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "wind_direction"]
- 
-# ---- 2b. BOXES (domains) -----------------------------------------------------
+# ---- 1c. BOXES (domains) -----------------------------------------------------
 #   reg            = region tag in the file names (..._{reg}_...)
 #   steady_region  = (optional) default steady mask region, e.g. "germany" ->
 #                    cerra_dm_{var}_{reg}_germany_steady_mask_01deg.nc
@@ -223,10 +166,321 @@ BOXES = {
     "ger32":  dict(reg="ger32", dataset_name="cerra_ger32_01_mult_file", batch_size=8,
                    d01=True),
 }
- 
-# ---- 2c. METHODS (downscaling method = loss setup) ---------------------------
+
+# shared settings of the ger16 / ger32 boxes
+NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
+# dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
+# those files against it instead of regridding them to the 0.1 deg format
+LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mult_file"}
+# Statics of the experiments on NEW_BOXES: the versions without missing values
+# over sea, i.e. the same variables with another processing tag (exp() sets
+# them as per-variable overrides); older runs keep their land-masked files.
+#   orography / terrain fields: processed without --land-only  -> remapcon_d01
+#   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
+# (other_filled of the static entries in variables.py)
+# The same holds for the non-static variables of NEW_BOXES (exp() gives them
+# "remapcon" -> remapcon_d01 unless variables.py sets their own "other"): their
+# 0.1 deg products on the new boxes are processed without --land-only, so they
+# carry no _land_thr0.5 tag (the 2 deg native-input products keep the global
+# tag via native_ctx, they are land-only).
+STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
+                          if v.get("other_filled")}
+
+# ---- 1d. helper functions ------------------------------------------------------
 # TARGET is replaced by the short name of the experiment's target variable.
 TARGET = "<target>"
+
+
+def exp(targets, inputs, box="ger", method="default", window=None,
+        static=("orography",), steady_region=None, var_defaults=True,
+        input_grid="filled", replicas=1, **flags):
+    """Build one experiment.
+    `targets` may be a list of VARIABLES keys (multi-target run); a single
+    target stays a plain string in cfg so existing run names remain stable.
+    var_defaults=False skips the target variables' `as_target` flags.
+
+     Examples of exp() (the value passed to add())
+        # Germany box (default), default loss
+        "t2m-ger":          exp("t2m", DRIVERS),
+        # 16 x 16 deg box (2 deg: 8 x 8) / 32 x 32 deg Central Europe (2 deg: 16 x 16)
+        "t2m-ger16":        exp("t2m", DRIVERS, box="ger16"),
+        "t2m-ger32-boxland": exp("t2m", DRIVERS, box="ger32", steady_region="boxland"),
+        # Central Europe box, plain L1, +-1 day window, seasonal inputs
+        "t2m-ceu-l1":       exp("t2m", DRIVERS + SEASON, box="ceu", method="l1", window=(1, 1)),
+        # precipitation: hurdle-gamma head with ensemble / Bernoulli-gamma
+        "tp-ceu-hurdle":    exp("tp", ["tp"] + DRIVERS + SEASON, box="ceu", method="hurdle", window=(1, 1)),
+        "tp-ger-bg":        exp("tp", ["tp"] + DRIVERS, method="bernoulli_gamma", window=(2, 0)),
+        # soil moisture with a causal window (past 6 days only)
+        "rzwc-ceu":         exp("rzwc", ["rzwc", "tp", "t2max"] + SEASON, box="ceu", method="l1", window=(6, 0)),
+        # variations
+        "t2m-ceu-boxland":  exp("t2m", DRIVERS, box="ceu", steady_region="boxland"),  # loss on all land of the box
+        "t2m-ceu-noorog":   exp("t2m", DRIVERS, box="ceu", static=[]),                # no orography
+        "t2m-ceu-summer":   exp("t2m", DRIVERS, box="ceu", input_months=[5, 6, 7, 8, 9]),
+        "t2m-ceu-long":     exp("t2m", DRIVERS, box="ceu", lr=1e-4, max_iter=200_000),   # any flag of config.py
+        # multi-target run: one model with several target channels (they become
+        # the LAST --data-types entries; n_target_data/out_channels default to 3)
+        "t2max-t2min-dewpoint-ger": exp(["t2max", "t2min", "dewpoint"], DRIVERS, box="ger"),
+
+     Arguments of exp()
+        TARGET         key of VARIABLES (1b), or a list of keys = multi-target run
+                       INPUTS   list of VARIABLES keys
+        box            key of BOXES (1c), default "ger"  method   key of METHODS (2d), default "default"
+                       a box entry may set high_res (fine-grid suffix of its products,
+                       e.g. "0125deg") and d01=True (products of the direct native ->
+                       0.1 deg route, names remapcon_d01_...) besides reg /
+                       steady_region / dataset_name
+        window         (days before, days after) -> --lstm-steps; None = no temporal window
+        static         static fields, default ["orography"]
+                       Inputs with an `era5` source in variables.py (q850, q700) are
+                       read from the ERA5 products instead of CERRA (see ERA5_NC_TPL);
+                       they can only be inputs, not targets or static fields
+        input_grid     "filled" (default): inputs as blocky 2 deg values on the 0.1 deg grid;
+                       "native": inputs on their own 2 deg grid (the _ger_2deg products),
+                       static fields first as the 0.1 deg primary stream, no attention
+                       (see NATIVE_NC_TPL)
+        steady_region  steady mask region; default = the box's one; "" = plain steady mask
+                       (land in Germany). Masks of 2a_grid_change_cerra_ger.py (STEADY_REGIONS):
+                       "germany" (= "", by name), "gerbox" (land of the Germany bounding box
+                       5.8-15.1E, 47.2-55.1N), "boxland" (all land of the box),
+                       "land128" (land of the 12.8 deg core 3.6-16.4E, 44.6-57.4N)
+        replicas       N > 1: N copies of the experiment with different random seeds
+                       (keys <name>-r1 .. -rN, --loop-random-seed/--cuda-random-seed set)
+        **flags        ANY argument of climatereconstructionai/config.py (underscores ok);
+                       overrides everything else; value None removes the flag
+    """
+    def need(name, table, what):
+        if name not in table:
+            raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
+    targets = [targets] if isinstance(targets, str) else list(targets)
+    need(box, BOXES, "box")
+    need(method, METHODS, "method")
+    for v in [*targets, *inputs, *static]:
+        need(v, VARIABLES, "variable")
+    bad = [v for v in [*targets, *static] if VARIABLES[v].get("era5")]
+    if bad:
+        raise ValueError(f"{bad}: variables with an ERA5 source can only be inputs")
+    bad = [v for v in static if not _VARTAB.is_static(v)]
+    if bad:
+        raise ValueError(f"{bad}: not static in variables.py (static=True), use them as inputs")
+    for t in targets:
+        _VARTAB.steady_base(t)   # KeyError: no steady mask source in variables.py
+    bad = [v for v in [*targets, *inputs] if _VARTAB.is_static(v)]
+    if bad:
+        raise ValueError(f"{bad}: static fields go into static=[...]")
+
+    b = dict(BOXES[box])
+    cfg = {
+        "target": list(targets),
+        "input_vars": list(inputs),
+        "static_vars": list(static),
+        "reg": b.pop("reg"),
+        "box": box,
+        "method": method,
+    }
+    if b.pop("d01", False):
+        cfg["d01"] = True                   # products of the direct native -> 0.1 deg route
+    box_high_res = b.pop("high_res", None)
+    if box_high_res and box_high_res != high_res:
+        cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
+    box_steady = b.pop("steady_region", None)
+    sr = box_steady if steady_region is None else steady_region
+    _VARTAB.steady_region(sr)                  # KeyError for an unknown region
+    if sr:
+        cfg["steady_region"] = sr
+
+    short = ",".join(VARIABLES[t]["short"] for t in targets)
+    model = dict(b)
+    if var_defaults:
+        for t in targets:
+            model.update(VARIABLES[t].get("as_target", {}))
+    model.update({k: (short if v == TARGET else v) for k, v in METHODS[method].items()})
+    if window is not None:
+        model["lstm_steps"] = list(window)
+    if input_grid not in ("filled", "native"):
+        raise ValueError(f"input_grid must be 'filled' or 'native', got {input_grid!r}")
+    if flags.get("asymmetric") and input_grid != "native":
+        raise ValueError("asymmetric=True needs input_grid='native' (predictors on their "
+                         "own coarse grid, statics as the 0.1 deg stream)")
+    if input_grid == "native":
+        if not static:
+            raise ValueError("input_grid='native' needs a 0.1 deg static field "
+                             "(orography) as the high-resolution primary stream")
+        cfg["input_grid"] = "native"
+        # statics lead --data-types (primary stream), the 2 deg inputs form the
+        # fusion stream; coarse fusion inputs are not supported with attention
+        model.update(n_highres_inputs=len(static), attention=False,
+                     fusion_resize="bilinear", time_encoding_entry=len(static))
+        if box in LOWRES_DATASET:
+            model["lowres_dataset_name"] = LOWRES_DATASET[box]
+    model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if len(targets) > 1:   # multi-target: one output channel per target
+        model.setdefault("n_target_data", len(targets))
+        model.setdefault("out_channels", len(targets))
+    # None = "no flag": keep it only where it has to switch off a MODEL_DEFAULTS entry
+    cfg["model"] = {k: v for k, v in model.items() if v is not None or k in MODEL_DEFAULTS}
+
+    other_vars = {v: VARIABLES[v]["other"]
+                  for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
+    if box in NEW_BOXES:
+        other_vars.update({v: STATIC_OTHER_NEW_BOXES[v] for v in static
+                           if v in STATIC_OTHER_NEW_BOXES})
+        # the 0.1 deg products of the new boxes are processed WITHOUT --land-only
+        # (plain remapcon -> remapcon_d01), not with the global land_thr0.5 default;
+        # variables with their own tag in variables.py (rzwc, tp_startday, ...) keep it.
+        # The steady bases of the targets (tp_startday -> tp, dewpoint -> t2m) are
+        # included: their 0.1 deg products are the sources of the steady masks.
+        other_vars.update({v: "remapcon" for v in dict.fromkeys(
+                               [*inputs, *targets, *[_VARTAB.steady_base(t) for t in targets]])
+                           if v not in other_vars})
+    if other_vars:
+        cfg["other_vars"] = other_vars
+    if replicas and int(replicas) > 1:
+        cfg["replicas"] = int(replicas)
+    return cfg
+
+
+REPLICA_SEED_BASE = (1000, 2000)   # --loop-random-seed, --cuda-random-seed of replica r: base + r
+
+
+def expand_replicas(experiments):
+    """Experiments with replicas=N become N entries <key>-r1..-rN that differ
+    only in their random seeds (part of the model flags -> different run names)."""
+    out = {}
+    for key, cfg in experiments.items():
+        n = cfg.get("replicas", 1)
+        if n <= 1:
+            out[key] = cfg
+            continue
+        for r in range(1, n + 1):
+            c = dict(cfg)
+            c.pop("replicas")
+            c["model"] = dict(cfg.get("model", {}),
+                              loop_random_seed=REPLICA_SEED_BASE[0] + r,
+                              cuda_random_seed=REPLICA_SEED_BASE[1] + r)
+            c["replica"] = r
+            out[f"{key}-r{r}"] = c
+    return out
+
+# ---- ERA5 and smoke-test copies of an experiment (switched on in add()) ----
+def era5_version(cfg):
+    """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
+    (input short names) follow the twins' short names (vsw -> vsw_era5)."""
+    out = dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
+    lnt = cfg.get("model", {}).get("local_norm_types")
+    if lnt:
+        keys = [_VARTAB.key_of(s) for s in lnt]
+        out["model"] = dict(cfg["model"], local_norm_types=[
+            _VARTAB.short_of(k) for k in era5_twin(keys)])
+    return out
+
+
+def smoke(cfg, **flags):
+    """Copy of an experiment with the SMOKE_FLAGS (plus flags) on top of its model flags."""
+    c = dict(cfg)
+    c["model"] = {**cfg.get("model", {}), **SMOKE_FLAGS,
+                  **{k.replace("-", "_"): v for k, v in flags.items()}}
+    return c
+
+
+EXPERIMENTS = {}
+ERA5_OF = []      # keys with an -era5 version (set by add())
+SMOKE_OF = []     # keys with a -smoke version (set by add())
+
+
+def add(key, cfg, era5=False, smoke=False):
+    """Register an experiment and its -era5 / -smoke copies (see section 3)."""
+    if era5 not in (False, True, "only"):
+        raise ValueError(f"{key}: era5 must be False, True or 'only'")
+    keys = ([] if era5 == "only" else [key]) + ([f"{key}-era5"] if era5 else [])
+    for k in keys + [f"{k}-smoke" for k in keys]:
+        if k in EXPERIMENTS:
+            raise ValueError(f"duplicate experiment key {k}")
+    if era5 != "only":
+        EXPERIMENTS[key] = cfg
+        if smoke:
+            SMOKE_OF.append(key)
+            EXPERIMENTS[f"{key}-smoke"] = globals()["smoke"](cfg)
+    if era5:
+        ERA5_OF.append(key)
+        e = era5_version(cfg)
+        EXPERIMENTS[f"{key}-era5"] = e
+        SMOKE_OF.append(f"{key}-era5")
+        EXPERIMENTS[f"{key}-era5-smoke"] = globals()["smoke"](e)
+
+
+# #############################################################################
+#  EDIT FROM HERE: section 2 (all models) and section 3 (one model each)
+# #############################################################################
+
+# =============================================================================
+# 2. SETTINGS SHARED BY ALL MODELS
+# =============================================================================
+
+# ---- 2a. which experiments ---------------------------------------------------
+# experiment name, list of names (wildcards ok), "all", or "list"
+# (overridden by command-line arguments or the CERRA_SELECTED env var)
+selected = "t2m-single"
+# False: rewrite a config file only if its content changed; True: always
+force_rewrite = False
+# True: also load cerra_experiments_old.py (section 3.4), like CERRA_OLD_EXPERIMENTS=1
+INCLUDE_OLD_EXPERIMENTS = False
+
+# ---- 2b. periods (first and last year, both included) --------------------------
+# changing them renames ALL runs; n_iters_val (2c, *_TRAIN) depends on the length of "val"
+splits = {
+    "train": (1985, 2014),
+    "val":   (2015, 2019),
+    "test":  (2020, 2025),
+}
+
+# ---- 2c. MODEL_DEFAULTS: flags shared by every run ---------------------------
+# Every key ends up as "--<key> <value>" in the config files (True -> bare flag,
+# False/None -> omitted, lists comma-joined). Changing a value here changes the
+# hash of EVERY experiment (= new run names). For one model use its *_TRAIN dict
+# in section 3 (it overrides these values).
+MODEL_DEFAULTS = {
+    "device": "cuda",
+    "n_threads": 64,
+    "n_target_data": 1,
+    "multi_gpus": True,
+    "lr": 5e-4,
+    "out_channels": 1,
+    "dataset_name": "cerra_ger_mult_file",
+    "plot_results": "0,100",
+    "shuffle_masks": True,
+    "encoding_layers": "5",
+    "pooling_layers": "0",
+    "normalize_data": True,
+    "decoder_upsample": "bilinear",
+    "conv_factor": 256,
+    "batch_size": 128,
+    "loss_criterion": 7,
+    "lambda_loss": "style,10.0",
+    "save_model_interval": 200,
+    "log_interval": 200,
+    "eval_timesteps": "0,100",
+    "max_iter": 100000,
+    "attention": False,
+    "precip_log_transform": False,
+    "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
+    "model_names": "best",       # eval: which checkpoint(s)
+    "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
+    # validation and early stopping: the validation loss is averaged over
+    # n_iters_val batches per check (one check per log_interval iterations);
+    # training stops after early_stopping_patience checks without a new best
+    # (25 x 200 = 5000 iterations); best.pth is the lowest-validation-loss model
+    "n_iters_val": 20,
+    "early_stopping_mode": "best",
+    "early_stopping_patience": 25,
+}
+
+# Short smoke tests: same data/model/loss, only a few thousand iterations. Checks
+# that files, masks, inputs and the loss run end to end (train -> best.pth ->
+# eval) before the full run. Own key -> own run name, the full runs are untouched.
+# Early stopping cannot fire before max_iter as long as patience x 50 >= 500.
+SMOKE_FLAGS = dict(max_iter=500, log_interval=50, save_model_interval=100, n_iters_val=5)
+
+# ---- 2d. METHODS (downscaling method = loss setup) ---------------------------
 METHODS = {
     # loss 7: 6*L1(valid) + tv + prc + style (style weight from MODEL_DEFAULTS)
     "default":         {},
@@ -265,275 +519,60 @@ METHODS = {
     # loss 8: L1 + precip + Bernoulli terms (legacy precipitation runs)
     "precip_l8":       dict(loss_criterion=8),
 }
- 
-# ---- 2d. MODEL_DEFAULTS: flags shared by every run ---------------------------
-# Every key ends up as "--<key> <value>" in the config files (True -> bare flag,
-# False/None -> omitted, lists comma-joined). Changing a value here changes the
-# hash of EVERY experiment (= new run names).
-MODEL_DEFAULTS = {
-    "device": "cuda",
-    "n_threads": 64,
-    "n_target_data": 1,
-    "multi_gpus": True,
-    "lr": 5e-4,
-    "out_channels": 1,
-    "dataset_name": "cerra_ger_mult_file",
-    "plot_results": "0,100",
-    "shuffle_masks": True,
-    "encoding_layers": "5",
-    "pooling_layers": "0",
-    "normalize_data": True,
-    "decoder_upsample": "bilinear",
-    "conv_factor": 256,
-    "batch_size": 128,
-    "loss_criterion": 7,
-    "lambda_loss": "style,10.0",
-    "save_model_interval": 200,
-    "log_interval": 200,
-    "eval_timesteps": "0,100",
-    "max_iter": 100000,
-    "attention": False,
-    "precip_log_transform": False,
-    "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
-    "model_names": "best",       # eval: which checkpoint(s)
-    "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
-    # validation and early stopping: the validation loss is averaged over
-    # n_iters_val batches per check (one check per log_interval iterations);
-    # training stops after early_stopping_patience checks without a new best
-    # (25 x 200 = 5000 iterations); best.pth is the lowest-validation-loss model
-    "n_iters_val": 20,
-    "early_stopping_mode": "best",
-    "early_stopping_patience": 25,
-}
- 
- 
-# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
-# writes all but orography)
-TERRAIN_STATIC = ["orography", "dz", "slope","aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
-# ---- 2e. shared settings of the current (ger16 / ger32) experiments ----------
-NEW_BOXES = ("ger16", "ger32")   # 16 x 16 deg (2 deg: 8 x 8) and 32 x 32 deg (16 x 16)
-# dataset format of the native 2 deg inputs (input_grid="native"): CRAI checks
-# those files against it instead of regridding them to the 0.1 deg format
-LOWRES_DATASET = {"ger16": "cerra_ger16_2_mult_file", "ger32": "cerra_ger32_2_mult_file"}
-# Statics of the experiments on NEW_BOXES: the versions without missing values
-# over sea, i.e. the same variables with another processing tag (exp() sets
-# them as per-variable overrides); older runs keep their land-masked files.
-#   orography / terrain fields: processed without --land-only  -> remapcon_d01
-#   vwp / vtso: sea nearest-filled (--fill-missing-nn)         -> remapcon_d01_nnfill
-# (other_filled of the static entries in variables.py)
-# The same holds for the non-static variables of NEW_BOXES (exp() gives them
-# "remapcon" -> remapcon_d01 unless variables.py sets their own "other"): their
-# 0.1 deg products on the new boxes are processed without --land-only, so they
-# carry no _land_thr0.5 tag (the 2 deg native-input products keep the global
-# tag via native_ctx, they are land-only).
-STATIC_OTHER_NEW_BOXES = {k: v["other_filled"] for k, v in _VARTAB.VARIABLES.items()
-                          if v.get("other_filled")}
+# ---- 2e. predictor lists, static fields, asymmetric U-Net ----------------------
+# just lists, combine with +
+# upper-air predictors of the current precipitation and VPD models
+UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
+                "q500", "v500", "u500", "t500",
+                "z700", "z500", "mslp"]
+
+# specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
+# MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
+UPPER_ATMO_Q = ["q850", "q700"]
+SOIL_STATIC = ["orography","vwp","vtso"]
 # CERRA land-sea fraction as an extra static input of the new-domain runs
 # (land_sea_mask in variables.py: land fraction 0..1 over the whole box, file
 # cerra_dm_land_sea_mask_2005_remapcon_d01_<box>_01deg.nc, i.e. processed without --land-only)
 LSM = ["land_sea_mask"]
+# static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
+# writes all but orography)
+TERRAIN_STATIC = ["orography", "dz", "slope","aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+
 # asymmetric U-Net (model/asymmetric_net.py): predictors on their native 2 deg
 # grid, encoder on 2 deg, decoder upsamples to 0.1 deg with the statics as its
 # skip pyramid (terrain + land-sea fraction; the ger-box version ASYM_GER is in
 # cerra_experiments_old.py)
 ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
-UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
-                "q500", "v500", "u500", "t500",
-                "z850","z700", "z500", "mslp"]
 
+# lists used only by cerra_experiments_old.py
+DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
+UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
+UPPER_ATMO_700 = ["rh700","v700","u700","t700"]
+THERMO = ["t2max", "t2min", "dewpoint",
+          "mslp", "u", "v", "tp"]
 
-def exp(targets, inputs, box="ger", method="default", window=None,
-        static=("orography",), steady_region=None, var_defaults=True,
-        input_grid="filled", replicas=1, **flags):
-    """Build one experiment. See the module docstring for the arguments.
-    `target` may be a list of VARIABLES keys (multi-target run); a single
-    target stays a plain string in cfg so existing run names remain stable.
-    var_defaults=False skips the target variables' `as_target` flags."""
-    def need(name, table, what):
-        if name not in table:
-            raise ValueError(f"unknown {what} '{name}' -- valid: {', '.join(table)}")
-    targets = [targets] if isinstance(targets, str) else list(targets)
-    need(box, BOXES, "box")
-    need(method, METHODS, "method")
-    for v in [*targets, *inputs, *static]:
-        need(v, VARIABLES, "variable")
-    bad = [v for v in [*targets, *static] if VARIABLES[v].get("era5")]
-    if bad:
-        raise ValueError(f"{bad}: variables with an ERA5 source can only be inputs")
-    bad = [v for v in static if not _VARTAB.is_static(v)]
-    if bad:
-        raise ValueError(f"{bad}: not static in variables.py (static=True), use them as inputs")
-    for t in targets:
-        _VARTAB.steady_base(t)   # KeyError: no steady mask source in variables.py
-    bad = [v for v in [*targets, *inputs] if _VARTAB.is_static(v)]
-    if bad:
-        raise ValueError(f"{bad}: static fields go into static=[...]")
- 
-    b = dict(BOXES[box])
-    cfg = {
-        "target": list(targets),
-        "input_vars": list(inputs),
-        "static_vars": list(static),
-        "reg": b.pop("reg"),
-        "box": box,
-        "method": method,
-    }
-    if b.pop("d01", False):
-        cfg["d01"] = True                   # products of the direct native -> 0.1 deg route
-    box_high_res = b.pop("high_res", None)
-    if box_high_res and box_high_res != high_res:
-        cfg["high_res"] = box_high_res      # e.g. "0125deg" for the Central Europe box
-    box_steady = b.pop("steady_region", None)
-    sr = box_steady if steady_region is None else steady_region
-    _VARTAB.steady_region(sr)                  # KeyError for an unknown region
-    if sr:
-        cfg["steady_region"] = sr
- 
-    short = ",".join(VARIABLES[t]["short"] for t in targets)
-    model = dict(b)
-    if var_defaults:
-        for t in targets:
-            model.update(VARIABLES[t].get("as_target", {}))
-    model.update({k: (short if v == TARGET else v) for k, v in METHODS[method].items()})
-    if window is not None:
-        model["lstm_steps"] = list(window)
-    if input_grid not in ("filled", "native"):
-        raise ValueError(f"input_grid must be 'filled' or 'native', got {input_grid!r}")
-    if flags.get("asymmetric") and input_grid != "native":
-        raise ValueError("asymmetric=True needs input_grid='native' (predictors on their "
-                         "own coarse grid, statics as the 0.1 deg stream)")
-    if input_grid == "native":
-        if not static:
-            raise ValueError("input_grid='native' needs a 0.1 deg static field "
-                             "(orography) as the high-resolution primary stream")
-        cfg["input_grid"] = "native"
-        # statics lead --data-types (primary stream), the 2 deg inputs form the
-        # fusion stream; coarse fusion inputs are not supported with attention
-        model.update(n_highres_inputs=len(static), attention=False,
-                     fusion_resize="bilinear", time_encoding_entry=len(static))
-        if box in LOWRES_DATASET:
-            model["lowres_dataset_name"] = LOWRES_DATASET[box]
-    model.update({k.replace("-", "_"): v for k, v in flags.items()})
-    if len(targets) > 1:   # multi-target: one output channel per target
-        model.setdefault("n_target_data", len(targets))
-        model.setdefault("out_channels", len(targets))
-    # None = "no flag": keep it only where it has to switch off a MODEL_DEFAULTS entry
-    cfg["model"] = {k: v for k, v in model.items() if v is not None or k in MODEL_DEFAULTS}
- 
-    other_vars = {v: VARIABLES[v]["other"]
-                  for v in dict.fromkeys([*inputs, *static, *targets]) if "other" in VARIABLES[v]}
-    if box in NEW_BOXES:
-        other_vars.update({v: STATIC_OTHER_NEW_BOXES[v] for v in static
-                           if v in STATIC_OTHER_NEW_BOXES})
-        # the 0.1 deg products of the new boxes are processed WITHOUT --land-only
-        # (plain remapcon -> remapcon_d01), not with the global land_thr0.5 default;
-        # variables with their own tag in variables.py (rzwc, tp_startday, ...) keep it.
-        # The steady bases of the targets (tp_startday -> tp, dewpoint -> t2m) are
-        # included: their 0.1 deg products are the sources of the steady masks.
-        other_vars.update({v: "remapcon" for v in dict.fromkeys(
-                               [*inputs, *targets, *[_VARTAB.steady_base(t) for t in targets]])
-                           if v not in other_vars})
-    if other_vars:
-        cfg["other_vars"] = other_vars
-    if replicas and int(replicas) > 1:
-        cfg["replicas"] = int(replicas)
-    return cfg
+OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "wind_direction"]
 
-REPLICA_SEED_BASE = (1000, 2000)   # --loop-random-seed, --cuda-random-seed of replica r: base + r
-
-
-def expand_replicas(experiments):
-    """Experiments with replicas=N become N entries <key>-r1..-rN that differ
-    only in their random seeds (part of the model flags -> different run names)."""
-    out = {}
-    for key, cfg in experiments.items():
-        n = cfg.get("replicas", 1)
-        if n <= 1:
-            out[key] = cfg
-            continue
-        for r in range(1, n + 1):
-            c = dict(cfg)
-            c.pop("replicas")
-            c["model"] = dict(cfg.get("model", {}),
-                              loop_random_seed=REPLICA_SEED_BASE[0] + r,
-                              cuda_random_seed=REPLICA_SEED_BASE[1] + r)
-            c["replica"] = r
-            out[f"{key}-r{r}"] = c
-    return out
-
-# ---- ERA5 and smoke-test copies of an experiment (switched on in add()) ----
-def era5_version(cfg):
-    """Copy of an experiment whose inputs are their ERA5 twins; --local-norm-types
-    (input short names) follow the twins' short names (vsw -> vsw_era5)."""
-    out = dict(cfg, input_vars=era5_twin(cfg["input_vars"]))
-    lnt = cfg.get("model", {}).get("local_norm_types")
-    if lnt:
-        keys = [_VARTAB.key_of(s) for s in lnt]
-        out["model"] = dict(cfg["model"], local_norm_types=[
-            _VARTAB.short_of(k) for k in era5_twin(keys)])
-    return out
-
-# short smoke tests: same data/model/loss, only a few thousand iterations. Checks
-# that files, masks, inputs and the loss run end to end (train -> best.pth ->
-# eval) before the full run. Own key -> own run name, the full runs are untouched.
-# Early stopping (25 checks x log_interval) cannot fire before max_iter.
-SMOKE_FLAGS = dict(max_iter=500, log_interval=50, save_model_interval=100, n_iters_val=5)
-
-
-def smoke(cfg, **flags):
-    """Copy of an experiment with the SMOKE_FLAGS (plus flags) on top of its model flags."""
-    c = dict(cfg)
-    c["model"] = {**cfg.get("model", {}), **SMOKE_FLAGS,
-                  **{k.replace("-", "_"): v for k, v in flags.items()}}
-    return c
 
 # =============================================================================
 # 3. EXPERIMENTS
 #    The key is part of the run name -- renaming an existing experiment gives
 #    it a new run name (= a new experiment).
 #
-#    The working set: one experiment per model (two VPD modes), ERA5 predictors
-#    (the inputs MPI-GE is corrected against), CERRA targets, asymmetric U-Net
-#    (predictors on their 2 deg grid), each with its smoke test:
-#      3.1 VPD: Tmax / Tmin / Td, and T / Td   VPD_BOX = ger16
-#      3.2 precipitation            TP_BOX   = ger32
-#      3.3 root-zone soil water     RZWC_BOX = ger16
-#    3.4: ablations and all older experiments are in cerra_experiments_old.py,
-#    loaded on request (CERRA_OLD_EXPERIMENTS=1).
+#    ERA5 predictors (the inputs MPI-GE is corrected against), CERRA targets,
+#    asymmetric U-Net (predictors on their 2 deg grid), each with its smoke test:
+#      3.1 VPD: Tmax / Tmin / Td, and T / Td    3.2 precipitation
+#      3.3 root-zone soil water                 3.4 older experiments (separate file)
 #
-#    add(key, cfg, era5=..., smoke=...) registers an experiment:
-#      era5=True     also <key>-era5: every input replaced by its ERA5 twin
-#                    (targets stay CERRA), plus its smoke test <key>-era5-smoke
-#      era5="only"   only <key>-era5 (+ smoke), no CERRA-predictor version
-#      smoke=True    also <key>-smoke (SMOKE_FLAGS)
+#    The *_TRAIN dicts hold the training settings of each model. n_iters_val is the
+#    number of validation batches per check: ceil(validation days / batch_size)
+#    covers the whole validation period (2015-2019: 1825 days, 229 at batch size 8).
+#    A variant with other training settings gets its own dict and key, e.g.
+#        TP_TRAIN_B32 = dict(TP_TRAIN, batch_size=32, lr=1e-4, n_iters_val=58)
+#    and exp(..., **TP_TRAIN_B32, ...) instead of **TP_TRAIN.
 # =============================================================================
-EXPERIMENTS = {}
-ERA5_OF = []      # keys with an -era5 version (set by add())
-SMOKE_OF = []     # keys with a -smoke version (set by add())
-
-
-def add(key, cfg, era5=False, smoke=False):
-    """Register an experiment and its -era5 / -smoke copies (see section 3)."""
-    if era5 not in (False, True, "only"):
-        raise ValueError(f"{key}: era5 must be False, True or 'only'")
-    keys = ([] if era5 == "only" else [key]) + ([f"{key}-era5"] if era5 else [])
-    for k in keys + [f"{k}-smoke" for k in keys]:
-        if k in EXPERIMENTS:
-            raise ValueError(f"duplicate experiment key {k}")
-    if era5 != "only":
-        EXPERIMENTS[key] = cfg
-        if smoke:
-            SMOKE_OF.append(key)
-            EXPERIMENTS[f"{key}-smoke"] = globals()["smoke"](cfg)
-    if era5:
-        ERA5_OF.append(key)
-        e = era5_version(cfg)
-        EXPERIMENTS[f"{key}-era5"] = e
-        SMOKE_OF.append(f"{key}-era5")
-        EXPERIMENTS[f"{key}-era5-smoke"] = globals()["smoke"](e)
-
 
 # -----------------------------------------------------------------------------
 # 3.1 VPD: Tmax / Tmin / Td, and T / Td
@@ -541,58 +580,59 @@ def add(key, cfg, era5=False, smoke=False):
 # One model for the three targets: VPD (FAO-56) follows from them and is >= 0 by
 # construction (Tmin <= Tmax, Td <= mean(Tmax, Tmin)). Asymmetric U-Net (ASYM):
 # the predictors stay on their 2 deg grid, the decoder builds the 0.1 deg field
-# from the terrain statics; loss on all land of the box.
+# from the terrain statics; loss on the land of the Germany box (gerbox).
 VPD_BOX = "ger32"
+VPD_TRAIN = dict(
+    lr=5e-4, batch_size=8, conv_factor=256, max_iter=100000,
+    n_iters_val=20,                # validation batches per check
+    log_interval=200,              # training iterations between checks
+    early_stopping_patience=25,    # checks without a new best before stopping
+)
+
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
+# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
+VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
+                       dewpoint_depression="dewpoint,2tmax,2tmin")
+# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
+VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
+                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
+# everything the VPD runs share
+VPD_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint", steady_region="gerbox",
+                 **VPD_TRAIN, **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+
+# predictors
+VPD_INPUTS_Q = UPPER_AIR_PR        # upper atmosphere only (current choice)
 # near-surface temperatures and dew point, 850 hPa temperature, specific humidity
 # aloft (ERA5 q850 / q700; MPI-GE hus), mean sea-level pressure, 10 m wind
-VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t2m"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
-# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
-VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
-                       dewpoint_depression="dewpoint,2tmax,2tmin")
-# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
-VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
-                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_norm="gridpoint",
-                   steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
-add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
+VPD_INPUTS_SURFACE_Q = ["t2max", "t2min", "dewpoint", "t2m"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
+VPD_SURFACE = ["t2max", "t2min", "dewpoint", "u", "v"]    # added to the upper air (-sfc)
+VPD_TERRAIN = dict(asym_head_features=64)                 # nonlinear 0.1 deg terrain head
 
-VPD_BOX = "ger32"
-VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
-# upper atmosphere predictors
-VPD_INPUTS_Q = UPPER_AIR_PR
-# Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
-VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
-                       dewpoint_depression="dewpoint,2tmax,2tmin")
-# loss 15: L1 + FAO-56 VPD term, plus the diurnal-range term
-VPD_LOSS = dict(loss_criterion=15, lambda_loss="dtr_valid,1.0",
-                vpd_data_types="2tmax,2tmin,dewpoint", temperature_unit="K")
-VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_norm="gridpoint",
-                   steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
+add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
+    exp(VPD_TARGETS, VPD_INPUTS_SURFACE_Q, **VPD_SETUP), era5="only")
+VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_SETUP)
 add(f"vpd-{VPD_BOX}-upper-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
-
-# ablations of the upper-air run: nonlinear 0.1 deg terrain head, near-surface inputs, both
-VPD_TERRAIN = dict(asym_head_features=64)
-_vpd = dict(box=VPD_BOX, method="l1", local_norm="gridpoint", steady_region="gerbox",
-            **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
-VPD_SURFACE = ["t2max", "t2min", "dewpoint", "u", "v"]
-add(f"vpd-{VPD_BOX}-upper-terrainhead", exp(VPD_TARGETS, UPPER_AIR_PR, **_vpd, **VPD_TERRAIN), era5="only")
-add(f"vpd-{VPD_BOX}-upper-sfc", exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **_vpd), era5="only")
-add(f"vpd-{VPD_BOX}-upper-sfc-terrainhead", exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **_vpd, **VPD_TERRAIN), era5="only")
+# ablations of the upper-air run: terrain head, near-surface inputs, both
+add(f"vpd-{VPD_BOX}-upper-terrainhead",
+    exp(VPD_TARGETS, UPPER_AIR_PR, **VPD_SETUP, **VPD_TERRAIN), era5="only")
+add(f"vpd-{VPD_BOX}-upper-sfc",
+    exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **VPD_SETUP), era5="only")
+add(f"vpd-{VPD_BOX}-upper-sfc-terrainhead",
+    exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **VPD_SETUP, **VPD_TERRAIN), era5="only")
 
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
 # this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no
 # diurnal-range term without Tmax/Tmin); same box, predictors and architecture.
+TTD_TRAIN = dict(VPD_TRAIN)        # same training settings; dict(VPD_TRAIN, lr=...) to differ
 TTD_INPUTS_Q = ["t2m", "dewpoint", "t850"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
 # Td <= T by construction; loss 15 with the 'T,Td' form of the VPD term
 TTD_LOSS = dict(dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_loss=None,
                 vpd_data_types="2t,dewpoint", temperature_unit="K")
 TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
-                   window=(1, 1), steady_region="boxland", **ASYM, **TTD_LOSS)
+                   window=(1, 1), steady_region="boxland", **TTD_TRAIN, **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
 
-# Third mode: 
 
 # -----------------------------------------------------------------------------
 # 3.2 Precipitation
@@ -600,16 +640,23 @@ add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="
 # Target relabeled to the start day (tp_startday: 06 UTC d -> 06 UTC d+1, 18 h on
 # day d); inputs are 00-00 UTC daily values as at MPI-GE inference, the 00-06 UTC
 # part of d+1 comes from next-day (lead) inputs, no LSTM. No precipitation input.
-# Hurdle-gamma head, asymmetric U-Net, monthly local norm of the predictors.
+# Hurdle-gamma head, asymmetric U-Net, grid-point local norm of the predictors.
 TP_BOX = "ger32"
+TP_TRAIN = dict(
+    lr=5e-5, batch_size=8, conv_factor=512, max_iter=100000,
+    n_iters_val=20,                # validation batches per check
+    log_interval=200,              # training iterations between checks
+    early_stopping_patience=25,    # checks without a new best before stopping
+    n_ensemble_members=10,         # evaluation: output = mean of that many draws; 1 = exact mean
+)
 # hurdle head on the decoder features + asymmetric decoder settings
 TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=False,
                asym_static_features=32)
 # next-day dynamics for the 00-06 UTC part of the target window
 PR_LEADS = ["q850_lead1", "u850_lead1", "v850_lead1", "mslp_lead1"]
 TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
-             window=None, steady_region="gerbox", local_norm="gridpoint",#lr=5e-4
-             **TP_HEAD, **ASYM)
+             window=None, steady_region="gerbox", local_norm="gridpoint",
+             **TP_TRAIN, **TP_HEAD, **ASYM)
 add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
 
 
@@ -623,6 +670,12 @@ add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
 # the decoder builds the 0.1 deg field from the terrain and soil statics (wilting
 # point, stress onset), which shape CERRA-Land soil water.
 RZWC_BOX = "ger16"
+RZWC_TRAIN = dict(
+    lr=5e-4, batch_size=32, conv_factor=256, max_iter=100000,
+    n_iters_val=20,                # validation batches per check
+    log_interval=200,              # training iterations between checks
+    early_stopping_patience=25,    # checks without a new best before stopping
+)
 RZWC_AGG_TD = ["tp_10dsum", "tp_30dsum", "tp_90dsum",
                "t2m","t2m_10dmean",
                "dewpoint","dewpoint_10dmean",
@@ -632,7 +685,7 @@ RZWC_STATIC = SOIL_STATIC + LSM          # (orography, vwp, vtso, land-sea fract
 RZWC_ASYM_STATIC = ["vwp", "vtso"] + LSM
 RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1",
                     window=None, steady_region="gerbox", local_norm="gridpoint",
-                    **{**ASYM, "static": RZWC_ASYM_STATIC})
+                    **RZWC_TRAIN, **{**ASYM, "static": RZWC_ASYM_STATIC})
 add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-gerbox", RZWC_ASYM_CFG, era5="only")
 
 
@@ -642,7 +695,6 @@ add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-gerbox", RZWC_ASYM_CFG, era5="only")
 # Loaded on request so the list above stays the working set:
 #   CERRA_OLD_EXPERIMENTS=1 python3 notebooks/cerra_experiment_config.py list
 # Their keys, settings and run names are unchanged.
-INCLUDE_OLD_EXPERIMENTS = False
 if INCLUDE_OLD_EXPERIMENTS or os.environ.get("CERRA_OLD_EXPERIMENTS") == "1":
     try:
         _here = os.path.dirname(os.path.abspath(__file__))
@@ -656,39 +708,24 @@ EXPERIMENTS = expand_replicas(EXPERIMENTS)
 
 
 # =============================================================================
-# 4. RUN SELECTION AND OUTPUT
+# 4. GENERATOR -- nothing below needs editing for normal use
 # =============================================================================
-# experiment name, list of names (wildcards ok), "all", or "list"
-# (overridden by command-line arguments or the CERRA_SELECTED env var)
-selected = "t2m-single"
- 
-config_out_dir = f"{ml_path}/input/levante"
-train_prefix = "train-cnn-cerra-"   # prefixes expected by input/slurm-scripts/submit-*-cerra.sh
-eval_prefix = "eval-cnn-cerra-"
- 
-# False: rewrite a config file only if its content changed; True: always
-force_rewrite = False
- 
- 
-# #############################################################################
-#  Nothing below needs editing for normal use.
-# #############################################################################
- 
+
 CONFIGS = EXPERIMENTS          # old name, kept for notebooks that import it
 var_names = {k: v["short"] for k, v in VARIABLES.items()}
- 
+
 reg = "ger"                    # region used by experiments without a "reg"
 descriptor = f"_lowres_values_{res}_filled_highres_grid"
- 
- 
+
+
 def _sfx(s):
     return f"_{s}" if s else ""
- 
- 
+
+
 res_sfx = _sfx(res)
 high_res_sfx = _sfx(high_res)
- 
- 
+
+
 # ---- file-name layout ----
 # placeholders: {data_root} {mask_folder} {mask_folder_test} {var} {year} {reg}
 # {reg_sfx} {other_sfx} {res_sfx} {high_res_sfx} {descriptor} {static_year}
@@ -712,7 +749,7 @@ JSON_TPL = {
     "mask_test":   "cerra_{var}{reg_sfx}{other_sfx}_mask_test{high_res_sfx}.json",
     "steady_mask": "cerra_{key}_{reg_sfx}{other_sfx}_steady_mask{high_res_sfx}.json",
 }
- 
+
 # ---- native coarse-grid inputs (exp(..., input_grid="native")) ----
 # The predictors enter on their own 2 deg grid (the _ger_2deg products of
 # pre_process_cerra_indv_years_with_sub.py) instead of as blocky copies on the
@@ -783,7 +820,7 @@ _HASH_ONLY_JSON_TPL = {
     "mask_sub":      "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask{high_res_sfx}.json",
     "mask_test_sub": "cerra_{subdaily_sfx}_{var}{reg_sfx}{other_sfx}_mask_test{high_res_sfx}.json",
 }
- 
+
 BASE = dict(
     data_root=data_root,
     mask_folder=mask_folder,
@@ -797,13 +834,13 @@ BASE = dict(
     static_year=static_year,
     steady_mask_year=steady_mask_year,
 )
- 
- 
+
+
 # ---- per-experiment context ----
 def cfg_reg(cfg):
     return (cfg or {}).get("reg", reg)
- 
- 
+
+
 def d01_other(o):
     """Processing suffix of the direct native -> 0.1 deg route of
     pre_process_cerra_indv_years_with_sub.py (its default): _d01 follows the
@@ -826,14 +863,14 @@ def cfg_other(cfg, var=None):
     else:
         o = cfg.get("other", other)
     return d01_other(o) if cfg.get("d01") else o
- 
+
 
 def cfg_targets(cfg, key):
     """Target variables of an experiment as a list (a single target stays a str in cfg)."""
     t = cfg.get("target", key)
     return [t] if isinstance(t, str) else list(t)
- 
- 
+
+
 def cfg_context(cfg):
     ctx = dict(BASE)
     ctx["reg"] = cfg_reg(cfg)
@@ -843,8 +880,8 @@ def cfg_context(cfg):
     if (cfg or {}).get("high_res"):
         ctx["high_res_sfx"] = _sfx(cfg["high_res"])
     return ctx
- 
- 
+
+
 def is_native(cfg):
     return (cfg or {}).get("input_grid") == "native"
 
@@ -949,30 +986,30 @@ def fmt_tpl(tpl, ctx, cfg, **kw):
     if kw.get("var") is not None:
         kw = dict(kw, other_sfx=_sfx(cfg_other(cfg, kw["var"])))
     return tpl.format(**{**ctx, **kw})
- 
- 
+
+
 def cfg_steady_sfx(cfg):
     return _sfx((cfg or {}).get("steady_region", ""))
- 
- 
+
+
 def steady_mask_file(target_var, ctx, cfg):
     tpl = NC_TPL["steady_mask"].replace("_steady_mask", cfg_steady_sfx(cfg) + "_steady_mask", 1)
     return fmt_tpl(tpl, ctx, None, var=target_var)
- 
- 
+
+
 def model_params(cfg):
     """MODEL_DEFAULTS overridden by the experiment's "model" dict."""
     m = {k.replace("-", "_"): v for k, v in MODEL_DEFAULTS.items()}
     m.update({k.replace("-", "_"): v for k, v in cfg.get("model", {}).items()})
     return m
- 
- 
+
+
 def data_types(key, cfg):
     """--data-types: inputs, statics, targets (LAST, one entry per target)."""
     return ([var_names[v] for _, v in ordered_inputs(cfg)]
             + [var_names[t] for t in cfg_targets(cfg, key)])
- 
- 
+
+
 # ---- eval templates: {var}/{year}/{reg} stay literal for the slurm scripts ----
 def eval_tpl(nc_key, ctx, other_sfx=None):
     c = dict(ctx)
@@ -983,8 +1020,8 @@ def eval_tpl(nc_key, ctx, other_sfx=None):
             .replace("{year}", "{{year}}")
             .replace("{reg_sfx}", "_{{reg}}" if c["reg"] else "")
             .format(**c))
- 
- 
+
+
 def eval_templates(cfg, targets):
     ctx = cfg_context(cfg)
     et = {flag: eval_tpl(k, ctx) for flag, k in {
@@ -1003,13 +1040,13 @@ def eval_templates(cfg, targets):
                         .replace("{reg_sfx}", "_{{reg}}" if c["reg"] else "")
                         .format(**c))
     return et
- 
- 
+
+
 # ---- checks ----
 def _years(*split_names):
     return sorted({y for s in split_names for y in range(splits[s][0], splits[s][1] + 1)})
- 
- 
+
+
 def check_files(key, cfg):
     """Missing .nc files of one experiment (empty list = all present)."""
     ctx = cfg_context(cfg)
@@ -1026,8 +1063,8 @@ def check_files(key, cfg):
     for t in targets:
         missing.append(steady_mask_file(t, ctx, cfg))
     return [f for f in dict.fromkeys(missing) if not os.path.isfile(f)]
- 
- 
+
+
 def check_dataset_names(run_configs):
     """Warn if a dataset_name is not defined in dataset_format.json."""
     here = os.path.dirname(os.path.abspath(globals().get("__file__", os.getcwd() + "/x")))
@@ -1046,8 +1083,8 @@ def check_dataset_names(run_configs):
             if ds is not None and ds not in known:
                 print(f"WARNING [{key}]: {flag} '{ds}' is not defined in {f} "
                       f"-- add its grid there before training")
- 
- 
+
+
 # ---- per-channel files shared by the train JSON lists and the eval file list ----
 def channel_data_file(ctx, cfg, kind, var, year):
     """Data file of one --data-types entry (kind: input / static / target)."""
@@ -1105,8 +1142,8 @@ def _dump(subdir, var, name, files):
     with open(os.path.join(path, name), "w") as f:
         json.dump(files, f, indent=2)
     return path
- 
- 
+
+
 def write_json_lists(key, cfg):
     """Write all JSON file lists of one experiment; return (flags, steady_mask_names)."""
     ctx = cfg_context(cfg)
@@ -1114,7 +1151,7 @@ def write_json_lists(key, cfg):
     input_vars = cfg["input_vars"]
     static_vars = cfg.get("static_vars", [])
     flags = {}
- 
+
     for split in splits:
         years = _years(split)
         flags[split] = []
@@ -1135,7 +1172,7 @@ def write_json_lists(key, cfg):
             flags[split].append(f"{t}/{name}")
         print(f"  {split:5s}: {len(input_vars)} input, {len(static_vars)} static, "
               f"{len(targets)} target list(s) x {len(years)} years")
- 
+
     # binary masks: train+val years ("mask") and test years ("mask_test")
     for flag, subdir, json_key, years in (
             ("mask", ["masks"], "mask", _years("train", "val")),
@@ -1152,7 +1189,7 @@ def write_json_lists(key, cfg):
             _dump(subdir, var, name, files)
             flags[flag].append(f"{var}/{name}")
         print(f"  {flag}: {len(flags[flag])} lists ({years[0]}-{years[-1]})")
- 
+
     # steady mask: one per target variable (the loader expects len == out_channels);
     # train mask dir + test mask dir (evaluate resolves it under --mask-dir)
     steady_names = {}
@@ -1163,8 +1200,8 @@ def write_json_lists(key, cfg):
         steady_names[t] = name_steady
         print(f"  steady mask [{t}]: {steady_mask_file(t, ctx, cfg)}")
     return flags, steady_names
- 
- 
+
+
 # ---- run names ----
 def experiment_fingerprint(key, cfg):
     """Hash over everything that defines the experiment (same -> same run name)."""
@@ -1210,17 +1247,17 @@ def experiment_fingerprint(key, cfg):
             for v in era5_vars(cfg)}
     blob = json.dumps(spec, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:8]
- 
- 
+
+
 def experiment_names(key, cfg):
     """(config_name, run_name); config_name = target variable(s) (4a eval scripts)."""
     m = model_params(cfg)
- 
+
     def num_tag(v):
         if isinstance(v, (list, tuple)):
             return "-".join(str(x) for x in v)
         return str(v).replace(",", "-")
- 
+
     up_tag = {"bilinear": "bilin", "nearest": "near"}.get(m["decoder_upsample"], str(m["decoder_upsample"]))
     run_name = (
         f"cerra-{key}-{cfg_reg(cfg)}-{res}"
@@ -1230,8 +1267,8 @@ def experiment_names(key, cfg):
     targets = cfg_targets(cfg, key)
     config_name = targets[0] if len(targets) == 1 else "+".join(targets)
     return config_name, run_name
- 
- 
+
+
 # ---- config file rendering ----
 def header_block(config_name, run_name):
     return [
@@ -1245,8 +1282,8 @@ def header_block(config_name, run_name):
         f"--run-name {run_name}",
         "",
     ]
- 
- 
+
+
 def model_block(m, for_eval=False):
     """Every model param as a --flag line. True -> bare flag, False/None -> omitted.
     encoding/pooling layers: train gets the first number, eval "n,n" (fusion)."""
@@ -1276,8 +1313,8 @@ def model_block(m, for_eval=False):
     while lines and lines[-1] == "":
         lines.pop()
     return lines
- 
- 
+
+
 def render_train_config(key, cfg, flags, steady_names, names):
     targets = cfg_targets(cfg, key)
     lines = header_block(*names) + [
@@ -1291,8 +1328,8 @@ def render_train_config(key, cfg, flags, steady_names, names):
         "",
     ] + model_block(model_params(cfg))
     return "\n".join(lines) + "\n"
- 
- 
+
+
 def render_eval_config(key, cfg, flags, names):
     et = eval_templates(cfg, cfg_targets(cfg, key))
     lines = header_block(*names) + [
@@ -1314,8 +1351,8 @@ def render_eval_config(key, cfg, flags, names):
         "",
     ] + model_block(model_params(cfg), for_eval=True)
     return "\n".join(lines) + "\n"
- 
- 
+
+
 # ---- selection ----
 def resolve_selection(sel):
     """str / list of names or wildcards / "all" / None -> {key: cfg}."""
@@ -1333,8 +1370,8 @@ def resolve_selection(sel):
         print(f"ERROR: no experiment matches {bad}. Run with 'list' to see all names.")
         raise SystemExit(1)
     return chosen
- 
- 
+
+
 def print_table(configs):
     rows = []
     for key, cfg in configs.items():
@@ -1348,8 +1385,8 @@ def print_table(configs):
     w = [max(len(r[i]) for r in rows + [head]) for i in range(len(head))]
     for r in [head] + rows:
         print("  ".join(c.ljust(n) for c, n in zip(r, w)))
- 
- 
+
+
 # =============================================================================
 # MAIN
 # =============================================================================
@@ -1359,14 +1396,14 @@ def main(sel):
         return
     run_configs = resolve_selection(sel)
     print(f"selected: {', '.join(run_configs)}")
- 
+
     unknown = sorted({v for k, c in run_configs.items()
                       for v in c["input_vars"] + c.get("static_vars", []) + cfg_targets(c, k)
                       if v not in var_names})
     if unknown:
         print(f"ERROR: variables missing in VARIABLES: {unknown}")
         raise SystemExit(1)
- 
+
     names = {}
     for key, cfg in run_configs.items():
         n = experiment_names(key, cfg)
@@ -1374,9 +1411,9 @@ def main(sel):
             print(f"ERROR: '{key}' gets the same run name as another experiment: {n}")
             raise SystemExit(1)
         names[key] = n
- 
+
     check_dataset_names(run_configs)
- 
+
     missing = {k: m for k, c in run_configs.items() if (m := check_files(k, c))}
     if missing:
         print(f"ERROR: {sum(map(len, missing.values()))} file(s) missing -- nothing written:")
@@ -1398,7 +1435,7 @@ def main(sel):
                 print(f"  [{key}] {len(cmds)} cdo command(s) for the native inputs written to {sh}"
                       " -- run it, then rerun this script")
         raise SystemExit(1)
- 
+
     os.makedirs(config_out_dir, exist_ok=True)
     submit = []
     for key, cfg in run_configs.items():
@@ -1433,22 +1470,21 @@ def main(sel):
             print("\n----- train config -----\n" + texts[train_file])
             print("----- eval config -----\n" + texts[eval_file])
         submit.append((key, train_file, eval_file))
- 
+
     print("\n----- submit -----")
     for key, train_file, eval_file in submit:
         print(f"# {key}")
         print(f"../input/slurm-scripts/submit-train-cerra.sh {train_file}")
         print(f"../input/slurm-scripts/submit-eval-cerra.sh {eval_file}")
         print(f"../input/slurm-scripts/4a_submit_evaluation.sh --config {eval_file}")
- 
- 
+
+
 # command line (ignored in Jupyter, where argv holds kernel flags starting with "-")
 _args = [a for a in sys.argv[1:] if not a.startswith("-")]
 if _args:
     selected = _args if len(_args) > 1 else _args[0]
 if os.environ.get("CERRA_SELECTED"):
     selected = os.environ["CERRA_SELECTED"].split(",")
- 
+
 if __name__ == "__main__":
     main(selected)
- 
