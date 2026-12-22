@@ -341,7 +341,7 @@ ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
 UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
                 "q500", "v500", "u500", "t500",
-                "z700", "z500", "mslp"]
+                "z850","z700", "z500", "mslp"]
 
 
 def exp(targets, inputs, box="ger", method="default", window=None,
