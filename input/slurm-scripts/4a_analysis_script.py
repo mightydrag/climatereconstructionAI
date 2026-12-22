@@ -49,6 +49,11 @@ CLIMATE MODE (--climate-mode): for free-running model output (MPI-GE), whose
   --climate-mode hands the remaining options to 4b_climate_evaluation.py,
   which compares distributions per season and member (see its --help).
 
+PER YEAR (always): pooled bias / RMSE / ubRMSE of every evaluation year, to tell a
+  model weakness from a shift in single years; with --seasonal also MAE, EV,
+  correlation and variance ratio, and the same per year AND season (DJF = Jan,
+  Feb and Dec of that calendar year). In the stats file and in
+  <var>_<y0>-<y1>_yearly.csv.
 SEASONAL (--seasonal): pooled verification statistics per meteorological
   season (DJF, MAM, JJA, SON) -- bias/RMSE/ubRMSE/MAE/EV/corr/R2/variance
   ratio of the NN, RMSE/MAE of the coarse input and the MAE fraction of
@@ -2189,6 +2194,55 @@ SEASONAL_KEYS = ("seas_se", "seas_sse", "seas_sae", "seas_sr", "seas_ssr",
                  "seas_fgc_num")
 
 
+def yearly_rows(year, stats, seasonal_on):
+    """Pooled NN statistics of one evaluation year from the pass-1 sums.
+
+    Returns [{"year", "season", <pooled_stats keys>}]: one row for the whole
+    year (season "all") and, with --seasonal, one per season with data. The
+    seasonal sums carry all moments, so the year row is their sum over the
+    seasons; without them only bias / RMSE / ubRMSE are available."""
+    rows = []
+    if seasonal_on and "seas_cnt" in stats:
+        keys = ("seas_se", "seas_sse", "seas_sae", "seas_sr", "seas_ssr",
+                "seas_sn", "seas_ssn", "seas_cnr", "seas_cnt")
+        tot = [float(stats[k].sum()) for k in keys]
+        rows.append({"year": year, "season": "all", **pooled_stats(*tot)})
+        for i, sname in enumerate(SEASON_NAMES):
+            g = [float(stats[k].reindex(season=[i], fill_value=0.0).isel(season=0))
+                 for k in keys]
+            if g[-1] >= 2:
+                rows.append({"year": year, "season": sname, **pooled_stats(*g)})
+    else:
+        n = float(stats["cnt"])
+        row = {"year": year, "season": "all", "n": int(n)}
+        if n > 0:
+            bias, mse = float(stats["se"]) / n, float(stats["sse"]) / n
+            row.update(bias=bias, rmse=float(np.sqrt(mse)),
+                       ubrmse=ubrmse_from_moments(mse, bias))
+        rows.append(row)
+    return rows
+
+
+def yearly_table_lines(rows, prec=4):
+    """Text table of yearly_rows (all years): the year rows first, then the
+    year-by-season rows grouped by season."""
+    cols = [("bias", "bias", 11, prec), ("rmse", "RMSE", 9, prec),
+            ("ubrmse", "ubRMSE", 9, prec), ("mae", "MAE", 9, prec),
+            ("ev", "EV", 8, max(prec - 1, 3)), ("corr", "corr", 8, max(prec - 1, 3)),
+            ("var_ratio", "var_r", 8, max(prec - 1, 3))]
+    cols = [c for c in cols if any(np.isfinite(r.get(c[0], np.nan)) for r in rows)]
+    lines = [f"  {'year':<6s}{'season':<8s}{'n':>10s}"
+             + "".join(f"{lab:>{w}s}" for _, lab, w, _ in cols)]
+    order = ["all"] + list(SEASON_NAMES)
+    for season in order:
+        for r in rows:
+            if r["season"] != season:
+                continue
+            lines.append(f"  {str(r['year']):<6s}{season:<8s}{r['n']:>10d}"
+                         + "".join(f"{r.get(k, np.nan):>{w}.{p}f}" for k, _, w, p in cols))
+    return lines
+
+
 def moment_sums(pred, ref, prefix, where=None):
     """Lazy pooled moment sums of a prediction (NN or coarse baseline)
     against the reference, on the points where both are valid (and
@@ -3729,6 +3783,7 @@ def main() -> None:
                "doy_sum_coarse": None, "doy_cnt_coarse": None}
     # per-season moment sums (--seasonal), accumulated over the years
     seas_acc = dict.fromkeys(SEASONAL_KEYS, None)
+    year_rows = []   # pooled NN statistics per year (and season), see yearly_rows
 
     # ---- --fgc-tail: per-cell event thresholds (pre-pass) --------------
     tail_spec = resolve_fgc_tail(args.fgc_tail, var, var_file, unit)
@@ -4086,6 +4141,7 @@ def main() -> None:
             pt_nn_mean.append(stats["pt_nn_mean"])
             pt_ref_mean.append(stats["pt_ref_mean"])
         print(f"    valid points: {int(stats['cnt'])}")
+        year_rows += yearly_rows(year, stats, args.seasonal)
 
         for k in doy_acc:
             if k not in stats:
@@ -4198,6 +4254,14 @@ def main() -> None:
                 line += (f"{e['coarse']['rmse']:>9.4f}{e['coarse']['mae']:>9.4f}"
                          f"{e.get('fgc', np.nan):>8.3f}")
             print(line)
+
+    # ---- per-year (and per-year-and-season) pooled statistics ------------
+    yearly_title = ("Statistics per year (pooled over all grid cells), NN"
+                    + ("; season rows: DJF = Jan, Feb and Dec of that calendar year"
+                       if any(r["season"] != "all" for r in year_rows) else "") + ":")
+    print(yearly_title)
+    print("\n".join(yearly_table_lines(year_rows)))
+    pd.DataFrame(year_rows).to_csv(out_dir / f"{tag}_yearly.csv", index=False)
 
     # ---- VALUE-style per-cell maps (mean over the years) -----------------
     rank_mean = mean_over_years(rank_maps)
@@ -5084,6 +5148,9 @@ def main() -> None:
                     line += (f"{e['coarse']['rmse']:>9.6f}{e['coarse']['mae']:>9.6f}"
                              f"{e.get('fgc', np.nan):>8.4f}")
                 f.write(line + "\n")
+        f.write("\n" + yearly_title + "\n")
+        f.write("\n".join(yearly_table_lines(year_rows, prec=6)) + "\n")
+        f.write(f"(numbers also in {tag}_yearly.csv)\n")
         f.write(f"Valid space-time points:        {n_total}\n")
         if point_stats_on:
             if args.point_radius_km > 0:
