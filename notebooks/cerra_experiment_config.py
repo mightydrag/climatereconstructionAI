@@ -122,7 +122,7 @@ era5_root = "/work/uo1075/u244085/era5_data"
  
 res = "2deg"                  # coarse input resolution (part of the file names)
 high_res = "01deg"            # target grid
-other = "remapcon_land_thr0.5"   # default processing suffix of the target/static files
+other = "remapcon"   # default processing suffix of the target/static files
                                 # (the ger16/ger32 boxes use plain "remapcon" for their
                                 # 0.1 deg products, processed without --land-only: exp())
 # year of the static files (orography, lsm, ...): STATIC_YEAR in variables.py
@@ -340,6 +340,7 @@ LSM = ["land_sea_mask"]
 ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
 UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
+                "q500", "v500", "u500", "t500",
                 "z700", "z500", "mslp"]
 
 
@@ -541,11 +542,11 @@ def add(key, cfg, era5=False, smoke=False):
 # construction (Tmin <= Tmax, Td <= mean(Tmax, Tmin)). Asymmetric U-Net (ASYM):
 # the predictors stay on their 2 deg grid, the decoder builds the 0.1 deg field
 # from the terrain statics; loss on all land of the box.
-VPD_BOX = "ger16"
+VPD_BOX = "ger32"
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
 # near-surface temperatures and dew point, 850 hPa temperature, specific humidity
 # aloft (ERA5 q850 / q700; MPI-GE hus), mean sea-level pressure, 10 m wind
-VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t2m"] + ["mslp", "u", "v"]
+VPD_INPUTS_Q = ["t2max", "t2min", "dewpoint", "t2m"] + UPPER_ATMO_Q + ["mslp", "u", "v"]
 # Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
 VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
                        dewpoint_depression="dewpoint,2tmax,2tmin")
@@ -556,10 +557,9 @@ VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_no
                    steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
-VPD_BOX = "ger16"
+VPD_BOX = "ger32"
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
-# near-surface temperatures and dew point, 850 hPa temperature, specific humidity
-# aloft (ERA5 q850 / q700; MPI-GE hus), mean sea-level pressure, 10 m wind
+# upper atmosphere predictors
 VPD_INPUTS_Q = UPPER_AIR_PR
 # Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
 VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
@@ -571,7 +571,10 @@ VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, box=VPD_BOX, method="l1", local_no
                    steady_region="gerbox", **ASYM, **VPD_CONSTRAINTS, **VPD_LOSS)
 add(f"vpd-{VPD_BOX}-upper-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era5="only")
 
-# Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
+# Second mode: max min temperature + relative humidity
+
+
+# Third mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
 # this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no
 # diurnal-range term without Tmax/Tmin); same box, predictors and architecture.
@@ -583,6 +586,7 @@ TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
 
+# Third mode: 
 
 # -----------------------------------------------------------------------------
 # 3.2 Precipitation
@@ -715,7 +719,7 @@ JSON_TPL = {
 # These templates only enter the hash of native experiments.
 NATIVE_NC_TPL = {
     "source": "{data_root}/{var}/cerra_dm_{var}_{year}{native_sfx}{reg_sfx}{res_sfx}.nc",
-    "input":  "{data_root}/{var}/cerra_dm_{var}_{year}{native_sfx}{reg_sfx}{res_sfx}_nnfill.nc",
+    "input":  "{data_root}/{var}/cerra_dm_{var}_{year}{native_sfx}{reg_sfx}{res_sfx}.nc",
     "mask":   "{mask_folder}/cerra_dm_{var}_{year}{reg_sfx}_filled_mask{res_sfx}.nc",
 }
 NATIVE_JSON_TPL = {
