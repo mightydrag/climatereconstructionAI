@@ -177,6 +177,7 @@ for tv in "${TARGET_VARS[@]}"; do
         --mask-mode       "${MASK_MODE:-keep}" \
         --point-radius-km "${POINT_RADIUS_KM:-0}" \
         --roc-quantiles   "${ROC_QUANTILES:-0.5,0.9,0.95,0.99}" \
+        --fgc-baseline    "${FGC_BASELINE:-era5}" \
         --fgc-error       "${FGC_ERROR:-mae}" \
         --fgc-aggregate   "${FGC_AGGREGATE:-ratio-of-sums}" \
         --pct-bias-quantiles "${PCT_BIAS_QUANTILES:-0.02,0.5,0.98}" \

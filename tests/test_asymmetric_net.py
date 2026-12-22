@@ -61,6 +61,7 @@ BASE_CFG = dict(
     asym_double_conv=False,
     asym_pad_pow2=False,
     asym_static_features=0,
+    asym_head_features=0,
 )
 
 
@@ -266,3 +267,33 @@ def test_time_pooling_default_string_none_is_off(set_cfg):
     set_cfg(time_pooling="mean")
     with pytest.raises(AssertionError, match="time-pooling"):
         make_model()
+
+
+# ------------------------------------------------- --asym-head-features --
+def _terrain_effect(model, seed):
+    """Change of the raw output when the full-resolution statics change but
+    their pooled versions do not (checkerboard, zero mean per 2x2 block)."""
+    x, m = make_input(batch=1, seed=0)
+    c, _ = make_input(batch=1, seed=seed)
+    x[:, :, N_STATIC:] = c[:, :, N_STATIC:]            # another day, same terrain
+    y, xx = torch.meshgrid(torch.arange(40), torch.arange(40), indexing="ij")
+    x2 = x.clone()
+    x2[:, :, 0] += 1.0 - 2.0 * ((y + xx) % 2)
+    with torch.no_grad():
+        return model(x2, m.clone()) - model(x, m.clone())
+
+
+@pytest.mark.parametrize("features,varies", [(0, False), (16, True)])
+def test_full_res_terrain_effect_depends_on_weather(set_cfg, features, varies):
+    set_cfg(asym_head_features=features)
+    torch.manual_seed(0)
+    model = make_model().train()
+    with torch.no_grad():                              # settle the batch-norm statistics
+        for i in range(60):
+            model(*make_input(batch=4, seed=100 + i))
+    model.eval()
+    d1, d2 = _terrain_effect(model, 1), _terrain_effect(model, 2)
+    scale = d1.abs().max()
+    assert scale > 0                                   # the terrain does act
+    # linear head: float noise (~1e-6); nonlinear head, untrained: ~5e-4
+    assert ((d1 - d2).abs().max() / scale > 5e-5) == varies
