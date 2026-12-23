@@ -12,9 +12,13 @@
 #       cerra_dm_<var>_<reg>_<year>_crai_<nn>.nc
 #
 # Usage:
-#   ./7_evaluate_mpi.sh EXPERIMENT [options]
+#   ./7_evaluate_mpi.sh EVAL_CONFIG [options]
+#   ./7_evaluate_mpi.sh EXPERIMENT  [options]
 #
-#   EXPERIMENT       experiment key of notebooks/cerra_experiment_config.py
+#   EVAL_CONFIG      eval config of the trained run, the same as in step 6
+#                    (input/levante/eval-cnn-cerra-<run>.txt; recommended)
+#   EXPERIMENT       experiment key of notebooks/cerra_experiment_config.py:
+#                    the eval config of its current definition
 #   --var KEY        target variable to evaluate (default: the experiment's
 #                    config-name, i.e. its first target)
 #   --ssp SSP        scenario of the MPI run (default: ssp370)
@@ -36,9 +40,7 @@
 #   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years),
 #                    used as --coarse when the target has a QDM-corrected
 #                    counterpart (<var>_era5 or <var>); otherwise no gap closed
-#   --eval-config F  eval config of the trained run (default: derived from the
-#                    experiment name). Pass the same file as to step 6 when the
-#                    config hash changed: run-name and config-name come from it
+#   --eval-config F  same as giving EVAL_CONFIG as first argument
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/analysis_climate_mpi_<exp>_<years>
 #   --dry-run        print the sbatch command only
 # ============================================================================
@@ -70,11 +72,12 @@ while [ $# -gt 0 ]; do
         --out-dir) OUT_DIR="$2"; shift 2 ;;
         --eval-config) EVAL_CFG_ARG="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '3,/^# =====/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) if [ -z "$EXP_NAME" ]; then EXP_NAME="$1"; shift; else echo "ERROR: unknown argument '$1'" >&2; exit 2; fi ;;
     esac
 done
-[ -n "$EXP_NAME" ] || { echo "ERROR: EXPERIMENT missing" >&2; sed -n '2,40p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+case "$EXP_NAME" in *.txt) EVAL_CFG_ARG="${EVAL_CFG_ARG:-$EXP_NAME}" ;; esac
+[ -n "$EXP_NAME$EVAL_CFG_ARG" ] || { echo "ERROR: EVAL_CONFIG (or EXPERIMENT) missing" >&2; sed -n '3,/^# =====/p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 MPIEXP="$([ "$HIST" = 1 ] && echo historical || echo "$SSP")"
 [ -n "$YEARS" ] || YEARS=$([ "$HIST" = 1 ] && echo 1985-2014 || echo 2015-2100)
 if [ -z "$REF_YEARS" ]; then
@@ -87,37 +90,30 @@ if [ -z "$REF_YEARS" ]; then
 fi
 case "$REF" in hyras|cerra) ;; *) echo "ERROR: --ref must be hyras or cerra" >&2; exit 2 ;; esac
 
-# ---- resolve the experiment: region, config-name, run-name, target --------
-RES="$(python3 - "$REPO" "$EXP_NAME" <<'PY'
+# ---- the trained run: region, config-name, run-name, target ----------------
+if [ -z "$EVAL_CFG_ARG" ]; then     # experiment name -> eval config of its current definition
+    EVAL_CFG_ARG="$(python3 - "$REPO" "$EXP_NAME" <<'PY'
 import fnmatch, os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "notebooks"))
 import cerra_experiment_config as cfg
 key = sys.argv[2]
 hits = fnmatch.filter(list(cfg.EXPERIMENTS), key)
 if len(hits) != 1:
-    sys.exit("ERROR: {!r} matches {} experiments".format(key, len(hits)))
-c = cfg.EXPERIMENTS[hits[0]]
-config_name, run_name = cfg.experiment_names(hits[0], c)
-print(cfg.cfg_reg(c), config_name, run_name, cfg.cfg_targets(c, hits[0])[0])
+    sys.exit("ERROR: {!r} matches {} experiments; name exactly one, or pass the eval "
+             "config of the trained run".format(key, len(hits)))
+run = cfg.experiment_names(hits[0], cfg.EXPERIMENTS[hits[0]])[1]
+print(os.path.join(sys.argv[1], "input", "levante", "eval-cnn-cerra-{}.txt".format(run[len("cerra-"):])))
 PY
-)"
-read -r REG CONFIG_NAME RUN_NAME TARGET_KEY <<< "$RES"
-if [ -n "$EVAL_CFG_ARG" ]; then
-    [ -f "$EVAL_CFG_ARG" ] || { echo "ERROR: eval config not found: $EVAL_CFG_ARG" >&2; exit 1; }
-    # names of the trained run (as step 6 --eval-config), not of the current definition
-    v="$(sed -n "s/^--run-name[[:space:]]\+\(\S\+\).*/\1/p" "$EVAL_CFG_ARG" | head -1)"
-    [ -n "$v" ] && RUN_NAME="$v"
-    v="$(sed -n "s/^--config-name[[:space:]]\+\(\S\+\).*/\1/p" "$EVAL_CFG_ARG" | head -1)"
-    [ -n "$v" ] && CONFIG_NAME="$v"
+)" || exit 1
 fi
+RES="$(python3 "$REPO/notebooks/experiment_mpi_inputs.py" --run "$EVAL_CFG_ARG")" || exit 1
+read -r REG CONFIG_NAME RUN_NAME TARGET_KEY EVAL_CFG <<< "$RES"
 VAR="${VAR:-$TARGET_KEY}"
 SHORT="$(python3 "$REPO/climatereconstructionai/variables.py" shorts "$VAR")"
 QDM_DIR="${QDM_DIR:-$WORK/mpige_2deg_qdm_${REG}/years}"
 Y1="${YEARS%-*}"; Y2="${YEARS#*-}"
 OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/analysis_climate_mpi_${MPIEXP}_${YEARS}}"
 TAG="${RUN_NAME#cerra-}"
-EVAL_CFG="${EVAL_CFG_ARG:-$REPO/input/levante/eval-cnn-cerra-${TAG}.txt}"
-[ -f "$EVAL_CFG" ] || { echo "ERROR: eval config not found: $EVAL_CFG" >&2; exit 1; }
 # samples exist only for heads that draw them (--write-sample)
 if [ -z "$NN_SUFFIX" ]; then
     if grep -q '^--write-sample' "$EVAL_CFG"; then NN_SUFFIX=sample; else NN_SUFFIX=output; fi
@@ -172,7 +168,7 @@ CMD=(python3 "$REPO/input/slurm-scripts/4b_climate_evaluation.py"
      --out-dir "$OUT_DIR" --tag "${VAR}_mpi_${MPIEXP}")
 CMDLINE="$(printf '%q ' "${CMD[@]}")"
 
-echo "7_evaluate_mpi: $EXP_NAME   mpi run: ${RUN_NAME}-mpi-${MPIEXP}-<member>"
+echo "7_evaluate_mpi: $(basename "$EVAL_CFG")   mpi run: ${RUN_NAME}-mpi-${MPIEXP}-<member>"
 echo "  var        : $VAR (file name $SHORT)   ref: $REF ($REF_VAR, years $REF_YEARS)"
 echo "  nn         : $NN_PAT"
 echo "  coarse     : $COARSE_PAT"

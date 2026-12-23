@@ -27,10 +27,16 @@ Only native-input experiments (input_grid="native", predictors on their 2 deg
 grid) are supported: the QDM files are 2 deg, exactly what those models read.
 
 Usage:
-  python3 input/slurm-scripts/6_apply_mpi_qdm.py EXPERIMENT [options]
+  python3 input/slurm-scripts/6_apply_mpi_qdm.py EVAL_CONFIG [options]
+  python3 input/slurm-scripts/6_apply_mpi_qdm.py EXPERIMENT  [options]
 
+  EVAL_CONFIG     eval config of the trained run,
+                  input/levante/eval-cnn-cerra-<run>.txt (recommended). Model,
+                  predictors, box and names all come from this file, so later
+                  changes of cerra_experiment_config.py do not matter
   EXPERIMENT      experiment key of notebooks/cerra_experiment_config.py
-                  (wildcards allowed if all matches share one box)
+                  (exactly one match): the eval config is the one of its
+                  current definition
   --ssp SSP       scenario experiment of the MPI files (default: ssp370)
   --historical    use the historical run instead of a scenario
                   (default years 1985-2014; scenario default 2015-2100)
@@ -41,18 +47,15 @@ Usage:
   --member-format FMT   printf-style member tag for numeric --members
   --qdm-dir DIR   corrected MPI files (default: $WORK/mpige_2deg_qdm_<reg>,
                   per-region folders as in submit-qdm-mpige.sh --experiment)
-  --eval-config F eval config of the experiment (default: derived from the
-                  experiment name in input/levante/). Use it when the config
-                  hash in the run name changed since training: run-name and
-                  config-name are then taken from this file, so the outputs
-                  sit next to the trained run (pass the same file to step 7)
+  --eval-config F same as giving EVAL_CONFIG as first argument (an EXPERIMENT
+                  next to it is not needed and ignored)
   --dependency JID  sbatch --dependency=afterok:JID (e.g. the QDM apply job)
   --dry-run       print the split commands, configs and sbatch calls only
 
 Example:
-  python3 input/slurm-scripts/6_apply_mpi_qdm.py tp-ger32-startday-hurdle-asym-leads-localnorm-boxland-era5 \
-      --ssp ssp370 --members 1-30 --years 2071-2100 \
-      --dependency 12345678
+  python3 input/slurm-scripts/6_apply_mpi_qdm.py eval-cnn-cerra-<run>.txt --historical --dry-run
+
+All steps with commands: input/slurm-scripts/WORKFLOW_mpi_ge.md
 """
 import argparse
 import fnmatch
@@ -64,8 +67,7 @@ import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "notebooks"))
-import cerra_experiment_config as cfg_mod          # noqa: E402
-from experiment_mpi_inputs import mpi_inputs         # noqa: E402
+import experiment_mpi_inputs as emi                  # noqa: E402
 
 MODEL = "MPI-ESM1-2-LR"          # as in qdm-mpige.sh
 WORK = "/work/uo1075/u244085"
@@ -133,15 +135,22 @@ def var_keys(names):
     return [k for k in out.split(",") if k]
 
 
+def config_inputs(base_cfg):
+    """Dynamic inputs of an eval config (data types minus statics and targets),
+    as folder keys, plus its targets."""
+    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
+    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
+    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
+    inputs = [v for v in vars_[:len(vars_) - n_target] if v not in statics]
+    return inputs, vars_[len(vars_) - n_target:]
+
+
 def build_frame(base_cfg, years, years_dir, input_keys, dry_run):
     """Per-year target and mask files for the eval job (see step 1b).
     Returns (target template, mask template) of the frame directory."""
     reg = get_cfg(base_cfg, "region", "ger")
-    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
-    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
-    targets = vars_[len(vars_) - n_target:]
-    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
-    mask_vars = [v for v in vars_[:len(vars_) - n_target] if v not in statics] + targets
+    inputs, targets = config_inputs(base_cfg)
+    mask_vars = inputs + targets
     missing_in = sorted(set(input_keys) - set(mask_vars))
     if missing_in:
         raise ValueError("QDM inputs not among the eval config's data types: {}".format(
@@ -191,10 +200,26 @@ def replace_line(text, flag, value):
     return pat.sub("--{} {}".format(flag, value), text, count=1)
 
 
+def config_of_experiment(name):
+    """Eval config path of the current definition of one experiment."""
+    import cerra_experiment_config as cfg_mod
+    hits = fnmatch.filter(list(cfg_mod.EXPERIMENTS), name)
+    if len(hits) != 1:
+        raise ValueError("{!r} matches {} experiments ({}); name exactly one, or pass the "
+                         "eval config of the trained run".format(name, len(hits), ", ".join(hits)))
+    run_name = cfg_mod.experiment_names(hits[0], cfg_mod.EXPERIMENTS[hits[0]])[1]
+    path = os.path.join(LEVANTE, "eval-cnn-cerra-{}.txt".format(run_name[len("cerra-"):]))
+    if not os.path.isfile(path):
+        raise ValueError("eval config not found: {}\nThe definition of {} changed since training, "
+                         "or its config files were never written. Pass the eval config of the "
+                         "trained run instead of the experiment name.".format(path, hits[0]))
+    return path
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("experiment")
+    p.add_argument("experiment", nargs="?", metavar="EVAL_CONFIG|EXPERIMENT")
     p.add_argument("--ssp", default="ssp370")
     p.add_argument("--historical", action="store_true",
                    help="use the historical MPI run (default years 1985-2014)")
@@ -208,41 +233,36 @@ def main():
     a = p.parse_args()
 
     exp = "historical" if a.historical else a.ssp
-    region, keys = mpi_inputs([a.experiment])
-    hits = fnmatch.filter(list(cfg_mod.EXPERIMENTS), a.experiment)
-    if len(hits) != 1:
-        sys.exit("ERROR: {!r} matches {} experiments ({}); name exactly one -- the eval "
-                 "config is per experiment".format(a.experiment, len(hits), ", ".join(hits)))
-    key = hits[0]
-    ecfg = cfg_mod.EXPERIMENTS[key]
-    if not cfg_mod.is_native(ecfg):
-        sys.exit("ERROR: {} is not a native-input experiment; the QDM files are 2 deg, "
-                 "only input_grid=\"native\" models read them directly".format(key))
-    config_name, run_name = cfg_mod.experiment_names(key, ecfg)
-    tag = run_name[len("cerra-"):]
+    try:
+        if a.eval_config:
+            source = a.eval_config
+        elif a.experiment is None:
+            p.error("give the eval config of the trained run (or an experiment name)")
+        elif emi.is_config(a.experiment):
+            source = a.experiment
+        else:
+            source = config_of_experiment(a.experiment)
+        run = emi.read_eval_config(source)
+    except ValueError as err:
+        sys.exit("ERROR: {}".format(err))
+    # everything about the trained model comes from its eval config
+    eval_config, base_cfg = run["path"], run["text"]
+    region, keys = run["region"], run["inputs"]
+    config_name, run_name = run["config_name"], run["run_name"]
+    tag = run_name[len("cerra-"):] if run_name.startswith("cerra-") else run_name
 
     qdm_dir = a.qdm_dir or os.path.join(WORK, "mpige_2deg_qdm_{}".format(region))
     years_dir = os.path.join(qdm_dir, "years")
     years = parse_years(a.years) if a.years else \
         (list(range(1985, 2015)) if a.historical else list(range(2015, 2101)))
+
     members = parse_members(a.members, a.member_format) or find_members(qdm_dir, keys, exp, MODEL)
     if not members:
         sys.exit("ERROR: no member files found under {}/<key>/{}_day_{}_{}_*".format(
             qdm_dir, "<key>", MODEL, exp))
 
-    eval_config = a.eval_config or os.path.join(LEVANTE, "eval-cnn-cerra-{}.txt".format(tag))
-    if not os.path.isfile(eval_config):
-        sys.exit("ERROR: eval config not found: {}\n(run notebooks/cerra_experiment_config.py "
-                 "{} first)".format(eval_config, key))
-    with open(eval_config) as fh:
-        base_cfg = fh.read()
-    if a.eval_config:
-        # names of the trained run, not of the current experiment definition
-        run_name = get_cfg(base_cfg, "run-name", run_name)
-        config_name = get_cfg(base_cfg, "config-name", config_name)
-        tag = run_name[len("cerra-"):] if run_name.startswith("cerra-") else run_name
-
-    print("experiment : {} (target {}, box {})".format(key, config_name, region))
+    print("trained run: {} (target {}, box {})".format(run_name, config_name, region))
+    print("inputs     : {}".format(", ".join(keys)))
     print("mpi run    : {}   years {}-{}".format(exp, years[0], years[-1]))
     print("qdm dir    : {}".format(qdm_dir))
     print("members    : {}".format(", ".join(members)))
@@ -306,7 +326,9 @@ def main():
         print("\nDRY RUN -- nothing split, written or submitted")
     else:
         print("\nsubmitted {} inference job(s); evaluate them with "
-              "7_evaluate_mpi.sh {} --ssp {}".format(len(job_ids), key, exp))
+              "7_evaluate_mpi.sh {} {}".format(
+                  len(job_ids), os.path.basename(eval_config),
+                  "--historical" if a.historical else "--ssp {} --ref-years Y1-Y2".format(exp)))
 
 
 if __name__ == "__main__":
