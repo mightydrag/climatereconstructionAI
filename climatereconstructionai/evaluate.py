@@ -221,18 +221,12 @@ def evaluate(arg_file=None, prog_func=None):
                 torch.cuda.empty_cache()
             model.eval()
             batch_size = eval_batch_size(model.parameters(), n_samples, image_sizes)
-            # --eval-batch-mode: file = whole test file in one batch (single
-            # forward pass); daily = day-by-day batches; auto = daily for
-            # precipitation targets (large experiments like tp), file else
+            # --eval-batch-mode: file = whole test file in one batch, in smaller
+            # blocks when it does not fit into the GPU memory (forward_in_blocks);
+            # daily = day by day; auto = file unless --partitions / --maxmem is set
             mode = getattr(cfg, "eval_batch_mode", "auto")
-            if mode == "auto":
-                n_tgt = getattr(cfg, "n_target_data", 0) or 0
-                targets = cfg.data_types[-n_tgt:] if n_tgt > 0 else cfg.data_types
-                precip = {"tp", "pr", "precip", "precipitation", "rr",
-                          "tot_prec", "total_precipitation"}
-                # also derived names such as tp_startday
-                mode = "daily" if any(str(t).lower().split("_")[0] in precip or str(t).lower() in precip
-                                      for t in targets) else "file"
+            if mode == "auto" and cfg.maxmem is None and cfg.partitions <= 1:
+                mode = "file"
             if mode == "file":
                 batch_size = len(dataset_val)
                 print(f"eval-batch-mode=file: whole test file in one batch "

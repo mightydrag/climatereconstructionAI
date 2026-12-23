@@ -315,6 +315,48 @@ def eval_batch_size(parameters, n_samples, image_sizes):
     return 1
 
 
+def _too_large_for_gpu(err):
+    """True for errors that a smaller batch avoids: GPU memory, or a layer whose
+    tensor would have more than INT_MAX elements."""
+    text = str(err)
+    return isinstance(err, torch.cuda.OutOfMemoryError) or "INT_MAX" in text \
+        or "out of memory" in text
+
+
+def forward_in_blocks(model, image, mask, device):
+    """Forward pass of one batch (e.g. a whole year), result on the CPU.
+
+    The whole batch is tried first; when it does not fit into the GPU memory the
+    block size is halved (year, half year, quarter, ...) until it does. The size
+    that fits is kept for the rest of the batch. Samples are independent, so the
+    result does not depend on the block size. A single sample that does not fit
+    is left to the time split of _model_forward.
+    """
+    n = image.shape[0]
+    size, start, outputs = n, 0, []
+    while start < n:
+        block = slice(start, start + size)
+        try:
+            forward = _model_forward if size == 1 else (lambda m, x, y: m(x, y))
+            outputs.append(forward(model, image[block].to(device),
+                                   mask[block].to(device)).to(torch.device("cpu")))
+        except RuntimeError as err:
+            if size == 1 or not _too_large_for_gpu(err):
+                raise
+        else:
+            start += size
+            continue
+        # outside of the except block: the traceback would keep the tensors alive
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        print("{} time steps at once do not fit into the GPU memory, trying {}".format(
+            size, (size + 1) // 2), flush=True)
+        size = (size + 1) // 2
+    if n > 1:
+        print("{} time steps processed in blocks of {}".format(n, size), flush=True)
+    return torch.cat(outputs, dim=0)
+
+
 def _model_forward(model, image, mask):
     """Forward pass that splits the time axis on CUDA OOM.
 
@@ -368,13 +410,10 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
             writer.add_graph(model, [data_dict["image"], data_dict["mask"]])
             writer.close()
 
-        # get results from trained network (time-chunked on CUDA OOM, see
-        # _model_forward; batch size is already minimal at eval time)
+        # get results from trained network (smaller blocks on CUDA OOM)
         with torch.no_grad():
-            data_dict["output"] = _model_forward(
-                model,
-                data_dict["image"].to(cfg.device),
-                data_dict["mask"].to(cfg.device),
+            data_dict["output"] = forward_in_blocks(
+                model, data_dict["image"], data_dict["mask"], cfg.device
             )
 
         # Choose time step, if lstm applied?
