@@ -16,11 +16,16 @@ with it, one inference job per MPI-GE member:
      changed (cdo setyear) -- scenario years have no CERRA targets or input
      masks. The targets only give the output grid and time axis; the "gt"
      the eval job writes for such years is a placeholder, not an observation;
+     The file names come from the run's eval_files.json (written by
+     cerra_experiment_config.py), which has the real name of every file
+     (ERA5 masks are era5_dm_..., CERRA ones cerra_dm_...); the file
+     templates of the eval config are only the fallback;
   2. write a per-member eval config next to the experiment's own
      input/levante/eval-cnn-cerra-<tag>.txt: same model, masks, targets and
      steady masks, but --run-name <run>-mpi-<exp>-<member> (so each member's
      output lands in its own evaluations/<config>/<run>-mpi-.../ directory)
-     and --data-file-template pointing at the per-year QDM files;
+     and --data-file-template pointing at the per-year QDM files, plus an
+     eval_files.json with the exact files of every year in that directory;
   3. submit one slurm-eval-crai.sh job per member (or print them, --dry-run).
 
 Only native-input experiments (input_grid="native", predictors on their 2 deg
@@ -50,7 +55,11 @@ Usage:
   --eval-config F same as giving EVAL_CONFIG as first argument (an EXPERIMENT
                   next to it is not needed and ignored)
   --dependency JID  sbatch --dependency=afterok:JID (e.g. the QDM apply job)
+  --jobs N        parallel cdo processes (default: the CPUs of the Slurm job, else 4)
   --dry-run       print the split commands, configs and sbatch calls only
+
+Needs cdo and the crai environment: 6_srun_apply_mpi.sh loads both and runs this
+script on a compute node (same arguments).
 
 Example:
   python3 input/slurm-scripts/6_apply_mpi_qdm.py eval-cnn-cerra-<run>.txt --historical --dry-run
@@ -60,10 +69,14 @@ All steps with commands: input/slurm-scripts/WORKFLOW_mpi_ge.md
 import argparse
 import fnmatch
 import glob
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "notebooks"))
@@ -135,62 +148,200 @@ def var_keys(names):
     return [k for k in out.split(",") if k]
 
 
-def config_inputs(base_cfg):
-    """Dynamic inputs of an eval config (data types minus statics and targets),
-    as folder keys, plus its targets."""
-    vars_ = var_keys(get_cfg(base_cfg, "data-types"))
-    n_target = int(get_cfg(base_cfg, "n-target-data", "1"))
-    statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
-    inputs = [v for v in vars_[:len(vars_) - n_target] if v not in statics]
-    return inputs, vars_[len(vars_) - n_target:]
+def run_cdo(args):
+    """Run cdo without LD_LIBRARY_PATH: cdo is a spack binary and fails to start
+    with the conda lib dir on it (see qdm-mpige.sh). Shows cdo's own message."""
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    res = subprocess.run(["cdo", "-s"] + args, cwd=REPO, env=env,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError("cdo failed: cdo -s {}\n{}".format(
+            " ".join(args), (res.stderr or res.stdout).strip()))
 
 
-def build_frame(base_cfg, years, years_dir, input_keys, dry_run):
-    """Per-year target and mask files for the eval job (see step 1b).
-    Returns (target template, mask template) of the frame directory."""
-    reg = get_cfg(base_cfg, "region", "ger")
-    inputs, targets = config_inputs(base_cfg)
-    mask_vars = inputs + targets
-    missing_in = sorted(set(input_keys) - set(mask_vars))
+def set_year(ref, dst, year):
+    """Copy of ref with the year changed; dst only appears once it is complete."""
+    tmp = dst + ".tmp"
+    run_cdo(["setyear,{}".format(year), ref, tmp])
+    os.replace(tmp, dst)
+
+
+def split_years(src, prefix):
+    """<prefix><year>.nc for every year of src, without 29 February."""
+    folder, name = os.path.split(prefix)
+    os.makedirs(folder, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".split_", dir=folder)
+    try:
+        run_cdo(["splityear", "-del29feb", src, os.path.join(tmp, name)])
+        for f in os.listdir(tmp):
+            os.replace(os.path.join(tmp, f), os.path.join(folder, f))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_parallel(func, tasks, jobs):
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for fut in [pool.submit(func, *t) for t in tasks]:
+            fut.result()
+
+
+def run_dir(base_cfg, run_name):
+    """Directory of a run as slurm-eval-crai.sh derives it from the config."""
+    return os.path.join(REPO, get_cfg(base_cfg, "evaluation-dirs", "./evaluations/"),
+                        get_cfg(base_cfg, "config-name"), run_name)
+
+
+def with_year(path, old, new):
+    """path with the year in the file name changed; None if it has no such year."""
+    folder, name = os.path.split(path)
+    name, n = re.subn(r"(?<!\d){}(?!\d)".format(old), str(new), name)
+    return os.path.join(folder, name) if n else None
+
+
+class RunFiles:
+    """Files of the trained run: eval_files.json, else the config's templates."""
+
+    def __init__(self, base_cfg, eval_config):
+        self.cfg = base_cfg
+        self.reg = get_cfg(base_cfg, "region", "ger")
+        self.keys = var_keys(get_cfg(base_cfg, "data-types"))
+        self.n_in = len(self.keys) - int(get_cfg(base_cfg, "n-target-data", "1"))
+        self.statics = set(var_keys(get_cfg(base_cfg, "static-vars", "")))
+        self.list_path, self.lists = None, {}
+        for path in (os.path.join(run_dir(base_cfg, get_cfg(base_cfg, "run-name")), "eval_files.json"),
+                     os.path.join(os.path.dirname(eval_config), "eval_files.json"),
+                     eval_config[:-len(".txt")] + ".files.json"):
+            if os.path.isfile(path):
+                with open(path) as fh:
+                    lists = json.load(fh)
+                if lists and all(len(e["data"]) == len(e["masks"]) == len(self.keys)
+                                 for e in lists.values()):
+                    self.list_path, self.lists = path, lists
+                    break
+        self.first = min(self.lists) if self.lists else None      # a test year
+
+    def candidates(self, kind, i, year):
+        """Possible files of channel i (kind: data / masks) in a year."""
+        key, static = self.keys[i], self.keys[i] in self.statics
+        out = []
+        if str(year) in self.lists:
+            out.append(self.lists[str(year)][kind][i])
+        elif self.first:
+            path = self.lists[self.first][kind][i]
+            out.append(path if static else with_year(path, self.first, year))
+        if kind == "masks":
+            flag = "static-mask-template" if static else "mask-file-template"
+        else:
+            flag = ("static-file-template" if static else
+                    "data-file-template" if i < self.n_in else "target-file-template")
+        tpl = get_cfg(self.cfg, flag, " ").strip()
+        if tpl:
+            path = subst(tpl, "" if static else year, key, self.reg)
+            out.append(path)
+            if kind == "masks" and not static and i < self.n_in:      # ERA5 inputs
+                folder, name = os.path.split(path)
+                out.append(os.path.join(folder, name.replace("cerra_dm_", "era5_dm_", 1)))
+            elif kind == "masks" and not static:                      # target grid
+                res = re.search(r"_[^_]*deg\.nc$", get_cfg(self.cfg, "target-file-template"))
+                if res:
+                    out.append(re.sub(r"_[^_]*deg\.nc$", res.group(0), path))
+        return [p for p in dict.fromkeys(out) if p]
+
+    def find(self, kind, i, year):
+        return next((p for p in self.candidates(kind, i, year) if os.path.isfile(p)), None)
+
+    def steady_masks(self):
+        if self.first:
+            return self.lists[self.first]["steady_masks"]
+        tpl = get_cfg(self.cfg, "steady-mask-file")
+        return [subst(tpl, "", k, self.reg) for k in self.keys[self.n_in:]]
+
+
+def build_frame(files, years, years_dir, input_keys, dry_run, jobs=4):
+    """Static, target and mask files of every year for the eval job (step 1b).
+    Returns {year: {data, masks, targets, steady_masks}} in --data-types order,
+    with None in place of the MPI inputs."""
+    missing_in = sorted(set(input_keys) - set(files.keys))
     if missing_in:
         raise ValueError("QDM inputs not among the eval config's data types: {}".format(
             ", ".join(missing_in)))
     frame = os.path.join(years_dir, "_frame")
-    out_tpl = {"target": os.path.join(frame, "target", "{var}", "{var}_{reg}_{year}.nc"),
-               "mask": os.path.join(frame, "mask", "{var}", "{var}_{reg}_{year}_mask.nc")}
-    src_tpl = {"target": get_cfg(base_cfg, "target-file-template"),
-               "mask": get_cfg(base_cfg, "mask-file-template")}
-    # reference years: the experiment's test period first, then the CERRA years
-    ref_years = list(range(int(get_cfg(base_cfg, "start-year")),
-                           int(get_cfg(base_cfg, "end-year")) + 1)) + list(range(1985, 2026))
-    n_link = n_copy = 0
-    for kind, names in (("target", targets), ("mask", mask_vars)):
-        for v in names:
-            ref = next((subst(src_tpl[kind], y, v, reg) for y in ref_years
-                        if os.path.isfile(subst(src_tpl[kind], y, v, reg))), None)
+    dst_tpl = {"data": os.path.join(frame, "target", "{var}", "{var}_{reg}_{year}.nc"),
+               "masks": os.path.join(frame, "mask", "{var}", "{var}_{reg}_{year}_mask.nc")}
+    # reference for years without files: the run's test period first, then the
+    # CERRA years; years of 365 days before leap years
+    y1, y2 = int(get_cfg(files.cfg, "start-year")), int(get_cfg(files.cfg, "end-year"))
+    ref_years = sorted(range(y1, y2 + 1), key=lambda y: y % 4 == 0) + list(range(1985, 2026))
+    out = {y: {"data": [], "masks": [], "targets": [], "steady_masks": files.steady_masks()}
+           for y in years}
+    problems, links, copies = [], [], []
+
+    def add(kind, i):
+        key = files.keys[i]
+        if key in files.statics:
+            path = files.find(kind, i, ref_years[0])
+            if path is None:
+                problems.append((kind, key, files.candidates(kind, i, ref_years[0])))
             for y in years:
-                dst = subst(out_tpl[kind], y, v, reg)
-                if os.path.lexists(dst):
-                    continue
-                real = subst(src_tpl[kind], y, v, reg)
-                if os.path.isfile(real):
-                    n_link += 1
-                    if not dry_run:
-                        os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        os.symlink(real, dst)
-                    continue
-                if ref is None:
-                    raise ValueError("no {} file of {} for any reference year: {}".format(
-                        kind, v, src_tpl[kind]))
-                n_copy += 1
-                if not dry_run:
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    subprocess.run(["cdo", "-s", "setyear,{}".format(y), ref, dst],
-                                   check=True, cwd=REPO)
-    print("frame      : {} ({} link(s), {} placeholder(s) via cdo setyear)".format(
-        frame, n_link, n_copy))
-    # {var}, {year}, {reg} stay in the templates: slurm-eval-crai.sh fills them
-    return out_tpl["target"], out_tpl["mask"]
+                out[y][kind].append(path)
+            return
+        ref = next((p for p in (files.find(kind, i, y) for y in ref_years) if p), None)
+        if ref is None:
+            problems.append((kind, key, files.candidates(kind, i, ref_years[0])))
+        for y in years:
+            dst = subst(dst_tpl[kind], y, key, files.reg)
+            out[y][kind].append(dst)
+            if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                continue
+            real = files.find(kind, i, y)
+            if real:
+                links.append((real, dst))
+            elif ref:
+                copies.append((ref, dst, y))
+
+    for i, key in enumerate(files.keys):
+        if i < files.n_in and key not in files.statics:
+            for y in years:
+                out[y]["data"].append(None)          # the MPI file, per member
+        else:
+            add("data", i)
+        add("masks", i)
+    problems += [("steady mask", files.keys[files.n_in + j], [p])
+                 for j, p in enumerate(files.steady_masks()) if not os.path.isfile(p)]
+    if problems:
+        raise ValueError("files of the trained run not found:\n" + "\n".join(
+            "  {:11s} {}: {}".format(kind, key, "  or  ".join(tried))
+            for kind, key, tried in problems)
+            + "\n(masks: notebooks/2a_grid_change_cerra_ger.py <experiment> --mode masks)")
+    for y in years:
+        out[y]["targets"] = out[y]["data"][files.n_in:]
+    if not dry_run:
+        for path in {os.path.dirname(t[1]) for t in links + copies}:
+            os.makedirs(path, exist_ok=True)
+        for real, dst in links:
+            if os.path.lexists(dst):
+                os.remove(dst)                       # broken link or empty file
+            os.symlink(os.path.abspath(real), dst)
+        run_parallel(set_year, copies, jobs)
+    print("frame      : {} ({} new link(s), {} new placeholder(s) via cdo setyear)".format(
+        frame, len(links), len(copies)))
+    return out
+
+
+def write_member_list(path, frame, mpi_files):
+    """eval_files.json of one member: the frame with its MPI files filled in.
+    Years already listed (an earlier call with other --years) are kept."""
+    lists = {}
+    if os.path.isfile(path):
+        with open(path) as fh:
+            lists = json.load(fh)
+    for y, entry in frame.items():
+        mpi = iter(mpi_files[y])
+        data = [next(mpi) if p is None else p for p in entry["data"]]
+        lists[str(y)] = dict(entry, data=data)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump(lists, fh, indent=2)
 
 
 def replace_line(text, flag, value):
@@ -229,6 +380,7 @@ def main():
     p.add_argument("--qdm-dir", default=None)
     p.add_argument("--eval-config", default=None)
     p.add_argument("--dependency", default=None, help="afterok job id")
+    p.add_argument("--jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK") or 4))
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
 
@@ -268,11 +420,27 @@ def main():
     print("members    : {}".format(", ".join(members)))
     print("eval config: {}".format(eval_config))
 
-    target_tpl, mask_tpl = build_frame(base_cfg, years, years_dir, keys, a.dry_run)
+    if not a.dry_run and shutil.which("cdo") is None:
+        sys.exit("ERROR: cdo not found -- module load cdo, or use 6_srun_apply_mpi.sh")
+    files = RunFiles(base_cfg, eval_config)
+    print("file names : {}".format(files.list_path or "templates of the eval config "
+                                   "(no eval_files.json of the run)"))
+    try:
+        frame = build_frame(files, years, years_dir, keys, a.dry_run, a.jobs)
+    except (ValueError, RuntimeError) as err:
+        sys.exit("ERROR: {}".format(err))
+
+    # MPI inputs in --data-types order (a variable may be listed twice)
+    mpi_order = [k for k in files.keys[:files.n_in] if k not in files.statics]
+    # inside a Slurm job (6_srun_apply_mpi.sh) its SLURM_* settings must not
+    # reach the inference jobs
+    sbatch_env = {k: v for k, v in os.environ.items()
+                  if not k.startswith("SLURM_") or k == "SLURM_CONF"}
 
     job_ids = []
     for member in members:
         # ---- 1. per-year split of the corrected files ----------------------
+        splits, prefixes = [], {}
         for k in keys:
             srcs = glob.glob(os.path.join(
                 qdm_dir, k, "{}_day_{}_{}_{}_*_qdm.nc".format(k, MODEL, exp, member)))
@@ -282,22 +450,28 @@ def main():
             out_key_dir = os.path.join(years_dir, k)
             prefix = os.path.join(out_key_dir,
                                   "{}_day_{}_{}_{}_qdm_".format(k, MODEL, exp, member))
+            prefixes[k] = prefix
             missing = [y for y in years if not os.path.isfile("{}{}.nc".format(prefix, y))]
             if missing:
-                cmd = ["cdo", "-s", "splityear", "-del29feb", srcs[0], prefix]
                 print("split {} -> {}<year>.nc ({} year(s) missing)".format(srcs[0], prefix,
                                                                               len(missing)))
-                if not a.dry_run:
-                    os.makedirs(out_key_dir, exist_ok=True)
-                    subprocess.run(cmd, check=True, cwd=REPO)
+                splits.append((srcs[0], prefix))
+        if not a.dry_run:
+            try:
+                run_parallel(split_years, splits, a.jobs)
+            except RuntimeError as err:
+                sys.exit("ERROR: {}".format(err))
+            gone = [f for f in ("{}{}.nc".format(prefixes[k], y) for k in keys for y in years)
+                    if not os.path.isfile(f)]
+            if gone:
+                sys.exit("ERROR: {} yearly file(s) missing after the split, e.g. {} -- are all "
+                         "--years in the corrected files?".format(len(gone), gone[0]))
 
         # ---- 2. per-member eval config -------------------------------------
         data_tpl = os.path.join(years_dir, "{var}",
                                 "{{var}}_day_{}_{}_{}_qdm_{{year}}.nc".format(MODEL, exp, member))
         cfg = replace_line(base_cfg, "run-name", "{}-mpi-{}-{}".format(run_name, exp, member))
         cfg = replace_line(cfg, "data-file-template", data_tpl)
-        cfg = replace_line(cfg, "target-file-template", target_tpl)
-        cfg = replace_line(cfg, "mask-file-template", mask_tpl)
         cfg = replace_line(cfg, "start-year", str(years[0]))
         cfg = replace_line(cfg, "end-year", str(years[-1]))
         out_name = "eval-cnn-cerra-{}-mpi-{}-{}.txt".format(tag, exp, member)
@@ -306,6 +480,10 @@ def main():
         if not a.dry_run:
             with open(out_path, "w") as fh:
                 fh.write(cfg)
+            write_member_list(
+                os.path.join(run_dir(base_cfg, "{}-mpi-{}-{}".format(run_name, exp, member)),
+                             "eval_files.json"),
+                frame, {y: ["{}{}.nc".format(prefixes[k], y) for k in mpi_order] for y in years})
 
         # ---- 3. submit one inference job per member -------------------------
         cmd = ["sbatch", "-J", "crai-eval-{}".format(out_name[:-4]),
@@ -317,7 +495,7 @@ def main():
         print("submit     : " + " ".join(cmd))
         if not a.dry_run:
             os.makedirs(os.path.join(REPO, "eval_slurm_output"), exist_ok=True)
-            jid = subprocess.run(cmd, check=True, cwd=REPO,
+            jid = subprocess.run(cmd, check=True, cwd=REPO, env=sbatch_env,
                                  capture_output=True, text=True).stdout.strip()
             job_ids.append(jid)
             print("  job id   : {}".format(jid))
