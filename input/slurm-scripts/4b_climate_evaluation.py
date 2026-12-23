@@ -18,7 +18,7 @@ Per-cell metrics (VALUE codes in brackets; all valid for unpaired series):
     interannual standard deviation of the seasonal means;
     ANN only: amplitude (max - min) and phase (day of the year of the maximum)
     of the 31-day smoothed mean annual cycle [AC amplitude / phase].
-  precipitation (--precip, auto for tp/pr)
+  precipitation (--precip, auto for tp/pr/tp_startday)
     wet-day frequency [R01], wet-day intensity [SDII], mean seasonal maximum
     [Rx1day], relative annual-cycle amplitude (amplitude / mean) [RAAC];
     ANN: dry/wet spells >= --spell-days (spells per year, days per year, mean
@@ -269,6 +269,28 @@ def annual_cycle(x, dates, window=31):
     return (cs[window:] - cs[:-window]) / window
 
 
+def fast_nanquantile(x, q, chunk=4096):
+    """np.nanquantile(x, q, axis=0). nanquantile loops over the cells in Python;
+    cells without missing days are computed together (same result, much faster)."""
+    q = np.asarray(q, dtype="float64")
+    out = np.full(q.shape + (x.shape[1],), np.nan, dtype="float64")
+    for i in range(0, x.shape[1], chunk):
+        part = x[:, i:i + chunk]
+        ok = np.isfinite(part).all(0) if part.shape[0] else np.zeros(part.shape[1], bool)
+        res = np.full(q.shape + (part.shape[1],), np.nan, dtype="float64")
+        if ok.any():
+            # sorted along contiguous memory, linear interpolation as np.quantile
+            v = np.sort(np.ascontiguousarray(part[:, ok].T), axis=1)
+            pos = q * (v.shape[1] - 1)
+            lo = np.floor(pos).astype(int)
+            hi = np.minimum(lo + 1, v.shape[1] - 1)
+            res[..., ok] = (v[:, lo] * (1 - (pos - lo)) + v[:, hi] * (pos - lo)).T
+        if (~ok).any():
+            res[..., ~ok] = np.nanquantile(part[:, ~ok], q, axis=0)
+        out[..., i:i + chunk] = res
+    return out
+
+
 def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                    temp=None):
     """x (T, N) daily values of the valid cells. Returns {season: {metric:
@@ -293,11 +315,11 @@ def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                 d = xs[:, i:i + 2048] - m["mean"][i:i + 2048]
                 m3[i:i + 2048] = np.nanmean(d.astype("float64") ** 3, axis=0)
             m["skewness"] = m3 / m["std"] ** 3
-            qs = np.nanquantile(xs, quantiles, axis=0)
+            qs = fast_nanquantile(xs, quantiles)
             for q, v in zip(quantiles, qs):
                 m[f"q{q * 100:g}"] = v
-            m["_qlev"] = np.nanquantile(xs, QDIST_LEVELS, axis=0)
-            m["_qks"] = np.nanquantile(xs, KS_LEVELS, axis=0)
+            m["_qlev"] = fast_nanquantile(xs, QDIST_LEVELS)
+            m["_qks"] = fast_nanquantile(xs, KS_LEVELS)
             pairs = consecutive & sel[:-1] & sel[1:]
             m["ac1"] = lag1_autocorr(x, pairs)
             ys = yrs_all[sel]
@@ -321,8 +343,8 @@ def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                     hit = (xs < val) if op == "lt" else (xs > val)
                     m[f"freq_{label}"] = (hit & valid).sum(0) / np.maximum(valid.sum(0), 1)
             if sname == "ANN":
-                m["_p10"] = np.nanquantile(xs, 0.1, axis=0)
-                m["_p90"] = np.nanquantile(xs, 0.9, axis=0)
+                m["_p10"] = fast_nanquantile(xs, 0.1)
+                m["_p90"] = fast_nanquantile(xs, 0.9)
         if ref is not None:
             m["kss"] = ks_from_quantiles(m["_qks"], ref[sname]["_qks"])
             m["quantile_distance"] = np.nanmean(np.abs(m["_qlev"] - ref[sname]["_qlev"]), axis=0)
@@ -533,7 +555,8 @@ def parse_args(argv=None):
     p.add_argument("--out-dir", required=True)
     p.add_argument("--tag", default=None)
     a = p.parse_args(argv)
-    if a.var.lower() in ("tp", "pr", "precip", "precipitation"):
+    # also derived names such as tp_startday
+    if a.var.lower().split("_")[0] in ("tp", "pr", "precip", "precipitation"):
         a.precip = True
     a.tag = a.tag or f"{a.var}_climate"
     return a
