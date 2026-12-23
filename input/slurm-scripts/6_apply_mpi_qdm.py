@@ -59,6 +59,7 @@ Usage:
                   next to it is not needed and ignored)
   --dependency JID  sbatch --dependency=afterok:JID (e.g. the QDM apply job)
   --jobs N        parallel cdo processes (default: the CPUs of the Slurm job, else 4)
+  --overwrite     repeat years that are already finished (default: leave them out)
   --dry-run       print the split commands, configs and sbatch calls only
 
 Needs cdo and the crai environment: 6_srun_apply_mpi.sh loads both and runs this
@@ -419,6 +420,8 @@ def main():
     p.add_argument("--eval-config", default=None)
     p.add_argument("--dependency", default=None, help="afterok job id")
     p.add_argument("--jobs", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK") or 4))
+    p.add_argument("--overwrite", action="store_true",
+                   help="repeat years that are already finished")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
 
@@ -529,7 +532,8 @@ def main():
         # ---- 3. submit one inference job per member -------------------------
         cmd = ["sbatch", "-J", "crai-eval-{}".format(out_name[:-4]),
                "--output=eval_slurm_output/%x.o%j", "--error=eval_slurm_output/%x.e%j",
-               "--export=ALL,CONFIG_FILE={},REPO_DIR={}".format(out_name, REPO)]
+               "--export=ALL,CONFIG_FILE={},REPO_DIR={},SKIP_EXISTING={}".format(
+                   out_name, REPO, 0 if a.overwrite else 1)]
         if a.dependency:
             cmd += ["--dependency=afterok:{}".format(a.dependency)]
         cmd.append(os.path.join(REPO, "input", "slurm-scripts", "slurm-eval-crai.sh"))

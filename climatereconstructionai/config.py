@@ -1388,12 +1388,11 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         "--eval-batch-mode",
         choices=("auto", "daily", "file"),
         default="auto",
-        help="Batching of the infill loop in crai-evaluate: 'daily' processes "
-        "the test file day by day (many small batches, safe for large "
-        "experiments such as precipitation), 'file' loads the whole test "
-        "file into one batch (single forward pass, for smaller variables), "
-        "'auto' (default) = daily when a target is a precipitation variable, "
-        "file otherwise",
+        help="Batching of the infill loop in crai-evaluate: 'file' processes the "
+        "whole test file (one year) at once and halves the block size until it "
+        "fits into the GPU memory, 'daily' goes day by day and writes one "
+        "temporary file per day, 'auto' (default) = file unless --partitions or "
+        "--maxmem is given",
     )
 
     arg_parser.add_argument(

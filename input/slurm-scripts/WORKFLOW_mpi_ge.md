@@ -146,6 +146,11 @@ $S/6_srun_apply_mpi.sh "$CFG" --historical
   jobs (default 2 h).
 - `--members 1-3` limits the members; default: all that have every predictor.
 - Job logs: `eval_slurm_output/` in the repository folder.
+- After a time limit, submit the same command again: finished years are left out.
+  A year is repeated if the model, its input files or the settings have changed, or
+  with `--overwrite`.
+- Each year is processed at once; if it does not fit into the GPU memory, the block
+  is halved until it does (the log says `365 time steps processed in blocks of …`).
 - Output: `evaluations/tp_startday/<run-name>/mpi-historical/<member>/data/`, inside the
   evaluation folder of the trained run
 

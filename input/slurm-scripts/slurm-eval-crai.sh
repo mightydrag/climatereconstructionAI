@@ -111,7 +111,11 @@ if [ -f "$FILE_LIST" ]; then echo "file list   : $FILE_LIST"
 else echo "file list   : none (file templates of the config)"; fi
 echo "=============================================="
 
-processed=0; failed=0; skipped=0
+# SKIP_EXISTING=1 (set by 6_apply_mpi_qdm.py): leave out years that are already
+# finished with the same model, inputs and settings (see eval_year_state.py)
+YEAR_STATE="$REPO_DIR/input/slurm-scripts/eval_year_state.py"
+
+processed=0; failed=0; skipped=0; finished=0
 for ((year=START_YEAR; year<=END_YEAR; year++)); do
     DATA_NAMES=""; XRDSS_PATHS=""; MASK_NAMES=""; STEADY_MASK=""; skip=0
     if [ -f "$FILE_LIST" ]; then
@@ -174,6 +178,15 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
         skipped=$((skipped+1)); continue
     fi
 
+    STATE=$(python3 "$YEAR_STATE" state "$CFG" "$MODEL_NAMES" \
+            "$DATA_NAMES,$MASK_NAMES,$STEADY_MASK,$XRDSS_PATHS") || STATE=""
+    if [ "${SKIP_EXISTING:-0}" = 1 ] && [ -n "$STATE" ] \
+            && python3 "$YEAR_STATE" check "$CFG" "$year" "$STATE"; then
+        echo "=== Year $year is already finished (--overwrite to repeat it) ==="
+        finished=$((finished+1)); continue
+    fi
+    python3 "$YEAR_STATE" clear "$CFG" "$year" || true
+
     echo "=== Processing year $year ==="
     if python3 -m climatereconstructionai.evaluate \
         --load-from-file "$CFG" \
@@ -186,6 +199,7 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
     then
         echo "=== Completed year $year ==="
         processed=$((processed+1))
+        [ -z "$STATE" ] || python3 "$YEAR_STATE" mark "$CFG" "$year" "$STATE" || true
     else
         echo "=== FAILED year $year (exit $?) ==="
         failed=$((failed+1))
@@ -193,5 +207,5 @@ for ((year=START_YEAR; year<=END_YEAR; year++)); do
 done
 
 echo "=============================================="
-echo "Done: $processed evaluated, $failed failed, $skipped skipped (years $START_YEAR..$END_YEAR)"
+echo "Done: $processed evaluated, $failed failed, $skipped skipped, $finished already finished (years $START_YEAR..$END_YEAR)"
 [ "$failed" -eq 0 ] || exit 1
