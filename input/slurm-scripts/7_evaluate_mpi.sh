@@ -192,9 +192,11 @@ cat > "$JOB" <<EOF
 #SBATCH --time=04:00:00
 #SBATCH --output=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.out
 #SBATCH --error=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.err
-set -euo pipefail
+# /etc/bashrc and the mamba hooks read unset variables: set -u only afterwards
 source ~/.bashrc || true
+set -eo pipefail
 mamba activate crai
+set -u
 cd "$REPO"
 exec $CMDLINE
 EOF
