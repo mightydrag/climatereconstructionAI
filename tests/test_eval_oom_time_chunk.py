@@ -29,6 +29,9 @@ def _setup_cfg(monkeypatch):
 def test_time_axis_is_split_on_oom(monkeypatch):
     from climatereconstructionai.utils.evaluation import _model_forward
     _setup_cfg(monkeypatch)
+    # n_recurrent_steps is 1 even without a recurrent layer: it must not
+    # block the time split (only recurrent_steps > 0 may)
+    monkeypatch.setattr(cfg, "n_recurrent_steps", 1, raising=False)
     model = _OomAbove(max_t=2)
     image = torch.arange(32, dtype=torch.float32).reshape(1, 8, 1, 2, 2)
     mask = torch.ones_like(image)
