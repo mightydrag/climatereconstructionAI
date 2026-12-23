@@ -19,6 +19,10 @@
 #     --members M      member selection           (default: all)
 #     --vars LIST      PRE_VARS config keys       (default: all of qdm-mpige.sh)
 #     --era5-vars LIST ERA5-trained keys          (default: all, see ERA5_VARS=)
+#     --eval-config F  all MPI inputs of a trained run, from its eval config
+#                          (input/levante/eval-cnn-cerra-<run>.txt); sets the same
+#                          things as --experiment. Recommended once a run is trained:
+#                          the same file then drives steps 6 and 7
 #     --experiment E   all MPI inputs of experiment(s) E of cerra_experiment_config.py
 #                          (comma list / quoted wildcards, one box): sets --reg,
 #                          --era5-vars, no --vars, and per-box folders mpi-ge_<reg>,
@@ -84,7 +88,7 @@ case "$STAGE" in preprocess|fit|apply) ;; *) echo "ERROR: unknown stage '$STAGE'
 SSP="${SSP:-ssp370}"
 CAL="${CAL:-1985-2015}"
 MEMBERS="${MEMBERS:-all}"
-EXPERIMENT=""; explicit=""
+EXPERIMENT=""; EVAL_CONFIG=""; explicit=""
 JOBS="${JOBS:-32}"
 STAGE_ARGS=("${ARGS[@]:1}")
 n=${#STAGE_ARGS[@]}; i=0
@@ -93,7 +97,7 @@ while [ $i -lt $n ]; do
     # skip stray blank args (e.g. a '\ ' line continuation leaves a literal space)
     [ -n "${a//[[:space:]]/}" ] || { i=$((i + 1)); continue; }
     case "$a" in
-        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--reg|--jobs|--grid-from|--trace)
+        --ssp|--cal|--members|--vars|--era5-vars|--experiment|--eval-config|--reg|--jobs|--grid-from|--trace)
             i=$((i + 1)); [ $i -lt $n ] || { echo "ERROR: $a needs a value" >&2; exit 2; }
             case "${STAGE_ARGS[$i]}" in
                 --*) echo "ERROR: $a needs a value, got '${STAGE_ARGS[$i]}'" >&2; exit 2 ;;
@@ -103,6 +107,7 @@ while [ $i -lt $n ]; do
                 --cal)       CAL="${STAGE_ARGS[$i]}" ;;
                 --members)   MEMBERS="${STAGE_ARGS[$i]}" ;;
                 --experiment) EXPERIMENT="${STAGE_ARGS[$i]}" ;;
+                --eval-config) EVAL_CONFIG="${STAGE_ARGS[$i]}" ;;
                 --vars)      explicit+=" $a"; export PRE_VARS="${STAGE_ARGS[$i]}" ;;
                 --era5-vars) explicit+=" $a"; export ERA5_VARS="${STAGE_ARGS[$i]}" ;;
                 --reg)       explicit+=" $a"; REG="${STAGE_ARGS[$i]}" ;;
@@ -115,9 +120,12 @@ while [ $i -lt $n ]; do
     i=$((i + 1))
 done
 
-if [ -n "$EXPERIMENT" ]; then
-    [ -z "$explicit" ] || { echo "ERROR: --experiment sets the variables and region itself; drop$explicit" >&2; exit 2; }
-    resolved="$(python3 "$HERE/../../notebooks/experiment_mpi_inputs.py" "$EXPERIMENT")" || exit 2
+if [ -n "$EXPERIMENT" ] && [ -n "$EVAL_CONFIG" ]; then
+    echo "ERROR: give either --eval-config or --experiment" >&2; exit 2
+fi
+if [ -n "$EXPERIMENT$EVAL_CONFIG" ]; then
+    [ -z "$explicit" ] || { echo "ERROR: --experiment / --eval-config sets the variables and region itself; drop$explicit" >&2; exit 2; }
+    resolved="$(python3 "$HERE/../../notebooks/experiment_mpi_inputs.py" "${EVAL_CONFIG:-$EXPERIMENT}")" || exit 2
     read -r REG ERA5_VARS <<< "$resolved"
     PRE_VARS=""
     # the file names carry no region: one set of folders per box
@@ -125,7 +133,7 @@ if [ -n "$EXPERIMENT" ]; then
     MPI="${MPI:-$W/mpi-ge_$REG}"; QDM="${QDM:-$W/qdm_mpige_$REG}"
     MPI_QDM="${MPI_QDM:-$W/mpige_2deg_qdm_$REG}"
     export PRE_VARS ERA5_VARS MPI QDM MPI_QDM
-    echo "experiment $EXPERIMENT"
+    echo "inputs of ${EVAL_CONFIG:-$EXPERIMENT}"
     echo "  variables: $ERA5_VARS"
     echo "  folders  : $MPI  $QDM  $MPI_QDM"
 fi
