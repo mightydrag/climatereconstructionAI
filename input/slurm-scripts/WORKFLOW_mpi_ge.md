@@ -191,6 +191,8 @@ For another scenario, run step 4 again with `--ssp ssp585` in all three stages.
 | inference stops at the time limit | higher `GPU_TIME` or fewer `--years` |
 | `files of the trained run not found` | masks or targets are missing; the message lists the files (step 1, masks) |
 | `cdo failed` | cdo's own message follows; use the wrapper, which loads the right environment |
+| `no trained model 'best' in …` | training of this run is not finished or is in another repository copy (step 2) |
+| `FileNotFoundError: …-mpi-<experiment>-<member>/ckpt` | member config from an older version; update the repository and repeat step 5 |
 | results unchanged after repeating step 4 | step 5 reuses its yearly files; delete `/work/uo1075/u244085/mpige_2deg_qdm_ger32/years/` first |
 | scores differ between steps for no reason | different checkpoints; compare `Using model:` in the logs |
 

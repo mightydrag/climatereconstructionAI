@@ -815,9 +815,12 @@ local monthly climatologies; DetUNet: grid-point z-scores).
 - The statistics come from the training split only (after QDM and the
   precipitation transform), are stored in the checkpoint
   (`train_stats["local"]`) and always reused for validation and evaluation,
-  also without `--use-train-stats`. A future climate (MPI-GE) therefore reaches
-  the network as an anomaly against the CERRA training climate instead of
-  being re-centred away. `monthly` needs a decodable time axis.
+  also without `--use-train-stats`. `monthly` needs a decodable time axis.
+- The global z-score that follows is different: without `--use-train-stats` it
+  uses the mean / std of the evaluated file, which re-centres every year and
+  removes the climate change signal again. With it, a future climate (MPI-GE)
+  reaches the network as an anomaly against the training climate. Step 6
+  (`6_apply_mpi_qdm.py`) sets the option for all member runs.
 
 Generator examples: `vpd-ger-daily-joint-upper-atmo-localnorm` (the existing
 VPD run with `local_norm="monthly"`) and `tp-ger-daily-hurdle-asym-localnorm`.
