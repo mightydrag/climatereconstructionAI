@@ -643,10 +643,6 @@ def create_outputs(
         data_type = cfg.data_types[i_data]
 
         for cname in cnames:
-            print("Cname", cname)
-
-            print(data_dict[cname].shape)
-
             rootname = "{}_{}".format(eval_path[j], cname)
             if rootname not in output_names:
                 output_names[rootname] = {}

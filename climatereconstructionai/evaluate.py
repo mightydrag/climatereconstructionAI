@@ -154,7 +154,6 @@ def evaluate(arg_file=None, prog_func=None):
         if cfg.conv_factor is None:
             cfg.conv_factor = max(image_sizes[0])
 
-        print(cfg.n_channel_steps)
         # the first --n-highres-inputs entries form the primary stream (level 0),
         # the remaining inputs the fusion stream (possibly on a coarser grid)
         n_highres = n_highres_inputs()
