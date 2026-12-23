@@ -204,7 +204,9 @@ def eval_args(parser, arg_file=None, prog_func=None):
     global model_dir
 
     evaluation_dirs[0] = os.path.join(evaluation_dirs[0], config_name, run_name)
-    model_dir = f"{model_dir}/{config_name}/{run_name}/ckpt"  # this needs to commented out to make the demo work
+    # --model-run-name: the trained run, when the outputs go to another run name
+    model_run = getattr(args, "model_run_name", None) or run_name
+    model_dir = f"{model_dir}/{config_name}/{model_run}/ckpt"  # this needs to commented out to make the demo work
 
     if not os.path.exists(evaluation_dirs[0]):
         os.makedirs(evaluation_dirs[0])
@@ -1343,6 +1345,13 @@ def set_evaluate_args(arg_file=None, prog_func=None):
         type=str,
         default="snapshots/ckpt/",
         help="Directory of the trained models",
+    )
+    arg_parser.add_argument(
+        "--model-run-name",
+        type=str,
+        default=None,
+        help="Run name of the trained model, if it differs from --run-name (e.g. one "
+             "output directory per MPI-GE member, all using the same model)",
     )
     arg_parser.add_argument(
         "--model-names", type=str_list, default="1000000.pth", help="Model names"

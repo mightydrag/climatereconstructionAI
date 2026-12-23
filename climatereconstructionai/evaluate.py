@@ -220,7 +220,7 @@ def evaluate(arg_file=None, prog_func=None):
             if "cuda" in str(cfg.device):
                 torch.cuda.empty_cache()
             model.eval()
-            batch_size = get_batch_size(model.parameters(), n_samples, image_sizes)
+            batch_size = eval_batch_size(model.parameters(), n_samples, image_sizes)
             # --eval-batch-mode: file = whole test file in one batch (single
             # forward pass); daily = day-by-day batches; auto = daily for
             # precipitation targets (large experiments like tp), file else
@@ -230,7 +230,9 @@ def evaluate(arg_file=None, prog_func=None):
                 targets = cfg.data_types[-n_tgt:] if n_tgt > 0 else cfg.data_types
                 precip = {"tp", "pr", "precip", "precipitation", "rr",
                           "tot_prec", "total_precipitation"}
-                mode = "daily" if any(str(t).lower() in precip for t in targets) else "file"
+                # also derived names such as tp_startday
+                mode = "daily" if any(str(t).lower().split("_")[0] in precip or str(t).lower() in precip
+                                      for t in targets) else "file"
             if mode == "file":
                 batch_size = len(dataset_val)
                 print(f"eval-batch-mode=file: whole test file in one batch "

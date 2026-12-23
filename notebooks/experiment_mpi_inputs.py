@@ -117,7 +117,7 @@ def read_eval_config(name, table=None):
     with open(path) as fh:
         text = fh.read()
     run_name = get_flag(text, "run-name")
-    if "-mpi-" in run_name:
+    if "/mpi-" in run_name or "-mpi-" in run_name:
         raise ValueError("{} is a per-member config written by step 6; pass the eval "
                          "config of the trained run".format(path))
     if not re.search(r"^--n-highres-inputs[ \t]", text, re.M):

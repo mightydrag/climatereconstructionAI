@@ -22,8 +22,11 @@ with it, one inference job per MPI-GE member:
      templates of the eval config are only the fallback;
   2. write a per-member eval config next to the experiment's own
      input/levante/eval-cnn-cerra-<tag>.txt: same model, masks, targets and
-     steady masks, but --run-name <run>-mpi-<exp>-<member> (so each member's
-     output lands in its own evaluations/<config>/<run>-mpi-.../ directory)
+     steady masks, but --run-name <run>/mpi-<exp>/<member> (so each member's
+     output lands in evaluations/<config>/<run>/mpi-<exp>/<member>/, inside the
+     evaluation folder of the trained run),
+     --model-run-name <run> (the trained model), --use-train-stats (training
+     mean / std instead of those of each MPI year)
      and --data-file-template pointing at the per-year QDM files, plus an
      eval_files.json with the exact files of every year in that directory;
   3. submit one slurm-eval-crai.sh job per member (or print them, --dry-run).
@@ -351,6 +354,41 @@ def replace_line(text, flag, value):
     return pat.sub("--{} {}".format(flag, value), text, count=1)
 
 
+def set_flag(text, line):
+    """Add "--flag [value]" to a config, replacing an existing line of that flag."""
+    flag = line.split()[0]
+    text = re.sub(r"^{}(?=\s|$).*\n?".format(re.escape(flag)), "", text, flags=re.M)
+    return text.rstrip("\n") + "\n" + line + "\n"
+
+
+def member_config(base_cfg, run_name, member_run, data_tpl, years):
+    """Eval config of one member: its own output directory (--run-name), the
+    trained run's model (--model-run-name) and the training mean / std
+    (--use-train-stats). Without the latter every year would be normalised with
+    its own mean, which removes the climate change signal from the predictors."""
+    cfg = replace_line(base_cfg, "run-name", member_run)
+    cfg = replace_line(cfg, "data-file-template", data_tpl)
+    cfg = replace_line(cfg, "start-year", str(years[0]))
+    cfg = replace_line(cfg, "end-year", str(years[-1]))
+    cfg = set_flag(cfg, "--model-run-name {}".format(run_name))
+    return set_flag(cfg, "--use-train-stats")
+
+
+def find_checkpoint(base_cfg, run_name):
+    """(ckpt directory, name) the inference will use, as evaluate resolves it."""
+    folder = os.path.join(REPO, get_cfg(base_cfg, "model-dir", "./snapshots/"),
+                          get_cfg(base_cfg, "config-name"), run_name, "ckpt")
+    want = os.environ.get("MODEL_NAMES") or get_cfg(base_cfg, "model-names", "best")
+    names = [f[:-len(".pth")] for f in os.listdir(folder) if f.endswith(".pth")] \
+        if os.path.isdir(folder) else []
+    numbers = [n for n in names if n.isdigit()]
+    if want in names:
+        return folder, want
+    if want in ("best", "latest", "final") and numbers:
+        return folder, max(numbers, key=int)
+    raise ValueError("no trained model '{}' in {}".format(want, folder))
+
+
 def config_of_experiment(name):
     """Eval config path of the current definition of one experiment."""
     import cerra_experiment_config as cfg_mod
@@ -422,6 +460,10 @@ def main():
 
     if not a.dry_run and shutil.which("cdo") is None:
         sys.exit("ERROR: cdo not found -- module load cdo, or use 6_srun_apply_mpi.sh")
+    try:
+        print("model      : {}/{}.pth".format(*find_checkpoint(base_cfg, run_name)))
+    except ValueError as err:
+        sys.exit("ERROR: {}".format(err))
     files = RunFiles(base_cfg, eval_config)
     print("file names : {}".format(files.list_path or "templates of the eval config "
                                    "(no eval_files.json of the run)"))
@@ -470,18 +512,17 @@ def main():
         # ---- 2. per-member eval config -------------------------------------
         data_tpl = os.path.join(years_dir, "{var}",
                                 "{{var}}_day_{}_{}_{}_qdm_{{year}}.nc".format(MODEL, exp, member))
-        cfg = replace_line(base_cfg, "run-name", "{}-mpi-{}-{}".format(run_name, exp, member))
-        cfg = replace_line(cfg, "data-file-template", data_tpl)
-        cfg = replace_line(cfg, "start-year", str(years[0]))
-        cfg = replace_line(cfg, "end-year", str(years[-1]))
+        member_run = "{}/mpi-{}/{}".format(run_name, exp, member)
+        cfg = member_config(base_cfg, run_name, member_run, data_tpl, years)
         out_name = "eval-cnn-cerra-{}-mpi-{}-{}.txt".format(tag, exp, member)
         out_path = os.path.join(LEVANTE, out_name)
-        print("config     : {} (run-name {}-mpi-{}-{})".format(out_name, run_name, exp, member))
+        print("config     : {}".format(out_name))
+        print("output     : {}/data/".format(run_dir(base_cfg, member_run)))
         if not a.dry_run:
             with open(out_path, "w") as fh:
                 fh.write(cfg)
             write_member_list(
-                os.path.join(run_dir(base_cfg, "{}-mpi-{}-{}".format(run_name, exp, member)),
+                os.path.join(run_dir(base_cfg, member_run),
                              "eval_files.json"),
                 frame, {y: ["{}{}.nc".format(prefixes[k], y) for k in mpi_order] for y in years})
 

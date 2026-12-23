@@ -146,7 +146,8 @@ $S/6_srun_apply_mpi.sh "$CFG" --historical
   jobs (default 2 h).
 - `--members 1-3` limits the members; default: all that have every predictor.
 - Job logs: `eval_slurm_output/` in the repository folder.
-- Output: `evaluations/tp_startday/<run-name>-mpi-historical-<member>/data/`
+- Output: `evaluations/tp_startday/<run-name>/mpi-historical/<member>/data/`, inside the
+  evaluation folder of the trained run
 
 ## 6. Evaluate the climate
 
@@ -158,9 +159,8 @@ $S/7_evaluate_mpi.sh "$CFG" --historical --ref cerra --members 1-9
 - `--ref cerra` is required for `tp_startday`; HYRAS (the default) is available for
   `tp`, `t2m`, `t2max`, `t2min`, `dewpoint` and `relative_humidity`.
 - The `sample` field is used automatically where the run writes one.
-- Results: `evaluations/tp_startday/analysis_climate_mpi_historical_1985-2014/`.
-  This folder does not contain the run name: add `--out-dir <folder>` to compare
-  several runs.
+- Results: `evaluations/tp_startday/<run-name>/mpi-historical/analysis_climate_1985-2014/`
+  (`--out-dir <folder>` for another place).
 
 **Do not use the 4a evaluation for MPI-GE.** The model has its own weather, so
 comparing single days is meaningless. Compare statistics: mean, wet-day frequency,
@@ -191,6 +191,8 @@ For another scenario, run step 4 again with `--ssp ssp585` in all three stages.
 | inference stops at the time limit | higher `GPU_TIME` or fewer `--years` |
 | `files of the trained run not found` | masks or targets are missing; the message lists the files (step 1, masks) |
 | `cdo failed` | cdo's own message follows; use the wrapper, which loads the right environment |
+| `no trained model 'best' in …` | training of this run is not finished or is in another repository copy (step 2) |
+| `FileNotFoundError: …-mpi-<experiment>-<member>/ckpt` | member config from an older version; update the repository and repeat step 5 |
 | results unchanged after repeating step 4 | step 5 reuses its yearly files; delete `/work/uo1075/u244085/mpige_2deg_qdm_ger32/years/` first |
 | scores differ between steps for no reason | different checkpoints; compare `Using model:` in the logs |
 

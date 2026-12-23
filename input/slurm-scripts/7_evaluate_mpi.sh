@@ -8,7 +8,7 @@
 # metrics per season and member, gap closed against the coarse QDM input) for
 # every member of the experiment's per-member run directories:
 #
-#   <ML_PATH>/evaluations/<config-name>/<run-name>-mpi-<exp>-<member>/data/
+#   <ML_PATH>/evaluations/<config-name>/<run-name>/mpi-<exp>/<member>/data/
 #       cerra_dm_<var>_<reg>_<year>_crai_<nn>.nc
 #
 # Usage:
@@ -41,7 +41,7 @@
 #                    used as --coarse when the target has a QDM-corrected
 #                    counterpart (<var>_era5 or <var>); otherwise no gap closed
 #   --eval-config F  same as giving EVAL_CONFIG as first argument
-#   --out-dir DIR    default <ML_PATH>/evaluations/<config>/analysis_climate_mpi_<exp>_<years>
+#   --out-dir DIR    default <ML_PATH>/evaluations/<config>/<run>/mpi-<exp>/analysis_climate_<years>
 #   --dry-run        print the sbatch command only
 # ============================================================================
 set -euo pipefail
@@ -112,7 +112,7 @@ VAR="${VAR:-$TARGET_KEY}"
 SHORT="$(python3 "$REPO/climatereconstructionai/variables.py" shorts "$VAR")"
 QDM_DIR="${QDM_DIR:-$WORK/mpige_2deg_qdm_${REG}/years}"
 Y1="${YEARS%-*}"; Y2="${YEARS#*-}"
-OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/analysis_climate_mpi_${MPIEXP}_${YEARS}}"
+OUT_DIR="${OUT_DIR:-$ML_PATH/evaluations/$CONFIG_NAME/$RUN_NAME/mpi-${MPIEXP}/analysis_climate_${YEARS}}"
 TAG="${RUN_NAME#cerra-}"
 # samples exist only for heads that draw them (--write-sample)
 if [ -z "$NN_SUFFIX" ]; then
@@ -136,7 +136,7 @@ else
 fi
 REF_VAR="$SHORT"
 
-NN_PAT="$ML_PATH/evaluations/$CONFIG_NAME/${RUN_NAME}-mpi-${MPIEXP}-{member}/data/cerra_dm_${VAR}_${REG}_{year}_crai_${NN_SUFFIX}.nc"
+NN_PAT="$ML_PATH/evaluations/$CONFIG_NAME/${RUN_NAME}/mpi-${MPIEXP}/{member}/data/cerra_dm_${VAR}_${REG}_{year}_crai_${NN_SUFFIX}.nc"
 # the QDM files hold the inputs: use the target's own corrected counterpart if
 # the experiment has one (e.g. t2max -> t2max_era5); tp, rzwc, ... have none
 COARSE_KEY=""
@@ -168,7 +168,7 @@ CMD=(python3 "$REPO/input/slurm-scripts/4b_climate_evaluation.py"
      --out-dir "$OUT_DIR" --tag "${VAR}_mpi_${MPIEXP}")
 CMDLINE="$(printf '%q ' "${CMD[@]}")"
 
-echo "7_evaluate_mpi: $(basename "$EVAL_CFG")   mpi run: ${RUN_NAME}-mpi-${MPIEXP}-<member>"
+echo "7_evaluate_mpi: $(basename "$EVAL_CFG")   mpi run: ${RUN_NAME}/mpi-${MPIEXP}/<member>"
 echo "  var        : $VAR (file name $SHORT)   ref: $REF ($REF_VAR, years $REF_YEARS)"
 echo "  nn         : $NN_PAT"
 echo "  coarse     : $COARSE_PAT"
