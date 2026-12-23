@@ -28,9 +28,9 @@ def _lines(text, flag):
 
 
 def test_member_config_uses_trained_model_and_stats():
-    cfg = A.member_config(BASE, "cerra-x", "cerra-x-mpi-historical-r1i1p1f1",
+    cfg = A.member_config(BASE, "cerra-x", "cerra-x/mpi-historical/r1i1p1f1",
                           "m_{year}.nc", [1985, 2014])
-    assert _lines(cfg, "--run-name") == ["--run-name cerra-x-mpi-historical-r1i1p1f1"]
+    assert _lines(cfg, "--run-name") == ["--run-name cerra-x/mpi-historical/r1i1p1f1"]
     assert _lines(cfg, "--model-run-name") == ["--model-run-name cerra-x"]
     assert _lines(cfg, "--use-train-stats") == ["--use-train-stats"]
     assert _lines(cfg, "--start-year") == ["--start-year 1985"]
@@ -54,17 +54,17 @@ def test_find_checkpoint(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("extra,expected", [
-    ("", "cerra-x-mpi-r1"), ("--model-run-name cerra-x\n", "cerra-x")])
+    ("", "cerra-x/mpi-historical/r1"), ("--model-run-name cerra-x\n", "cerra-x")])
 def test_model_dir_follows_model_run_name(tmp_path, extra, expected):
     from climatereconstructionai import config as cfg
     conf = tmp_path / "eval.txt"
-    conf.write_text("--run-name cerra-x-mpi-r1\n--config-name tp_startday\n"
+    conf.write_text("--run-name cerra-x/mpi-historical/r1\n--config-name tp_startday\n"
                     "--model-dir snapshots\n--data-types tp_startday\n"
                     "--evaluation-dirs {}\n{}".format(tmp_path / "evaluations", extra))
     cfg.set_evaluate_args(str(conf))
     assert os.path.normpath(cfg.model_dir) == os.path.join(
         "snapshots", "tp_startday", expected, "ckpt")
-    assert cfg.evaluation_dirs[0].endswith(os.path.join("tp_startday", "cerra-x-mpi-r1"))
+    assert cfg.evaluation_dirs[0].endswith(os.path.join("tp_startday", "cerra-x/mpi-historical/r1"))
 
 
 def test_evaluate_has_no_undefined_batch_function():

@@ -70,7 +70,7 @@ def test_eval_config_errors(tmp_path):
     with pytest.raises(ValueError, match="not found"):
         M.read_eval_config("eval-cnn-cerra-nope.txt")
     path, names = _write_eval_config(tmp_path, "tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5")
-    text = open(path).read().replace(names[1], names[1] + "-mpi-historical-r1i1p1f1")
+    text = open(path).read().replace(names[1], names[1] + "/mpi-historical/r1i1p1f1")
     member = tmp_path / "eval-cnn-cerra-member.txt"
     member.write_text(text)
     with pytest.raises(ValueError, match="per-member"):

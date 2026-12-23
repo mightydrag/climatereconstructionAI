@@ -22,8 +22,9 @@ with it, one inference job per MPI-GE member:
      templates of the eval config are only the fallback;
   2. write a per-member eval config next to the experiment's own
      input/levante/eval-cnn-cerra-<tag>.txt: same model, masks, targets and
-     steady masks, but --run-name <run>-mpi-<exp>-<member> (so each member's
-     output lands in its own evaluations/<config>/<run>-mpi-.../ directory),
+     steady masks, but --run-name <run>/mpi-<exp>/<member> (so each member's
+     output lands in evaluations/<config>/<run>/mpi-<exp>/<member>/, inside the
+     evaluation folder of the trained run),
      --model-run-name <run> (the trained model), --use-train-stats (training
      mean / std instead of those of each MPI year)
      and --data-file-template pointing at the per-year QDM files, plus an
@@ -511,11 +512,12 @@ def main():
         # ---- 2. per-member eval config -------------------------------------
         data_tpl = os.path.join(years_dir, "{var}",
                                 "{{var}}_day_{}_{}_{}_qdm_{{year}}.nc".format(MODEL, exp, member))
-        member_run = "{}-mpi-{}-{}".format(run_name, exp, member)
+        member_run = "{}/mpi-{}/{}".format(run_name, exp, member)
         cfg = member_config(base_cfg, run_name, member_run, data_tpl, years)
         out_name = "eval-cnn-cerra-{}-mpi-{}-{}.txt".format(tag, exp, member)
         out_path = os.path.join(LEVANTE, out_name)
-        print("config     : {} (run-name {}-mpi-{}-{})".format(out_name, run_name, exp, member))
+        print("config     : {}".format(out_name))
+        print("output     : {}/data/".format(run_dir(base_cfg, member_run)))
         if not a.dry_run:
             with open(out_path, "w") as fh:
                 fh.write(cfg)

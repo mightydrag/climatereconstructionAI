@@ -146,7 +146,8 @@ $S/6_srun_apply_mpi.sh "$CFG" --historical
   jobs (default 2 h).
 - `--members 1-3` limits the members; default: all that have every predictor.
 - Job logs: `eval_slurm_output/` in the repository folder.
-- Output: `evaluations/tp_startday/<run-name>-mpi-historical-<member>/data/`
+- Output: `evaluations/tp_startday/<run-name>/mpi-historical/<member>/data/`, inside the
+  evaluation folder of the trained run
 
 ## 6. Evaluate the climate
 
@@ -158,9 +159,8 @@ $S/7_evaluate_mpi.sh "$CFG" --historical --ref cerra --members 1-9
 - `--ref cerra` is required for `tp_startday`; HYRAS (the default) is available for
   `tp`, `t2m`, `t2max`, `t2min`, `dewpoint` and `relative_humidity`.
 - The `sample` field is used automatically where the run writes one.
-- Results: `evaluations/tp_startday/analysis_climate_mpi_historical_1985-2014/`.
-  This folder does not contain the run name: add `--out-dir <folder>` to compare
-  several runs.
+- Results: `evaluations/tp_startday/<run-name>/mpi-historical/analysis_climate_1985-2014/`
+  (`--out-dir <folder>` for another place).
 
 **Do not use the 4a evaluation for MPI-GE.** The model has its own weather, so
 comparing single days is meaningless. Compare statistics: mean, wet-day frequency,
