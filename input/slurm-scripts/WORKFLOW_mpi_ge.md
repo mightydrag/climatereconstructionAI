@@ -10,7 +10,7 @@ Background on the options: [`docs/cerra_downscaling.md`](../../docs/cerra_downsc
 | 2 | train | `submit-train-cerra.sh` |
 | 3 | test against CERRA, 2020–2025 | `submit-eval-cerra.sh`, `4a_submit_evaluation.sh` |
 | 4 | prepare and bias-correct MPI-GE (QDM against ERA5) | `submit-qdm-mpige.sh` |
-| 5 | run the network with MPI-GE | `6_apply_mpi_qdm.py` |
+| 5 | run the network with MPI-GE | `6_srun_apply_mpi.sh` (runs `6_apply_mpi_qdm.py`) |
 | 6 | evaluate the climate | `7_evaluate_mpi.sh` |
 | 7 | future scenario | steps 5 and 6 with `--ssp` |
 
@@ -135,13 +135,15 @@ Wait until the `apply` job has **finished**: this script looks for the corrected
 files and splits them into years right away, before it submits the jobs.
 
 ```bash
-python3 $S/6_apply_mpi_qdm.py "$CFG" --historical --dry-run        # check members and files
-SBATCH_TIMELIMIT=02:00:00 python3 $S/6_apply_mpi_qdm.py "$CFG" --historical
+$S/6_srun_apply_mpi.sh "$CFG" --historical --dry-run        # check members and files
+$S/6_srun_apply_mpi.sh "$CFG" --historical
 ```
 
+- The wrapper runs `6_apply_mpi_qdm.py` on a compute node with cdo and the `crai`
+  environment loaded. Keep the terminal open until the jobs are submitted.
 - One GPU job per member, 1985–2014 by default (`--years 1995-2014` for fewer).
-- `SBATCH_TIMELIMIT` replaces the 15 minutes set in `slurm-eval-crai.sh`, which
-  are meant for the 6 test years.
+- `GPU_TIME=04:00:00` in front of the command changes the time limit of the GPU
+  jobs (default 2 h).
 - `--members 1-3` limits the members; default: all that have every predictor.
 - Job logs: `eval_slurm_output/` in the repository folder.
 - Output: `evaluations/tp_startday/<run-name>-mpi-historical-<member>/data/`
@@ -169,7 +171,7 @@ dry spells, extremes and the seasons.
 Once the historical statistics look right:
 
 ```bash
-SBATCH_TIMELIMIT=02:00:00 python3 $S/6_apply_mpi_qdm.py "$CFG" --ssp ssp370 --years 2071-2100
+$S/6_srun_apply_mpi.sh "$CFG" --ssp ssp370 --years 2071-2100
 $S/7_evaluate_mpi.sh "$CFG" --ssp ssp370 --years 2071-2100 --ref cerra --ref-years 1985-2014 --members 1-9
 ```
 
@@ -186,7 +188,9 @@ For another scenario, run step 4 again with `--ssp ssp585` in all three stages.
 | `inputs without an ERA5 reference and MPI source` | the run was not trained with ERA5 predictors; use an `-era5` run |
 | `is not a native-input run` | the run reads 0.1° inputs; only runs with 2° inputs work here |
 | `no member files found` | step 4 is not finished, or no member has all predictors |
-| inference stops at the time limit | higher `SBATCH_TIMELIMIT` or fewer `--years` |
+| inference stops at the time limit | higher `GPU_TIME` or fewer `--years` |
+| `files of the trained run not found` | masks or targets are missing; the message lists the files (step 1, masks) |
+| `cdo failed` | cdo's own message follows; use the wrapper, which loads the right environment |
 | results unchanged after repeating step 4 | step 5 reuses its yearly files; delete `/work/uo1075/u244085/mpige_2deg_qdm_ger32/years/` first |
 | scores differ between steps for no reason | different checkpoints; compare `Using model:` in the logs |
 
