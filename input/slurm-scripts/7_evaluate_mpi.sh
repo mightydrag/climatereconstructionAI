@@ -48,12 +48,15 @@
 #   --eval-config F  same as giving EVAL_CONFIG as first argument
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/<run>/mpi-<exp>/analysis_climate_<years>
 #   --dry-run        print the sbatch command only
+#
+# Job script and logs: input/slurm-scripts/7_eval_log/
 # ============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-WORK="${WORK:-/work/uo1075/u244085}"
-ML_PATH="${ML_PATH:-$WORK/trees_in_the_city/ML_downscaling/Physics-Informed-CNN-Reconstructions}"
+# fixed as in qdm-mpige.sh: a WORK already set in the shell can be another folder
+WORK=/work/uo1075/u244085
+ML_PATH="${ML_PATH:-$REPO}"          # step 6 writes to evaluations/ of this repository
 MODEL="${MODEL:-MPI-ESM1-2-LR}"
 HYRAS="${HYRAS:-$WORK/hyras_01deg}"
 MEMBERS="1-30"
@@ -197,9 +200,33 @@ echo "  mask       : $MASK_FILE"
 echo "  out-dir    : $OUT_DIR"
 echo "  command    : $CMDLINE"
 
+# all NN and reference files must exist: report them here, not in the job
+python3 - "$NN_PAT" "$YEARS" "$MEMBERS" "$MEMBER_FORMAT" "$REF_PAT" "$REF_YEARS" <<'PY' || exit 1
+import os, sys
+nn, years, members, fmt, ref, ref_years = sys.argv[1:]
+def numbers(spec):
+    out = []
+    for part in spec.split(","):
+        a, _, b = part.strip().partition("-")
+        out += range(int(a), int(b or a) + 1)
+    return out
+files = [nn.format(member=fmt.format(m), year=y) for m in numbers(members) for y in numbers(years)]
+files += [ref.format(year=y) for y in numbers(ref_years)]
+missing = [f for f in files if not os.path.isfile(f)]
+if missing:
+    print("ERROR: {} of {} files are missing:".format(len(missing), len(files)), file=sys.stderr)
+    for f in missing[:12]:
+        print("  " + f, file=sys.stderr)
+    if len(missing) > 12:
+        print("  ...", file=sys.stderr)
+    print("Finish step 6 for these years and members, or change --years / --members / "
+          "--ref-years.", file=sys.stderr)
+    sys.exit(1)
+PY
+
 if [ "$DRY" = 1 ]; then echo "DRY RUN -- nothing submitted"; exit 0; fi
 
-LOG_DIR="${LOG_DIR:-$REPO/input/slurm-scripts/eval_slurm_output}"
+LOG_DIR="$REPO/input/slurm-scripts/7_eval_log"
 mkdir -p "$LOG_DIR" "$OUT_DIR"
 JOB="$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_${Y1}-${Y2}.sh"
 cat > "$JOB" <<EOF
@@ -222,4 +249,5 @@ exec $CMDLINE
 EOF
 chmod +x "$JOB"
 echo "job script : $JOB"
+echo "logs       : $LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_<jobid>.out / .err"
 sbatch "$JOB"

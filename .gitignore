@@ -27,3 +27,4 @@ evaluations/*
 *.o*
 Processing_code/goratz_code/path+file
 Processing_code/goratz_code/path_clim+file_clim
+input/slurm-scripts/7_eval_log/
