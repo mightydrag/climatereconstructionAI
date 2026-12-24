@@ -94,6 +94,9 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from climate_extras import Extras  # noqa: E402
 
+# xarray repeats this for every file
+warnings.filterwarnings("ignore", message=".*use_cftime.*")
+
 SEASONS = {"ANN": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5),
            "JJA": (6, 7, 8), "SON": (9, 10, 11)}
 QDIST_LEVELS = np.linspace(0.01, 0.99, 49)
