@@ -172,3 +172,57 @@ def test_hamburg_spatial_and_single_coarse_file(tmp_path):
     for name in ("point_hamburg", "climate_qq", "climate_bias_boxes", "climate_spatial",
                  "climate_gap_closed"):
         assert (out / f"t_{name}.png").exists(), name
+
+
+def test_lhd_and_ralsd():
+    e = _extras()
+    ref = np.array([1000.0, 100, 50, 5])
+    assert e.lhd(ref, ref) == 0
+    # same total, one bin has 10x the frequency: 10 dB in 1 of 2 usable bins
+    assert e.lhd(np.array([900.0, 100]), np.array([990.0, 10.5]), 10) == pytest.approx(
+        np.sqrt(np.mean([(10 * np.log10(0.9 / (990 / 1000.5))) ** 2,
+                         (10 * np.log10(0.1 / (10.5 / 1000.5))) ** 2])))
+    # a wave of 8 cells (80 km) lands in its wavenumber bin; 2 x amplitude = 6.02 dB
+    y, x = np.mgrid[:64, :64]
+    f = np.cos(2 * np.pi * x / 8)[None]
+    bins, w, k = e.radial_bins(64, 64, 10.0, 10.0)
+    psd = e.radial_psd_sum(f, bins, w, k.size)
+    assert 1 / k[psd.argmax()] == pytest.approx(80)
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=(5, 64, 64))
+    p = e.radial_psd_sum(z, bins, w, k.size)
+    assert p / 5 == pytest.approx(1, abs=0.5)         # white noise: flat, variance 1
+    assert e.ralsd(e.radial_psd_sum(2 * z, bins, w, k.size), p) == pytest.approx(6.0206, abs=1e-3)
+
+
+def test_bias_percent_and_map_rmse(tmp_path):
+    """Twice the rain: +100 % mean bias; biases of opposite sign cancel in the
+    area mean but not in the map RMSE; LHD and RALSD are in the outputs."""
+    m = _load()
+    rng = np.random.default_rng(0)
+    lat, lon = 50 + 0.1 * np.arange(16), 8 + 0.1 * np.arange(16)
+    r = np.where(rng.random((365, 16, 16)) < 0.5, rng.exponential(6, (365, 16, 16)), 0)
+    half = np.where(np.arange(16) < 8, 1.5, 0.5)
+    for name, field in (("ref", r), ("dbl", 2 * r), ("half", r * half)):
+        _write(tmp_path / f"{name}_2015.nc", field, 2015, lat, lon, "tp_startday")
+
+    def run(name):
+        out = tmp_path / name
+        m.main(["--var", "tp_startday", "--nn", str(tmp_path / (name + "_{year}.nc")), "--ref",
+                str(tmp_path / "ref_{year}.nc"), "--years", "2015", "--out-dir", str(out),
+                "--tag", "t", "--no-point-stats", "--spatial-block-sizes", "4"])
+        assert (out / "t_climate_lhd_ralsd.png").exists()
+        b = pd.read_csv(out / "t_climate_bias.csv").set_index(["metric", "season"])
+        c = pd.read_csv(out / "t_climate_members.csv")
+        c = c[(c.source == "nn") & (c.season == "ANN")].set_index("metric").value
+        return b, c
+    b, c = run("dbl")
+    for k in ("mean", "q99", "rx1day"):
+        assert b.loc[(k, "ANN"), "nn_bias_percent"] == pytest.approx(100, abs=0.1)
+    assert np.isnan(b.loc[("q2", "ANN"), "nn_bias_percent"])      # reference 0 mm
+    assert c["ralsd"] == pytest.approx(6.0206, abs=0.01) and c["lhd"] > 1
+    b, c = run("half")
+    assert abs(b.loc[("mean", "ANN"), "nn_bias_percent"]) < 3
+    assert b.loc[("mean", "ANN"), "nn_map_rmse"] == pytest.approx(0.5 * r.mean(), rel=0.05)
+    b, c = run("ref")
+    assert c["ralsd"] == 0 and c["lhd"] == 0 and b.nn_map_rmse.max() == 0

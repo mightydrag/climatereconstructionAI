@@ -59,6 +59,14 @@ As in the 4a evaluation, where the comparison is valid without paired days
   <tag>_climate_bias_boxes.png   bias of the metrics over the grid cells
   <tag>_climate_spatial.png      precipitation: daily wet area, block means
   <tag>_climate_gap_closed.png   gap closed per metric and season (--coarse)
+As in CORDEX-ML-Bench:
+  <tag>_climate_lhd_ralsd.png    histogram and spatial spectrum with the distances
+                                 LHD (1 mm bins with > 10 values in both) and RALSD
+                                 [dB]. The spectra are averaged over all days before
+                                 they are compared, because the days are not paired;
+                                 cells outside the mask are 0 in all data sets.
+  <tag>_climate_bias.csv         relative bias [%] of the area means and RMSE of the
+                                 climatology maps (e.g. SDII, Rx1day, P99)
 The Hamburg and spatial tables are in <tag>_climate_stats.txt and the PDF.
 
 The NN time axis: if its years match the {year} of the file name it is used;
@@ -92,20 +100,18 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from climate_extras import Extras  # noqa: E402
+from climate_extras import SEASONS, Extras  # noqa: E402
 
 # xarray repeats this for every file
 warnings.filterwarnings("ignore", message=".*use_cftime.*")
 
-SEASONS = {"ANN": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5),
-           "JJA": (6, 7, 8), "SON": (9, 10, 11)}
 QDIST_LEVELS = np.linspace(0.01, 0.99, 49)
 KS_LEVELS = np.linspace(0.0025, 0.9975, 199)
 TEMP_CELSIUS_UNITS = {"degc", "°c", "c", "celsius", "deg_c", "degree_celsius",
                       "degrees_celsius"}
 TEMP_NAMES = ("t2", "tas", "tmax", "tmin", "temp", "2t", "dew", "td")
 # metrics compared with the reference as a distance (reference value 0)
-DISTANCE_METRICS = ("quantile_distance", "kss")
+DISTANCE_METRICS = ("quantile_distance", "kss", "lhd", "ralsd")
 
 # VALUE code, definition, unit, bias type ("diff" or "ratio") per metric key;
 # keys not listed (quantiles) are filled in by metric_info()
@@ -115,6 +121,8 @@ METRIC_INFO = {
     "skewness": ("Skew", "skewness of the daily values", "-", "diff"),
     "kss": ("KSS", "two-sample Kolmogorov-Smirnov statistic vs the reference", "-", "dist"),
     "quantile_distance": ("(W1)", "mean |q_X - q_ref| over 49 quantile levels", "var", "dist"),
+    "lhd": ("LHD", "log. histogram distance, all days and cells pooled (heavy tail)", "dB", "dist"),
+    "ralsd": ("RALSD", "log distance of the period-mean radial power spectra", "dB", "dist"),
     "ac1": ("AC1", "lag-1 autocorrelation of the daily values", "-", "diff"),
     "interannual_std": ("IAV", "std over the years of the seasonal means (bias: ratio)", "var", "ratio"),
     "ac_amplitude": ("AC ampl.", "max - min of the 31-day smoothed mean annual cycle (ANN)", "var", "ratio"),
@@ -589,6 +597,9 @@ def parse_args(argv=None):
     p.add_argument("--no-point-stats", dest="point_stats", action="store_false")
     p.add_argument("--spatial-block-sizes", default="5,10,20,40",
                    help="precipitation: edge lengths (cells) of the block means")
+    p.add_argument("--lhd-bin-width", type=float, default=0.0,
+                   help="bin width of the LHD histogram in file units "
+                        "(default: 1 for precipitation, else 0.5)")
     p.add_argument("--value-pdf", default="1", choices=("0", "1"),
                    help="1: write <tag>_value_metrics.pdf (definitions, table, figures)")
     p.add_argument("--out-dir", required=True)
@@ -609,6 +620,8 @@ def main(argv=None):
     years = parse_years(a.years)
     ref_years = parse_years(a.ref_years) if a.ref_years else years
     quantiles = [float(q) for q in a.quantiles.split(",") if q.strip()]
+    if a.precip and 0.99 not in quantiles:
+        quantiles = sorted(quantiles + [0.99])
     members = ([a.member_format.format(m) for m in parse_years(a.members)]
                if a.members else [None])
 
@@ -725,6 +738,25 @@ def main(argv=None):
             rows.append(dict(metric=metric, season=sname, source="reference",
                              member=None, value=r_val))
 
+    # LHD and RALSD: one value per member for the pooled days / mean spectrum
+    for metric, sname, nn_vals, c_vals in extras.distances():
+        nn_mean = float(np.mean(nn_vals))
+        nn_std = float(np.std(nn_vals)) if len(nn_vals) > 1 else np.nan
+        c_mean = float(np.mean(c_vals)) if c_vals else np.nan
+        gc = 1 - nn_mean / c_mean if c_vals and c_mean > 0 else np.nan
+        line = f"{metric:<34s}{sname:>7s}{0.0:12.4f}{nn_mean:12.4f}{nn_std:10.4f}"
+        lines.append(line + (f"{c_mean:12.4f}{gc:12.3f}" if c_ms else ""))
+        table.append(dict(metric=metric, season=sname, ref=0.0, nn=nn_mean, nn_std=nn_std,
+                          nn_min=float(np.min(nn_vals)), nn_max=float(np.max(nn_vals)),
+                          coarse=c_mean, gap=gc))
+        for src, vals in (("nn", nn_vals), ("coarse", c_vals)):
+            rows += [dict(metric=metric, season=sname, source=src, member=members[i], value=v)
+                     for i, v in enumerate(vals)]
+        rows.append(dict(metric=metric, season=sname, source="reference", member=None, value=0.0))
+
+    bias_lines, bias_rows = bias_table(table, maps, a.precip)
+    pd.DataFrame(bias_rows).to_csv(out_dir / f"{a.tag}_climate_bias.csv", index=False)
+
     def gap(metric, nn, ref, coarse, ref_sd):
         """gap closed of one value, as in the table above"""
         if not np.isfinite(coarse):
@@ -735,7 +767,7 @@ def main(argv=None):
         return float(gap_closed(nn, ref, coarse, a.fgc_min_gap,
                                 ref_sd if (u == "var" and btype == "diff") else None))
 
-    extra_lines = extras.text(gap)
+    extra_lines = bias_lines + extras.text(gap)
     lines += extra_lines
     text = "\n".join(lines)
     print(text)
@@ -951,6 +983,45 @@ def main(argv=None):
     print(f"written to {out_dir}")
 
 
+def bias_table(table, maps, precip):
+    """Relative bias of the area means [%] and RMSE of the climatology maps
+    (statistic per cell and member, averaged over the members, then RMSE over the
+    cells: errors of opposite sign do not cancel). No percentage for quantities
+    without a natural zero (temperature) or a reference close to 0."""
+    have_coarse = any(k.startswith("coarse_") for k in maps)
+    scale = {r["season"]: abs(r["ref"]) for r in table if r["metric"] == "mean"}
+    out = ["", "=== Relative bias of the area mean [%] and RMSE of the maps ===",
+           f"{'metric':<34s}{'season':>7s}{'NN %':>10s}{'NN RMSE':>12s}"
+           + (f"{'coarse %':>10s}{'coarse RMSE':>12s}{'gap RMSE':>10s}" if have_coarse else "")]
+    rows = []
+    for r in table:
+        metric, s = r["metric"], r["season"]
+        _, _, u, btype = metric_info(metric)
+        if btype == "dist":
+            continue
+        rel = btype == "ratio" or (precip and u == "var")
+        floor = 0.05 * scale[s] if u == "var" else 1e-6
+        ref_map = np.asarray(maps[f"ref_{metric}_{s}"], dtype="float64")
+        row = dict(metric=metric, season=s)
+        for src in ("nn", "coarse") if have_coarse else ("nn",):
+            row[f"{src}_bias_percent"] = (100 * (r[src] / r["ref"] - 1)
+                                          if rel and abs(r["ref"]) > floor else np.nan)
+            d = np.asarray(maps[f"{src}_{metric}_{s}"], dtype="float64") - ref_map
+            if metric == "ac_phase":            # days of the year are circular
+                d = (d + 182.5) % 365 - 182.5
+            d = d[np.isfinite(d)]
+            row[f"{src}_map_rmse"] = float(np.sqrt(np.mean(d ** 2))) if d.size else np.nan
+        line = (f"{metric:<34s}{s:>7s}{row['nn_bias_percent']:10.1f}{row['nn_map_rmse']:12.4f}")
+        if have_coarse:
+            c = row["coarse_map_rmse"]
+            row["gap_closed_map_rmse"] = 1 - row["nn_map_rmse"] / c if c > 0 else np.nan
+            line += (f"{row['coarse_bias_percent']:10.1f}{c:12.4f}"
+                     f"{row['gap_closed_map_rmse']:10.3f}")
+        out.append(line)
+        rows.append(row)
+    return out, rows
+
+
 def write_value_pdf(path, a, table, figs, years, ref_years, members, n_cells,
                     have_coarse, temp, unit, extra_lines=()):
     """Definitions page, all metric x season rows as a table, then the figures."""
@@ -1019,7 +1090,7 @@ def write_value_pdf(path, a, table, figs, years, ref_years, members, n_cells,
         text_pages(pdf, f"All metrics (area means over the valid cells): {a.tag}", rows,
                    size=6.6)
         if extra_lines:
-            text_pages(pdf, f"Point and spatial statistics: {a.tag}", list(extra_lines)[1:])
+            text_pages(pdf, f"Relative bias, map RMSE, point and spatial statistics: {a.tag}", list(extra_lines)[1:])
         for f in figs:
             pdf.savefig(f)
     print(f"VALUE metrics PDF written to {path}")
