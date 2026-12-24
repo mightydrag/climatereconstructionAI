@@ -48,6 +48,8 @@
 #   --eval-config F  same as giving EVAL_CONFIG as first argument
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/<run>/mpi-<exp>/analysis_climate_<years>
 #   --dry-run        print the sbatch command only
+#
+# Job script and logs: input/slurm-scripts/7_eval_log/
 # ============================================================================
 set -euo pipefail
 
@@ -224,7 +226,7 @@ PY
 
 if [ "$DRY" = 1 ]; then echo "DRY RUN -- nothing submitted"; exit 0; fi
 
-LOG_DIR="${LOG_DIR:-$REPO/input/slurm-scripts/eval_slurm_output}"
+LOG_DIR="$REPO/input/slurm-scripts/7_eval_log"
 mkdir -p "$LOG_DIR" "$OUT_DIR"
 JOB="$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_${Y1}-${Y2}.sh"
 cat > "$JOB" <<EOF
@@ -247,4 +249,5 @@ exec $CMDLINE
 EOF
 chmod +x "$JOB"
 echo "job script : $JOB"
+echo "logs       : $LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_<jobid>.out / .err"
 sbatch "$JOB"
