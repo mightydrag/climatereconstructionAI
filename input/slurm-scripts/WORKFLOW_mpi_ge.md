@@ -162,6 +162,7 @@ $S/7_evaluate_mpi.sh "$CFG" --historical --ref cerra --members 1-9
 
 - `--members`: the members that were run in step 5.
 - Job logs: `input/slurm-scripts/7_eval_log/`.
+- All indices are explained in `docs/evaluation_indices.md`.
 - `--ref cerra` is required for `tp_startday`; HYRAS (the default) is available for
   `tp`, `t2m`, `t2max`, `t2min`, `dewpoint` and `relative_humidity`.
 - The `sample` field is used automatically where the run writes one.
