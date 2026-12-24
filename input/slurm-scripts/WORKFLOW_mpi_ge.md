@@ -164,6 +164,16 @@ $S/7_evaluate_mpi.sh "$CFG" --historical --ref cerra --members 1-9
 - `--ref cerra` is required for `tp_startday`; HYRAS (the default) is available for
   `tp`, `t2m`, `t2max`, `t2min`, `dewpoint` and `relative_humidity`.
 - The `sample` field is used automatically where the run writes one.
+- As in step 3, there are also statistics and a figure for Hamburg (nearest cell, or all
+  cells within `--point-radius-km 25`), Q-Q plots, box plots over the grid cells and the
+  spatial structure. Day-by-day scores (RMSE, correlation, CRPS, ROC) are left out.
+- Gap closed needs the raw MPI precipitation on the 2° grid as coarse input. Prepare it
+  once, then repeat the evaluation:
+
+  ```bash
+  MPI=/work/uo1075/u244085/mpi-ge_ger32 $S/submit-qdm-mpige.sh -t 02:00:00 -- \
+      preprocess --reg ger32 --vars tp --era5-vars "" --ssp ssp370 --members "$MEM"
+  ```
 - Results: `evaluations/tp_startday/<run-name>/mpi-historical/analysis_climate_1985-2014/`
   (`--out-dir <folder>` for another place).
 

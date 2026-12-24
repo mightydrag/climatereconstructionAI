@@ -45,7 +45,18 @@ def _write(path, values, year, lat, lon, name, leap_ok=True):
     return len(t)
 
 
-@pytest.mark.parametrize("var", ["tp", "t2max"])
+def test_fast_nanquantile_equals_numpy():
+    m = _load()
+    x = np.random.default_rng(1).gamma(0.5, 5, (200, 30)).astype("float32")
+    x[x < 1] = 0
+    x[3:9, 4] = np.nan          # some missing days
+    x[:, 7] = np.nan            # no data
+    for q in (0.1, [0.02, 0.5, 0.98]):
+        np.testing.assert_allclose(m.fast_nanquantile(x, q, chunk=8),
+                                   np.nanquantile(x, q, axis=0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("var", ["tp", "tp_startday", "t2max"])
 def test_climate_evaluation_writes_value_pdf(tmp_path, var):
     m = _load()
     rng = np.random.default_rng(0)
@@ -56,7 +67,7 @@ def test_climate_evaluation_writes_value_pdf(tmp_path, var):
 
     def field(n, shape, shift=0.0):
         doy = np.arange(n)[:, None, None]
-        if var == "tp":
+        if var.startswith("tp"):
             wet = rng.random((n, *shape)) < 0.45
             return np.where(wet, rng.gamma(0.8, 5 * (1 + shift), (n, *shape)), 0.0)
         return 283 + 10 * np.sin(2 * np.pi * (doy - 110) / 365) + shift + rng.normal(0, 3, (n, *shape))
@@ -82,10 +93,11 @@ def test_climate_evaluation_writes_value_pdf(tmp_path, var):
     for k in ("mean", "std", "q98", "q2", "kss", "ac1", "skewness", "interannual_std",
               "ac_amplitude", "ac_phase", "quantile_distance"):
         assert k in got, k
-    if var == "tp":
+    if var.startswith("tp"):
         for k in ("wet_day_freq", "wet_day_intensity", "dry_annual_longest_spell_median",
                   "wet_annual_longest_spell_median", "ac_rel_amplitude"):
             assert k in got, k
+        assert "freq_fa20" not in got
     else:
         for k in ("freq_fb0", "freq_fa20", "freq_fa25", "cold_annual_longest_spell_median",
                   "warm_annual_longest_spell_median"):
@@ -95,3 +107,68 @@ def test_climate_evaluation_writes_value_pdf(tmp_path, var):
         assert ann[ann.source == "nn"].value.max() < ann[ann.source == "coarse"].value.min()
     for name in ("climate_pdfs", "climate_doy", "climate_maps", "climate_summary"):
         assert (out / f"{var}_{name}.png").exists()
+
+
+def _extras():
+    spec = importlib.util.spec_from_file_location("climate_extras", ROOT / "climate_extras.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_point_cells_nearest_and_radius():
+    e = _extras()
+    lat, lon = 53 + 0.1 * np.arange(11), 9.5 + 0.1 * np.arange(11)
+    mask = np.ones(121, bool)
+    c, where = e.point_cells(lat, lon, mask, 53.5511, 9.9937, 0)
+    assert len(c) == 1 and where == pytest.approx((53.6, 10.0), abs=0.06)
+    assert len(e.point_cells(lat, lon, mask, 53.5511, 9.9937, 25)[0]) > 10
+    assert len(e.point_cells(lat, lon, mask, 48.1, 11.6, 0)[0]) == 0      # outside
+
+
+def test_block_means():
+    e = _extras()
+    mask = np.ones(24, bool)
+    mask[0] = False
+    w = e.block_matrix((4, 6), mask, 2)
+    x = np.arange(24.0)[mask][None]
+    got = np.asarray(w.T @ x.T).T[0]
+    full = np.arange(24.0).reshape(4, 6)
+    assert got.size == 6
+    assert got[0] == pytest.approx(np.mean([1, 6, 7]))
+    assert got[1] == pytest.approx(full[:2, 2:4].mean())
+    assert np.asarray(e.block_matrix((4, 6), mask, None).sum(0))[0, 0] == pytest.approx(1)
+
+
+def test_hamburg_spatial_and_single_coarse_file(tmp_path):
+    """Hamburg, spatial structure and gap closed with one coarse file per member."""
+    m = _load()
+    rng = np.random.default_rng(0)
+    lat, lon = 53.0 + 0.1 * np.arange(12), 9.4 + 0.1 * np.arange(12)
+    clat, clon = np.array([51.0, 53.0, 55.0]), np.array([8.0, 10.0, 12.0])
+
+    def rain(n, shape, wet, mu):
+        return np.where(rng.random((n, *shape)) < wet, rng.exponential(mu, (n, *shape)), 0)
+
+    for y in (2015, 2016):
+        _write(tmp_path / f"ref_{y}.nc", rain(366, (12, 12), 0.5, 6), y, lat, lon, "tp_startday")
+        _write(tmp_path / f"nn_{y}.nc", rain(366, (12, 12), 0.5, 6), y, lat, lon, "tp_startday")
+    t = pd.date_range("2014-01-01", "2016-12-31")
+    xr.Dataset({"tp": (("time", "lat", "lon"), rain(len(t), (3, 3), 0.9, 2).astype("float32"))},
+               coords={"time": t, "lat": clat, "lon": clon}).to_netcdf(
+        tmp_path / "tp_day_X_ssp370_r1_2014-2016.nc")
+    out = tmp_path / "out"
+    m.main(["--var", "tp_startday", "--nn", str(tmp_path / "nn_{year}.nc"),
+            "--ref", str(tmp_path / "ref_{year}.nc"), "--years", "2015-2016",
+            "--coarse", str(tmp_path / "tp_day_X_ssp370_r1_*.nc"), "--var-file-coarse", "tp",
+            "--out-dir", str(out), "--tag", "t", "--spatial-block-sizes", "3,6"])
+    text = (out / "t_climate_stats.txt").read_text()
+    assert "=== Hamburg, grid cell 53.60 N 10.00 E" in text or "=== Hamburg, grid cell 53.50" in text
+    row = [r for r in text.split("=== Hamburg")[1].splitlines()
+           if r.startswith("wet_day_freq") and " ANN" in r][0].split()
+    assert float(row[2]) == pytest.approx(0.5 * np.exp(-1 / 6), abs=0.08)
+    assert float(row[-1]) > 0.5         # closer to the reference than the coarse input
+    assert "whole area: p99" in text
+    for name in ("point_hamburg", "climate_qq", "climate_bias_boxes", "climate_spatial",
+                 "climate_gap_closed"):
+        assert (out / f"t_{name}.png").exists(), name

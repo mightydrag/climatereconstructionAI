@@ -18,7 +18,7 @@ Per-cell metrics (VALUE codes in brackets; all valid for unpaired series):
     interannual standard deviation of the seasonal means;
     ANN only: amplitude (max - min) and phase (day of the year of the maximum)
     of the 31-day smoothed mean annual cycle [AC amplitude / phase].
-  precipitation (--precip, auto for tp/pr)
+  precipitation (--precip, auto for tp/pr/tp_startday)
     wet-day frequency [R01], wet-day intensity [SDII], mean seasonal maximum
     [Rx1day], relative annual-cycle amplitude (amplitude / mean) [RAAC];
     ANN: dry/wet spells >= --spell-days (spells per year, days per year, mean
@@ -52,6 +52,15 @@ Figures (as in the paper's Figs. 5, A1 and 6):
   <tag>_value_metrics.pdf    (--value-pdf 1, default) definitions, the full
                              table of all metrics x seasons, and all figures
 
+As in the 4a evaluation, where the comparison is valid without paired days
+(climate_extras.py):
+  <tag>_point_<name>.png         Hamburg (--point-*): monthly mean, wet days, Q-Q
+  <tag>_climate_qq.png           quantiles P1 to P99.95 of all cells
+  <tag>_climate_bias_boxes.png   bias of the metrics over the grid cells
+  <tag>_climate_spatial.png      precipitation: daily wet area, block means
+  <tag>_climate_gap_closed.png   gap closed per metric and season (--coarse)
+The Hamburg and spatial tables are in <tag>_climate_stats.txt and the PDF.
+
 The NN time axis: if its years match the {year} of the file name it is used;
 otherwise the days are taken as 1 Jan .. 31 Dec of that year (365 days =
 29 Feb dropped). Nothing is aligned day by day.
@@ -74,11 +83,16 @@ Use the stochastic NN output (*_sample.nc) for the distributional metrics: the
 mean of the predictive distribution is too narrow by construction.
 """
 import argparse
+import glob
+import sys
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from climate_extras import Extras  # noqa: E402
 
 SEASONS = {"ANN": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5),
            "JJA": (6, 7, 8), "SON": (9, 10, 11)}
@@ -269,6 +283,28 @@ def annual_cycle(x, dates, window=31):
     return (cs[window:] - cs[:-window]) / window
 
 
+def fast_nanquantile(x, q, chunk=4096):
+    """np.nanquantile(x, q, axis=0). nanquantile loops over the cells in Python;
+    cells without missing days are computed together (same result, much faster)."""
+    q = np.asarray(q, dtype="float64")
+    out = np.full(q.shape + (x.shape[1],), np.nan, dtype="float64")
+    for i in range(0, x.shape[1], chunk):
+        part = x[:, i:i + chunk]
+        ok = np.isfinite(part).all(0) if part.shape[0] else np.zeros(part.shape[1], bool)
+        res = np.full(q.shape + (part.shape[1],), np.nan, dtype="float64")
+        if ok.any():
+            # sorted along contiguous memory, linear interpolation as np.quantile
+            v = np.sort(np.ascontiguousarray(part[:, ok].T), axis=1)
+            pos = q * (v.shape[1] - 1)
+            lo = np.floor(pos).astype(int)
+            hi = np.minimum(lo + 1, v.shape[1] - 1)
+            res[..., ok] = (v[:, lo] * (1 - (pos - lo)) + v[:, hi] * (pos - lo)).T
+        if (~ok).any():
+            res[..., ~ok] = np.nanquantile(part[:, ~ok], q, axis=0)
+        out[..., i:i + chunk] = res
+    return out
+
+
 def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                    temp=None):
     """x (T, N) daily values of the valid cells. Returns {season: {metric:
@@ -293,11 +329,11 @@ def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                 d = xs[:, i:i + 2048] - m["mean"][i:i + 2048]
                 m3[i:i + 2048] = np.nanmean(d.astype("float64") ** 3, axis=0)
             m["skewness"] = m3 / m["std"] ** 3
-            qs = np.nanquantile(xs, quantiles, axis=0)
+            qs = fast_nanquantile(xs, quantiles)
             for q, v in zip(quantiles, qs):
                 m[f"q{q * 100:g}"] = v
-            m["_qlev"] = np.nanquantile(xs, QDIST_LEVELS, axis=0)
-            m["_qks"] = np.nanquantile(xs, KS_LEVELS, axis=0)
+            m["_qlev"] = fast_nanquantile(xs, QDIST_LEVELS)
+            m["_qks"] = fast_nanquantile(xs, KS_LEVELS)
             pairs = consecutive & sel[:-1] & sel[1:]
             m["ac1"] = lag1_autocorr(x, pairs)
             ys = yrs_all[sel]
@@ -321,8 +357,8 @@ def season_metrics(x, dates, years, quantiles, precip, wet_thr, ref=None,
                     hit = (xs < val) if op == "lt" else (xs > val)
                     m[f"freq_{label}"] = (hit & valid).sum(0) / np.maximum(valid.sum(0), 1)
             if sname == "ANN":
-                m["_p10"] = np.nanquantile(xs, 0.1, axis=0)
-                m["_p90"] = np.nanquantile(xs, 0.9, axis=0)
+                m["_p10"] = fast_nanquantile(xs, 0.1)
+                m["_p90"] = fast_nanquantile(xs, 0.9)
         if ref is not None:
             m["kss"] = ks_from_quantiles(m["_qks"], ref[sname]["_qks"])
             m["quantile_distance"] = np.nanmean(np.abs(m["_qlev"] - ref[sname]["_qlev"]), axis=0)
@@ -416,12 +452,25 @@ def open_series(pattern, years, var_name, member=None, grid=None, mask=None,
     import xarray as xr
     chunks, dates = [], []
     lat_lon = None
+    whole = None        # a pattern without {year}: one file with all years
+    if "{year}" not in pattern:
+        files = sorted(glob.glob(pattern.format(member=member if member is not None else "")))
+        if len(files) != 1:
+            raise FileNotFoundError(f"{len(files)} files instead of one for {pattern} "
+                                    f"(member {member})")
+        whole = xr.open_dataset(files[0], decode_times=True, use_cftime=True)
     for year in years:
-        fn = pattern.format(year=year, member=member if member is not None else "")
-        try:
-            ds = xr.open_dataset(fn, decode_times=True, use_cftime=True)
-        except Exception:
-            ds = xr.open_dataset(fn, decode_times=False)
+        if whole is not None:
+            tname = [d for d in whole.dims if "time" in d.lower()][0]
+            ds = whole.isel({tname: np.where(whole[tname].dt.year.values == year)[0]})
+            if ds.sizes[tname] == 0:
+                raise ValueError(f"{files[0]} has no data for {year}")
+        else:
+            fn = pattern.format(year=year, member=member if member is not None else "")
+            try:
+                ds = xr.open_dataset(fn, decode_times=True, use_cftime=True)
+            except Exception:
+                ds = xr.open_dataset(fn, decode_times=False)
         name = var_name or [v for v in ds.data_vars if ds[v].ndim >= 3][0]
         da = ds[name].squeeze(drop=True)
         tdim = [d for d in da.dims if "time" in d.lower()][0]
@@ -440,7 +489,8 @@ def open_series(pattern, years, var_name, member=None, grid=None, mask=None,
         dates.append(day_axis(da[tdim].values, year, vals.shape[0]))
         if lat_lon is None:
             lat_lon = (da[lat_n].values, da[lon_n].values)
-        ds.close()
+        if whole is None:
+            ds.close()
     x = np.concatenate(chunks)
     if mask is not None:
         x = x[:, mask]
@@ -528,12 +578,21 @@ def parse_args(argv=None):
     p.add_argument("--doy-max-cells", type=int, default=5000,
                    help="Cells (random fixed subset) for the day-of-year percentiles")
     p.add_argument("--hist-bins", type=int, default=60)
+    p.add_argument("--point-name", default="Hamburg")
+    p.add_argument("--point-lat", type=float, default=53.5511)
+    p.add_argument("--point-lon", type=float, default=9.9937)
+    p.add_argument("--point-radius-km", type=float, default=0.0,
+                   help="use all cells within this radius (0 = nearest valid cell)")
+    p.add_argument("--no-point-stats", dest="point_stats", action="store_false")
+    p.add_argument("--spatial-block-sizes", default="5,10,20,40",
+                   help="precipitation: edge lengths (cells) of the block means")
     p.add_argument("--value-pdf", default="1", choices=("0", "1"),
                    help="1: write <tag>_value_metrics.pdf (definitions, table, figures)")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--tag", default=None)
     a = p.parse_args(argv)
-    if a.var.lower() in ("tp", "pr", "precip", "precipitation"):
+    # also derived names such as tp_startday
+    if a.var.lower().split("_")[0] in ("tp", "pr", "precip", "precipitation"):
         a.precip = True
     a.tag = a.tag or f"{a.var}_climate"
     return a
@@ -575,9 +634,11 @@ def main(argv=None):
             bins = np.linspace(lo - pad, hi + pad, a.hist_bins + 1)
     ref_hist = pooled_hist(x_ref, d_ref, bins, a.precip, a.wet_threshold)
     ref_doy = doy_stats(x_ref, d_ref, a.precip, a.wet_threshold, a.doy_max_cells)
+    extras = Extras(a, lat, lon, mask, quantiles)
+    ex_ref = extras.add("reference", x_ref, d_ref, season_metrics)
     del x_ref
 
-    def evaluate(pattern, var_file, member):
+    def evaluate(source, pattern, var_file, member):
         x, d, _ = open_series(pattern, years, var_file, member=member,
                               grid=(lat, lon))
         x = x[:, mask]
@@ -585,15 +646,16 @@ def main(argv=None):
                            ref=ref_m, temp=temp)
         h = pooled_hist(x, d, bins, a.precip, a.wet_threshold)
         dy = doy_stats(x, d, a.precip, a.wet_threshold, a.doy_max_cells)
+        extras.add(source, x, d, season_metrics, ref=ex_ref)
         return m, h, dy
 
     nn_ms, c_ms, nn_h, c_h, nn_doy, c_doy = [], [], [], [], [], []
     for mem in members:
         print(f"NN member {mem if mem is not None else '-'}")
-        m, h, dy = evaluate(a.nn, a.var_file_nn, mem)
+        m, h, dy = evaluate("NN", a.nn, a.var_file_nn, mem)
         nn_ms.append(m), nn_h.append(h), nn_doy.append(dy)
         if a.coarse:
-            m, h, dy = evaluate(a.coarse, a.var_file_coarse, mem)
+            m, h, dy = evaluate("coarse", a.coarse, a.var_file_coarse, mem)
             c_ms.append(m), c_h.append(h), c_doy.append(dy)
 
     # ---- pooled values (area mean over the valid cells) ----------------
@@ -660,6 +722,18 @@ def main(argv=None):
             rows.append(dict(metric=metric, season=sname, source="reference",
                              member=None, value=r_val))
 
+    def gap(metric, nn, ref, coarse, ref_sd):
+        """gap closed of one value, as in the table above"""
+        if not np.isfinite(coarse):
+            return np.nan
+        if metric in DISTANCE_METRICS:
+            return 1 - nn / coarse if coarse > 0 else np.nan
+        _, _, u, btype = metric_info(metric)
+        return float(gap_closed(nn, ref, coarse, a.fgc_min_gap,
+                                ref_sd if (u == "var" and btype == "diff") else None))
+
+    extra_lines = extras.text(gap)
+    lines += extra_lines
     text = "\n".join(lines)
     print(text)
     (out_dir / f"{a.tag}_climate_stats.txt").write_text(text + "\n")
@@ -859,11 +933,14 @@ def main(argv=None):
     except Exception as e:
         print(f"WARNING: maps figure not written ({e})")
 
+    extras.figures(save, unit, maps, table, metric_info)
+
     # ---- VALUE PDF ----------------------------------------------------------
     if a.value_pdf == "1":
         try:
             write_value_pdf(out_dir / f"{a.tag}_value_metrics.pdf", a, table, figs,
-                            years, ref_years, members, int(mask.sum()), bool(c_ms), temp, unit)
+                            years, ref_years, members, int(mask.sum()), bool(c_ms), temp, unit,
+                            extra_lines)
         except Exception as e:
             print(f"WARNING: VALUE PDF not written ({e})")
     for f in figs:
@@ -872,7 +949,7 @@ def main(argv=None):
 
 
 def write_value_pdf(path, a, table, figs, years, ref_years, members, n_cells,
-                    have_coarse, temp, unit):
+                    have_coarse, temp, unit, extra_lines=()):
     """Definitions page, all metric x season rows as a table, then the figures."""
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
@@ -938,6 +1015,8 @@ def write_value_pdf(path, a, table, figs, years, ref_years, members, n_cells,
         text_pages(pdf, f"VALUE metrics, climate evaluation: {a.tag}", defs, size=7.5)
         text_pages(pdf, f"All metrics (area means over the valid cells): {a.tag}", rows,
                    size=6.6)
+        if extra_lines:
+            text_pages(pdf, f"Point and spatial statistics: {a.tag}", list(extra_lines)[1:])
         for f in figs:
             pdf.savefig(f)
     print(f"VALUE metrics PDF written to {path}")

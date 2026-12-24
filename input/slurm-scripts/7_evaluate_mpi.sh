@@ -39,7 +39,12 @@
 #                    metrics, see the 4b docstring -- otherwise output)
 #   --qdm-dir DIR    per-year QDM files (default: $WORK/mpige_2deg_qdm_<reg>/years),
 #                    used as --coarse when the target has a QDM-corrected
-#                    counterpart (<var>_era5 or <var>); otherwise no gap closed
+#                    counterpart (<var>_era5 or <var>)
+#   --mpi-dir DIR    raw 2deg MPI fields (default: $WORK/mpi-ge_<reg>); for
+#                    precipitation the coarse input is the raw MPI precipitation
+#                    tp/ in this folder (WORKFLOW_mpi_ge.md, section 6). Without
+#                    a coarse input there is no gap closed
+#   --point-radius-km R  Hamburg: all cells within R km (default 0: nearest cell)
 #   --eval-config F  same as giving EVAL_CONFIG as first argument
 #   --out-dir DIR    default <ML_PATH>/evaluations/<config>/<run>/mpi-<exp>/analysis_climate_<years>
 #   --dry-run        print the sbatch command only
@@ -54,7 +59,7 @@ HYRAS="${HYRAS:-$WORK/hyras_01deg}"
 MEMBERS="1-30"
 MEMBER_FORMAT='r{}i1p1f1'
 SSP="ssp370"; HIST=0; YEARS=""; VAR=""; REF="hyras"; NN_SUFFIX=""; REF_YEARS=""; HYRAS_REG=""
-QDM_DIR=""; OUT_DIR=""; DRY=0; EXP_NAME=""; EVAL_CFG_ARG=""
+QDM_DIR=""; MPI_DIR=""; RADIUS=0; OUT_DIR=""; DRY=0; EXP_NAME=""; EVAL_CFG_ARG=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,6 +74,8 @@ while [ $# -gt 0 ]; do
         --hyras-reg) HYRAS_REG="$2"; shift 2 ;;
         --nn-suffix) NN_SUFFIX="$2"; shift 2 ;;
         --qdm-dir) QDM_DIR="$2"; shift 2 ;;
+        --mpi-dir) MPI_DIR="$2"; shift 2 ;;
+        --point-radius-km) RADIUS="$2"; shift 2 ;;
         --out-dir) OUT_DIR="$2"; shift 2 ;;
         --eval-config) EVAL_CFG_ARG="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
@@ -151,6 +158,18 @@ if [ -n "$COARSE_KEY" ]; then
 else
     COARSE_PAT="none (no QDM field for $VAR under $QDM_DIR: no gap closed)"
 fi
+# precipitation is no input of the network, so it has no corrected file: compare
+# with the raw MPI precipitation (one file per member with all years)
+case "$VAR" in tp|tp_startday)
+    if [ -z "$COARSE_KEY" ]; then
+        COARSE_PAT="${MPI_DIR:-$WORK/mpi-ge_$REG}/tp/tp_day_${MODEL}_${MPIEXP}_{member}_*.nc"
+        if compgen -G "${COARSE_PAT/\{member\}/*}" >/dev/null; then
+            COARSE_ARGS=(--coarse "$COARSE_PAT" --var-file-coarse tp)
+        else
+            COARSE_PAT="none ($COARSE_PAT not found: no gap closed)"
+        fi
+    fi ;;
+esac
 mtpl="$(sed -n "s/^--steady-mask-file[[:space:]]\+\(.*\)$/\1/p" "$EVAL_CFG")"
 [ -n "$mtpl" ] || { echo "ERROR: no --steady-mask-file in eval-cnn-cerra-${TAG}.txt" >&2; exit 1; }
 MASK_REL="$(printf '%s' "$mtpl" | sed "s/{var}/$VAR/g; s/{reg}/$REG/g; s/{year}/$Y1/g")"
@@ -165,6 +184,7 @@ CMD=(python3 "$REPO/input/slurm-scripts/4b_climate_evaluation.py"
      --var-file-nn "$SHORT" --ref "$REF_PAT" --var-file-ref "$REF_VAR"
      --ref-years "$REF_YEARS" ${COARSE_ARGS[@]+"${COARSE_ARGS[@]}"}
      --years "$YEARS" --mask-file "$MASK_FILE" --mask-var "$SHORT"
+     --point-radius-km "$RADIUS"
      --out-dir "$OUT_DIR" --tag "${VAR}_mpi_${MPIEXP}")
 CMDLINE="$(printf '%q ' "${CMD[@]}")"
 
@@ -192,9 +212,11 @@ cat > "$JOB" <<EOF
 #SBATCH --time=04:00:00
 #SBATCH --output=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.out
 #SBATCH --error=$LOG_DIR/7_eval_mpi_${VAR}_${MPIEXP}_%j.err
-set -euo pipefail
+# /etc/bashrc and the mamba hooks read unset variables: set -u only afterwards
 source ~/.bashrc || true
+set -eo pipefail
 mamba activate crai
+set -u
 cd "$REPO"
 exec $CMDLINE
 EOF
