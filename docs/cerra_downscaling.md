@@ -320,6 +320,34 @@ which run in the same evaluation. The wet-day frequency appears in both
 sections with the same definition (value ≥ 1 mm/day); the spell table adds it
 for the P(wet) > 0.5 state and the coarse input.
 
+## 2c. Width of the noise (`4d_noise_width.py`)
+
+A hurdle sample links neighbouring cells with smoothed noise of the width
+`--hurdle-sigma-px` (6 cells in the generator, not fitted). The script draws again
+from the saved `*_hurdle_params.nc` with several widths and compares the fields with
+the reference. No GPU, no new inference:
+
+```bash
+input/slurm-scripts/4d_srun_noise_width.sh input/levante/eval-cnn-cerra-tp-....txt \
+    --years 2015-2019 --out-dir evaluations/noise_width
+```
+
+- Config: the eval config with which these years were evaluated (its `--test-names`
+  must contain them). ERA5-driven runs only: the CRPS compares single days.
+- `--widths 0,3,6,9,12` (cells, 0 = every cell on its own), `--draws 10`, `--seed`.
+- Choose the width on the validation years, not on the test years.
+- The 1 x 1 rows must be (nearly) equal for all widths: the width does not change the
+  distribution of a single cell.
+- Block means too variable: width too large. Not variable enough: too small. The block
+  CRPS is a proper score and punishes both.
+- If no width fits all block sizes, the real correlation changes with the weather
+  (showers, fronts); one fixed width cannot follow that.
+
+Then change `--hurdle-sigma-px` by hand in the eval config of the trained run. The
+network does not have to be trained again, the width is only used for drawing. Do not
+change `hurdle_sigma_px` in `cerra_experiment_config.py` for a trained run: it is part of
+the hash and gives a new run name.
+
 ## 3. Residual targets
 
 The model predicts only the **correction** to the coarse field: target = 0.1°
@@ -516,10 +544,11 @@ literature. The closest precedent is DeepSD (Vandal et al. 2017), a stack of
 super-resolution CNNs in which every step gets the high-resolution elevation of
 its own grid; here the same happens inside one network. The coarse encoder with
 an upsampling-only decoder follows the reference U-Net of the intercomparison
-(section 9), which feeds its statics only at the input. Whether the multi-scale
-terrain input helps is untested: compare against the same run with the statics
-only at the input (`--paper-unet --paper-unet-statics`, or the asymmetric net
-with `--asym-static-features`) before relying on it.
+(section 9), which has no statics at all; `--paper-unet-statics` adds them at the
+2° input and once at 0.1° before the output layer. Whether the multi-scale
+terrain input helps is untested. A comparison with `--paper-unet
+--paper-unet-statics` changes more than the terrain input (depth, upsampling,
+masks, channels), so it does not show the effect of the pyramid alone.
 
 `--gnn-layers` defaults to 0 (off). Only `tp-ceu0125-daily-hurdle-asym` sets
 `gnn_layers=1`; compare it with the same run without the GNN.
