@@ -658,6 +658,16 @@ TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle"
              window=None, steady_region="gerbox", local_norm="gridpoint",
              **TP_TRAIN, **TP_HEAD, **ASYM)
 add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
+# published baseline: U-Net of Gonzalez-Abad & Gutierrez (2025), model/paper_unet.py,
+# with the same data, predictors and loss as TP_CFG; "" = predictors only (as published),
+# "-terrain" = plus the statics at 2 deg and before the output layer
+PAPER = dict(input_grid="native", static=TERRAIN_STATIC + LSM,
+             hurdle_head="features", paper_unet=True)
+for tag, statics in (("", False), ("-terrain", True)):
+    add(f"tp-{TP_BOX}-startday-hurdle-paper{tag}-localnorm-gerbox",
+        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+            window=None, steady_region="gerbox", local_norm="gridpoint",
+            **TP_TRAIN, **PAPER, paper_unet_statics=statics), era5="only")
 
 
 # -----------------------------------------------------------------------------
