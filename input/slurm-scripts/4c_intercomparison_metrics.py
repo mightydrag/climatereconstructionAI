@@ -151,6 +151,7 @@ def load_run(m4a, argv):
     args.var_file_nn = args.var_file_nn or None
     args.mask_file = args.mask_file or None
     var, _, _, files, mask_file, _, _, _ = m4a.resolve_inputs(args)
+    args.var = args.var or var              # config mode: needed to find the file variable
     if mask_file and "{" in str(mask_file):
         mask_file = m4a.subst_tokens(mask_file, var)
     years = sorted(files)
@@ -173,7 +174,8 @@ def load_run(m4a, argv):
             unit = str(ref.attrs.get("units", "")).strip()
     return dict(nn=np.concatenate(nn_l), ref=np.concatenate(ref_l),
                 dates=pd.DatetimeIndex(np.concatenate([d.values for d in dates])),
-                lat=lat, lon=lon, var=var, var_file=var_file, unit=unit, years=years)
+                lat=lat, lon=lon, var=var, var_file=var_file, unit=unit, years=years,
+                files=files, args=args)
 
 
 def kind_of(m4a, var, var_file, forced):
