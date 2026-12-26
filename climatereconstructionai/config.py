@@ -1048,9 +1048,10 @@ def set_common_args():
         "--hurdle-sigma-px",
         type=float,
         default=6.0,
-        help="Decorrelation length in pixels of the correlated Gaussian noise "
-        "used for spatially coherent sampling from the hurdle-gamma head "
-        "(used at evaluation when --n-ensemble-members > 1)",
+        help="Width (sigma) in pixels of the Gaussian kernel that smooths the noise "
+        "used for spatially coherent sampling from the hurdle-gamma head; the "
+        "correlation of the noise at distance d is exp(-d^2 / (4 sigma^2)). Used "
+        "at evaluation by --write-sample and when --n-ensemble-members > 1",
     )
     arg_parser.add_argument(
         "--n-ensemble-members",

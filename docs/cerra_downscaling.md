@@ -320,6 +320,34 @@ which run in the same evaluation. The wet-day frequency appears in both
 sections with the same definition (value ≥ 1 mm/day); the spell table adds it
 for the P(wet) > 0.5 state and the coarse input.
 
+## 2c. Width of the noise (`4d_noise_width.py`)
+
+A hurdle sample links neighbouring cells with smoothed noise of the width
+`--hurdle-sigma-px` (6 cells in the generator, not fitted). The script draws again
+from the saved `*_hurdle_params.nc` with several widths and compares the fields with
+the reference. No GPU, no new inference:
+
+```bash
+input/slurm-scripts/4d_srun_noise_width.sh input/levante/eval-cnn-cerra-tp-....txt \
+    --years 2015-2019 --out-dir evaluations/noise_width
+```
+
+- Config: the eval config with which these years were evaluated (its `--test-names`
+  must contain them). ERA5-driven runs only: the CRPS compares single days.
+- `--widths 0,3,6,9,12` (cells, 0 = every cell on its own), `--draws 10`, `--seed`.
+- Choose the width on the validation years, not on the test years.
+- The 1 x 1 rows must be (nearly) equal for all widths: the width does not change the
+  distribution of a single cell.
+- Block means too variable: width too large. Not variable enough: too small. The block
+  CRPS is a proper score and punishes both.
+- If no width fits all block sizes, the real correlation changes with the weather
+  (showers, fronts); one fixed width cannot follow that.
+
+Then change `--hurdle-sigma-px` by hand in the eval config of the trained run. The
+network does not have to be trained again, the width is only used for drawing. Do not
+change `hurdle_sigma_px` in `cerra_experiment_config.py` for a trained run: it is part of
+the hash and gives a new run name.
+
 ## 3. Residual targets
 
 The model predicts only the **correction** to the coarse field: target = 0.1°
@@ -516,10 +544,11 @@ literature. The closest precedent is DeepSD (Vandal et al. 2017), a stack of
 super-resolution CNNs in which every step gets the high-resolution elevation of
 its own grid; here the same happens inside one network. The coarse encoder with
 an upsampling-only decoder follows the reference U-Net of the intercomparison
-(section 9), which feeds its statics only at the input. Whether the multi-scale
-terrain input helps is untested: compare against the same run with the statics
-only at the input (`--paper-unet --paper-unet-statics`, or the asymmetric net
-with `--asym-static-features`) before relying on it.
+(section 9), which has no statics at all; `--paper-unet-statics` adds them at the
+2° input and once at 0.1° before the output layer. Whether the multi-scale
+terrain input helps is untested. A comparison with `--paper-unet
+--paper-unet-statics` changes more than the terrain input (depth, upsampling,
+masks, channels), so it does not show the effect of the pyramid alone.
 
 `--gnn-layers` defaults to 0 (off). Only `tp-ceu0125-daily-hurdle-asym` sets
 `gnn_layers=1`; compare it with the same run without the GNN.
@@ -738,7 +767,24 @@ uses no statics and no time window: `--paper-unet-statics` adds the statics
 the `--recurrent-steps` step is used. Options: `--paper-unet-base`,
 `--paper-unet-levels`, `--paper-unet-kernel`, `--paper-unet-no-batch-norm`,
 `--paper-unet-upsample-conv`. Examples: `tp-ceu0125-daily-hurdle-paper`,
-`t2m-td-ceu0125-daily-gauss-paper`.
+`t2m-td-ceu0125-daily-gauss-paper`; for `tp_startday`
+`tp-ger32-startday-hurdle-paper-localnorm-gerbox-era5` (without statics, as published)
+and `tp-ger32-startday-hurdle-paper-terrain-localnorm-gerbox-era5`, with the data,
+predictors and loss of `tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5`.
+
+The original symmetric CRAI U-Net (320 -> 10 -> 320, terrain at 0.1°) runs with the same
+data and loss as `tp-ger32-startday-hurdle-sym-localnorm-gerbox-era5` (2° predictors
+interpolated to 320 × 320 inside the model, `--fusion-level 0`) and
+`tp-ger32-startday-hurdle-symdeep-localnorm-gerbox-era5` (2° predictors join at the
+20 × 20 encoder level). Both read the native 2° files, also with the MPI-GE driver.
+
+Number of doublings: the reference goes from 1.5° to 0.05° (factor 30) with only two
+doublings after the decoder. Its predictors cover a much larger area (31 × 42 cells,
+about 46° × 63°, padded to 64 × 64) than its output (256 × 256 cells, about 13° × 13°),
+so the maps grow only by a factor of 4 in cells, and the network has to learn which
+part of the input belongs to an output cell. Here input and output cover the same box
+(16 × 16 cells of 2° and 320 × 320 cells of 0.1°), so five doublings are needed
+(16 → 512, resized to 320) and every cell stays above its own location.
 
 Using the reference code directly instead would lose the static fields, the
 time window, the joint targets with Td ≤ T, the masks and the whole

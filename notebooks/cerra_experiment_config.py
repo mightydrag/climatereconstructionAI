@@ -503,7 +503,7 @@ METHODS = {
                             hurdle_shift=True,         # gamma on the excess over the threshold
                             write_sample=True,         # eval: one random draw -> *_sample.nc
                             hurdle_threshold=0.1,      # mm
-                            hurdle_sigma_px=6,         # 60 km at 0.1 deg
+                            hurdle_sigma_px=6,         # kernel width 60 km at 0.1 deg
                             n_ensemble_members=10),
     # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
     # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
@@ -660,6 +660,25 @@ TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle"
              window=None, steady_region="gerbox", local_norm="gridpoint",
              **TP_TRAIN, **TP_HEAD, **ASYM)
 add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
+# published baseline: U-Net of Gonzalez-Abad & Gutierrez (2025), model/paper_unet.py,
+# with the same data, predictors and loss as TP_CFG; "" = predictors only (as published),
+# "-terrain" = plus the statics at 2 deg and before the output layer
+PAPER = dict(input_grid="native", static=TERRAIN_STATIC + LSM,
+             hurdle_head="features", paper_unet=True)
+for tag, statics in (("", False), ("-terrain", True)):
+    add(f"tp-{TP_BOX}-startday-hurdle-paper{tag}-localnorm-gerbox",
+        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+            window=None, steady_region="gerbox", local_norm="gridpoint",
+            **TP_TRAIN, **PAPER, paper_unet_statics=statics), era5="only")
+# original symmetric CRAI U-Net (model/net.py, 320 -> 10 -> 320), same data and loss;
+# terrain enters at 0.1 deg, "-sym": the 2 deg predictors are interpolated to 320 x 320
+# and enter the first layer too, "-symdeep": they join at the 20 x 20 encoder level
+SYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, hurdle_head="features")
+for tag, level in (("sym", 0), ("symdeep", None)):
+    add(f"tp-{TP_BOX}-startday-hurdle-{tag}-localnorm-gerbox",
+        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+            window=None, steady_region="gerbox", local_norm="gridpoint",
+            **TP_TRAIN, **SYM, fusion_level=level), era5="only")
 
 # for _b, _lr in ((16, 7e-5), (32, 1e-4), (64, 1.4e-4)):
 #     add(f"tp-{TP_BOX}-bs{_b}",
