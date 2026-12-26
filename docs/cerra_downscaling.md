@@ -20,6 +20,8 @@ Contents
 9. [Options from the reference implementation; paper U-Net baseline](#9-options-from-the-reference-implementation-paper-u-net-baseline)
 10. [Local predictor standardisation](#10-local-predictor-standardisation)
 11. [Workflow overview](#11-workflow-overview)
+12. [Masks](#12-masks-notebooks2a_grid_change_cerra_gerpy)
+13. [Perfect-prognosis assumption diagnostics](#13-perfect-prognosis-assumption-diagnostics)
 
 ---
 
@@ -984,3 +986,44 @@ probabilities (calibrated on synthetic data), the spell counting on
 hand-made series, and pass 3 of the 4a script end to end on synthetic data
 with stubbed file loaders (no real NetCDF files, xarray not available
 offline). `--local-norm` has unit tests (`tests/test_local_norm.py`).
+
+## 13. Perfect-prognosis assumption diagnostics
+
+`python -m climatereconstructionai.pp_diagnostics` tests the two
+predictor-side perfect-prognosis assumptions of Maraun & Widmann (2018) that
+Quesada-Chacón et al. (2023, doi:10.1029/2023EF003531) check before trusting a
+projected ensemble, on the 2° input grid and over the calibration period:
+
+1. **bias-free predictors**: per variable and ensemble member, the raw and the
+   QDM-corrected driving fields (e.g. MPI-GE historical) are compared against
+   the reference (ERA5) with relative mean bias, variance ratio and the
+   two-sample KS statistic + p-value (the portrait-plot metrics of their
+   Fig. 4; ideal 0, 1, p >= 0.05). The corrected fields should be clearly
+   closer to the ideal than the raw ones — this measures whether the QDM
+   actually closed the gap.
+2. **informativeness / time-invariance**: range coverage, the fraction of
+   driving values inside the reference training period's [min, max], per
+   variable (pooled; per cell with `--maps-out`). A unit or grid mismatch
+   between the datasets (their total-cloud-cover [0,1] vs [0,100] anecdote)
+   shows up as coverage near 0; future-climate values outside the training
+   range as coverage < 1.
+
+```bash
+python -m climatereconstructionai.pp_diagnostics \
+    --ref "/work/.../era5_data/{key}/era5_dm_{var}_*_{reg}_2deg.nc" \
+    --mod "/work/mpige_2deg/{key}/{key}_day_MPI-ESM1-2-LR_historical_*.nc" \
+    --qdm-mod "/work/mpige_2deg_qdm/{key}/{key}_day_MPI-ESM1-2-LR_historical_*_qdm.nc" \
+    --vars t2m,tp,q850 --keys auto \
+    --period 1985-2014 --time-floor D \
+    --out pp_diagnostics.csv --maps-out pp_coverage.nc
+```
+
+`--vars` takes `MOD_NAME[:REF_NAME]` as in `quantile_mapping.ensemble` (folder
+keys of `variables.py` work); members are grouped from the file names
+(`--member-regex`). Output: a CSV with one row per variable/member/dataset
+(raw, qdm), a printed member-mean summary, and optionally a NetCDF with the
+per-cell coverage maps (`cov_<var>_<dataset>`, member/lat/lon). Statistics pool
+all cells and time steps (NaNs masked); the KS test is subsampled to
+`--ks-max-points` values (fixed seed). Tests: `tests/test_pp_diagnostics.py`,
+including an end-to-end check that QDM-corrected fields score closer to the
+ideal than raw ones.
