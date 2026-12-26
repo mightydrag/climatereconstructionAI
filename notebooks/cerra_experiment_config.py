@@ -668,6 +668,15 @@ for tag, statics in (("", False), ("-terrain", True)):
         exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
             window=None, steady_region="gerbox", local_norm="gridpoint",
             **TP_TRAIN, **PAPER, paper_unet_statics=statics), era5="only")
+# original symmetric CRAI U-Net (model/net.py, 320 -> 10 -> 320), same data and loss;
+# terrain enters at 0.1 deg, "-sym": the 2 deg predictors are interpolated to 320 x 320
+# and enter the first layer too, "-symdeep": they join at the 20 x 20 encoder level
+SYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, hurdle_head="features")
+for tag, level in (("sym", 0), ("symdeep", None)):
+    add(f"tp-{TP_BOX}-startday-hurdle-{tag}-localnorm-gerbox",
+        exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+            window=None, steady_region="gerbox", local_norm="gridpoint",
+            **TP_TRAIN, **SYM, fusion_level=level), era5="only")
 
 
 # -----------------------------------------------------------------------------

@@ -743,6 +743,12 @@ the `--recurrent-steps` step is used. Options: `--paper-unet-base`,
 and `tp-ger32-startday-hurdle-paper-terrain-localnorm-gerbox-era5`, with the data,
 predictors and loss of `tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5`.
 
+The original symmetric CRAI U-Net (320 -> 10 -> 320, terrain at 0.1°) runs with the same
+data and loss as `tp-ger32-startday-hurdle-sym-localnorm-gerbox-era5` (2° predictors
+interpolated to 320 × 320 inside the model, `--fusion-level 0`) and
+`tp-ger32-startday-hurdle-symdeep-localnorm-gerbox-era5` (2° predictors join at the
+20 × 20 encoder level). Both read the native 2° files, also with the MPI-GE driver.
+
 Number of doublings: the reference goes from 1.5° to 0.05° (factor 30) with only two
 doublings after the decoder. Its predictors cover a much larger area (31 × 42 cells,
 about 46° × 63°, padded to 64 × 64) than its output (256 × 256 cells, about 13° × 13°),
