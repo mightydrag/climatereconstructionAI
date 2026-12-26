@@ -162,12 +162,14 @@ $S/7_evaluate_mpi.sh "$CFG" --historical --ref cerra --members 1-9
 
 - `--members`: the members that were run in step 5.
 - Job logs: `input/slurm-scripts/7_eval_log/`.
+- All indices are explained in `docs/evaluation_indices.md`.
 - `--ref cerra` is required for `tp_startday`; HYRAS (the default) is available for
   `tp`, `t2m`, `t2max`, `t2min`, `dewpoint` and `relative_humidity`.
 - The `sample` field is used automatically where the run writes one.
 - As in step 3, there are also statistics and a figure for Hamburg (nearest cell, or all
   cells within `--point-radius-km 25`), Q-Q plots, box plots over the grid cells and the
-  spatial structure. Day-by-day scores (RMSE, correlation, CRPS, ROC) are left out.
+  spatial structure, and from CORDEX-ML-Bench LHD (histogram, heavy rain), RALSD
+  (spatial spectrum) and the RMSE of the SDII / Rx1day / P99 maps. Day-by-day scores (RMSE, correlation, CRPS, ROC) are left out.
 - Gap closed needs the raw MPI precipitation on the 2° grid as coarse input. Prepare it
   once, then repeat the evaluation:
 

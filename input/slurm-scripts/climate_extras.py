@@ -1,7 +1,7 @@
 """The parts of the 4a evaluation that are valid for a free-running climate model
 (used by 4b_climate_evaluation.py): point / area statistics (Hamburg), Q-Q plots,
 box plots of the bias over the grid cells, spatial structure (wet area, block
-means) and a heatmap of the gap closed. Everything compares statistics of the
+means), the CORDEX-ML-Bench distances LHD (histogram) and RALSD (spectrum), and a heatmap of the gap closed. Everything compares statistics of the
 whole period; no day of the model is compared with the same day of the reference.
 """
 import warnings
@@ -9,6 +9,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+SEASONS = {"ANN": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5),
+           "JJA": (6, 7, 8), "SON": (9, 10, 11)}
 QQ_LEVELS = np.concatenate([np.arange(1, 99) / 100, 1 - np.geomspace(0.01, 0.0005, 12)])
 STYLE = {"reference": dict(color="k"), "NN": dict(color="C0"),
          "coarse": dict(color="C1", ls="--")}
@@ -63,6 +65,55 @@ def block_stats(x, dates, w):
     return dict(std=b.std(0).mean(), p95=q[0].mean(), p99=q[1].mean(), rx1day=rx.mean())
 
 
+def bounding_box(shape, mask):
+    """Slices of the smallest rectangle with all valid cells."""
+    m = mask.reshape(shape)
+    iy, ix = np.where(m.any(1))[0], np.where(m.any(0))[0]
+    return slice(iy[0], iy[-1] + 1), slice(ix[0], ix[-1] + 1)
+
+
+def radial_bins(ny, nx, dy, dx):
+    """(bin of every rfft2 coefficient, weight, wavenumber of the bins in 1/km).
+    Bins have the width 1 / (longest side) up to the shorter Nyquist wavenumber;
+    dy, dx: grid spacing in km. Bin 0 (the area mean) and larger k are left out."""
+    ky, kx = np.fft.fftfreq(ny, dy)[:, None], np.fft.rfftfreq(nx, dx)[None, :]
+    dk = 1 / max(ny * dy, nx * dx)
+    b = np.rint(np.hypot(ky, kx) / dk).astype(int)
+    n = int(np.floor(0.5 / max(dy, dx) / dk))
+    w = np.full(b.shape, 2.0)            # rfft2 holds one half of the spectrum
+    w[:, 0] = 1
+    if nx % 2 == 0:
+        w[:, -1] = 1
+    w[(b < 1) | (b > n)] = 0
+    return np.where(w > 0, b, 0), w, np.arange(1, n + 1) * dk
+
+
+def radial_psd_sum(fields, bins, weight, n_bins):
+    """Radially averaged power spectrum, summed over the days (T, ny, nx)."""
+    power = np.zeros(bins.shape)
+    for f in fields:
+        power += np.abs(np.fft.rfft2(f)) ** 2
+    total = np.bincount(bins.ravel(), (power * weight).ravel(), n_bins + 1)
+    count = np.bincount(bins.ravel(), weight.ravel(), n_bins + 1)
+    return (total[1:] / np.maximum(count[1:], 1)) / fields.shape[1] / fields.shape[2]
+
+
+def ralsd(psd, ref):
+    """Log spectral distance [dB] of two (period-mean) spectra."""
+    ok = (psd > 0) & (ref > 0)
+    return float(np.sqrt(np.mean((10 * np.log10(psd[ok] / ref[ok])) ** 2))) if ok.any() else np.nan
+
+
+def lhd(counts, ref, min_count=10):
+    """Logarithmic histogram distance [dB]: RMS difference of the log frequencies
+    over the bins with more than min_count values in both histograms."""
+    ok = (counts > min_count) & (ref > min_count)
+    if not ok.any():
+        return np.nan
+    f, g = counts[ok] / counts.sum(), ref[ok] / ref.sum()
+    return float(np.sqrt(np.mean((10 * np.log10(f / g)) ** 2)))
+
+
 class Extras:
     """Collects the small per-dataset summaries while 4b holds the full field."""
 
@@ -88,6 +139,21 @@ class Extras:
                 if w.shape[1]:
                     self.blocks[f"{s}x{s} cells"] = w
             self.blocks["whole area"] = block_matrix(self.shape, mask, None)
+        # histogram bins (LHD) are fixed when the reference is added
+        self.width = a.lhd_bin_width or (1.0 if a.precip else 0.5)
+        self.origin = 0.0
+        self.box = None
+        if n and min(self.shape) > 1:
+            sy, sx = bounding_box(self.shape, mask)
+            la = np.asarray(lat, float)[sy]
+            ny, nx = la.size, sx.stop - sx.start
+            if min(ny, nx) >= 8:
+                dy = 111.2 * abs(la[-1] - la[0]) / (ny - 1)
+                lo = np.asarray(lon, float)[sx]
+                dx = 111.2 * abs(lo[-1] - lo[0]) / (nx - 1) * np.cos(np.radians(la.mean()))
+                self.box = (sy, sx)
+                self.rad = radial_bins(ny, nx, dy, dx)
+                self.valid_share = float(mask.reshape(self.shape)[sy, sx].mean())
 
     def add(self, source, x, dates, season_metrics, ref=None):
         """x (T, valid cells). ref: Extras.data entry of the reference (for KSS)."""
@@ -113,8 +179,56 @@ class Extras:
             ok = np.isfinite(x)
             d["wet_area"] = ((x >= a.wet_threshold) & ok).sum(1) / np.maximum(ok.sum(1), 1)
             d["blocks"] = {k: block_stats(x, dates, w) for k, w in self.blocks.items()}
+        self._distribution(d, x, months)
         self.data[source].append(d)
         return d
+
+    def _distribution(self, d, x, months):
+        """Histogram counts and mean spectrum per season."""
+        if not self.data["reference"]:
+            self.origin = 0.0 if self.a.precip else self.width * np.floor(np.nanmin(x) / self.width)
+        d["hist"], d["psd"] = {}, {}
+        base = int(round(100 / self.width))      # room for values below the reference
+        for s, mons in SEASONS.items():
+            if s == "ANN":
+                continue
+            xs = x[np.isin(months, mons)]
+            v = xs[np.isfinite(xs)]
+            i = np.floor((v - self.origin) / self.width).astype(np.int64) + base
+            d["hist"][s] = np.bincount(np.clip(i, 0, None), minlength=1).astype(float)
+            if self.box and len(xs):
+                bins, weight, k = self.rad
+                psd = np.zeros(k.size)
+                for j in range(0, len(xs), 200):
+                    part = np.nan_to_num(xs[j:j + 200])
+                    full = np.zeros((len(part), self.mask.size), dtype="float32")
+                    full[:, self.mask] = part
+                    full = full.reshape(-1, *self.shape)[:, self.box[0], self.box[1]]
+                    psd += radial_psd_sum(full, bins, weight, k.size)
+                d["psd"][s] = (psd, len(xs))
+        n = max(h.size for h in d["hist"].values())
+        d["hist"] = {s: np.pad(h, (0, n - h.size)) for s, h in d["hist"].items()}
+        d["hist"]["ANN"] = sum(d["hist"].values())
+        if d["psd"]:
+            d["psd"]["ANN"] = (sum(p for p, _ in d["psd"].values()),
+                               sum(m for _, m in d["psd"].values()))
+            d["psd"] = {s: p / m for s, (p, m) in d["psd"].items()}
+
+    def distances(self):
+        """[(metric, season, [NN members], [coarse members])] of LHD and RALSD."""
+        out, ref = [], self.data["reference"][0]
+
+        def hist(d, s):
+            h, r = d["hist"][s], ref["hist"][s]
+            n = max(h.size, r.size)
+            return lhd(np.pad(h, (0, n - h.size)), np.pad(r, (0, n - r.size)))
+        for metric, f, key in (("lhd", hist, "hist"),
+                               ("ralsd", lambda d, s: ralsd(d["psd"][s], ref["psd"][s]), "psd")):
+            for s in SEASONS:
+                if all(s in d[key] for r in self.data.values() for d in r):
+                    out.append((metric, s, [f(d, s) for d in self.data["NN"]],
+                                [f(d, s) for d in self.data["coarse"]]))
+        return out
 
     # -------------------------------------------------------------- text
     def point_label(self):
@@ -212,6 +326,7 @@ class Extras:
             jobs.insert(0, (f"point_{a.point_name.lower().replace(' ', '_')}", self._fig_point))
         if self.blocks:
             jobs.append(("climate_spatial", self._fig_spatial))
+        jobs.append(("climate_lhd_ralsd", self._fig_distances))
         if self.data["coarse"]:
             jobs.append(("climate_gap_closed", self._fig_gap))
         for name, f in jobs:
@@ -318,6 +433,45 @@ class Extras:
             ax.set_xticklabels([k.replace(" cells", "") for k in keys], rotation=20)
             ax.set_title(f"{lab} of block means, model / reference")
         fig.suptitle(f"{self.a.tag}: spatial structure")
+        return fig
+
+    def _fig_distances(self, plt, unit, *_):
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))
+        value = {(m, s): (np.mean(nn), np.mean(c) if c else np.nan)
+                 for m, s, nn, c in self.distances()}
+        base = int(round(100 / self.width))
+        for src, runs in self.data.items():
+            if not runs:
+                continue
+            j = {"NN": 0, "coarse": 1}.get(src)
+
+            def label(metric):
+                return src if j is None else f"{src}: {metric.upper()} {value[metric, 'ANN'][j]:.2f} dB"
+            n = max(d["hist"]["ANN"].size for d in runs)
+            h = np.mean([np.pad(d["hist"]["ANN"], (0, n - d["hist"]["ANN"].size))
+                         for d in runs], axis=0)
+            i = np.where(h > 10)[0]
+            x = self.origin + (i - base + 0.5) * self.width
+            axes[0].plot(x, h[i] / h.sum(), lw=1.6, label=label("lhd"), **STYLE[src])
+            if self.box:
+                axes[1].plot(1 / self.rad[2], np.mean([d["psd"]["ANN"] for d in runs], axis=0),
+                             lw=1.6, label=label("ralsd"), **STYLE[src])
+        axes[0].set_yscale("log")
+        axes[0].set_xlabel(f"daily value {unit}, bins of {self.width:g}")
+        axes[0].set_ylabel("share of all values")
+        axes[0].set_title("Histogram of all days and cells")
+        axes[0].legend(fontsize=8)
+        if self.box:
+            axes[1].set_xscale("log")
+            axes[1].set_yscale("log")
+            axes[1].invert_xaxis()
+            axes[1].set_xlabel("wavelength [km] (small scales on the right)")
+            axes[1].set_ylabel("power")
+            axes[1].set_title("Mean spatial spectrum of the daily fields")
+            axes[1].legend(fontsize=8)
+        else:
+            axes[1].axis("off")
+        fig.suptitle(f"{self.a.tag}: whole year")
         return fig
 
     def _fig_gap(self, plt, unit, maps, table, metric_info):

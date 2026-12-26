@@ -502,7 +502,7 @@ METHODS = {
                             hurdle_shift=True,         # gamma on the excess over the threshold
                             write_sample=True,         # eval: one random draw -> *_sample.nc
                             hurdle_threshold=0.1,      # mm
-                            hurdle_sigma_px=6,         # 60 km at 0.1 deg
+                            hurdle_sigma_px=6,         # kernel width 60 km at 0.1 deg
                             n_ensemble_members=10),
     # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
     # region); the Tmin<=Tmax / Td<=T parameterisations apply to the mean
