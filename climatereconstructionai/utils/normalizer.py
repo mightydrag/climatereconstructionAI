@@ -65,8 +65,9 @@ def img_normalization(img_data, train_stats):
             if not np.isfinite(img_std[-1]) or np.float32(img_std[-1]) == 0.0:
                 print(
                     "WARNING: '{}' has a zero or non-finite standard deviation; "
-                    "the z-normalization std is set to 1.0 (the field is "
-                    "constant, it normalizes to ~0)".format(cfg.data_types[i])
+                    "the z-normalization std is set to 1.0. The field is the same "
+                    "everywhere (or has no valid values): the network gets NO "
+                    "information from it".format(cfg.data_types[i])
                 )
                 img_std[-1] = 1.0
             img_znorm.append(transforms.Normalize(mean=[img_mean[-1]], std=[img_std[-1]]))

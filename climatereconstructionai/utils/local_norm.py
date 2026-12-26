@@ -93,8 +93,12 @@ def compute_entry_stats(arrays, months, mode, data_type):
     s = np.zeros((n_groups,) + shape)
     s2 = np.zeros((n_groups,) + shape)
     n = np.zeros((n_groups,) + shape)
+    low, high = np.full(shape, np.inf), np.full(shape, -np.inf)
     for f, a in enumerate(arrays):
         a = np.asarray(a, dtype="float64")
+        finite = np.isfinite(a)
+        low = np.minimum(low, np.where(finite, a, np.inf).min(axis=0))
+        high = np.maximum(high, np.where(finite, a, -np.inf).max(axis=0))
         if mode == "monthly":
             if months is None or months[f] is None:
                 raise ValueError(
@@ -120,9 +124,16 @@ def compute_entry_stats(arrays, months, mode, data_type):
         var = np.maximum(s2 / n - mean * mean, 0.0)
         std = np.sqrt(var)
 
-    finite_std = std[np.isfinite(std)]
-    if finite_std.size == 0 or finite_std.max() <= 1e-12 * max(1.0, np.nanmax(np.abs(mean))):
-        return None  # static field (orography, terrain, land-sea fraction, ...)
+    # static field (orography, terrain, land-sea fraction, ...): no change in time
+    # in any cell. Tested on the range, not on std: std = sqrt(s2 / n - mean^2) of a
+    # constant is not 0 but up to ~1e-7 * |mean| after a sum over many days, and the
+    # field would be standardised to 0 (the network then gets no terrain).
+    has_data = high >= low
+    if not has_data.any():
+        return None
+    scale = max(np.abs(low[has_data]).max(), np.abs(high[has_data]).max())
+    if (high[has_data] - low[has_data]).max() <= 1e-6 * scale:
+        return None
 
     if mode == "monthly":
         # a month without training data (e.g. --input-months) falls back to
