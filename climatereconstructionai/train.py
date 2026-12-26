@@ -32,7 +32,8 @@ from .utils.profiler import load_profiler
 
 def train(arg_file=None):
     # Configure logging
-    logging.basicConfig(level=logging.DEBUG, format="%(levelname)s: %(message)s")
+    # INFO, not DEBUG: DEBUG also prints the internals of other packages (matplotlib font search)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     # Log messages
     logging.debug("This is a debug message (verbose)")
