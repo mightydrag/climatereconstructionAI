@@ -472,6 +472,7 @@ MODEL_DEFAULTS = {
     "n_iters_val": 20,
     "early_stopping_mode": "best",
     "early_stopping_patience": 25,
+    "use_train_stats": True,
 }
 
 # Short smoke tests: same data/model/loss, only a few thousand iterations. Checks
@@ -523,9 +524,10 @@ METHODS = {
 # ---- 2e. predictor lists, static fields, asymmetric U-Net ----------------------
 # just lists, combine with +
 # upper-air predictors of the current precipitation and VPD models
-UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "q700", "v700", "u700", "t700",
-                "q500", "v500", "u500", "t500",
-                "z700", "z500", "mslp"]
+UPPER_AIR_PR = ["q850", "v850", "u850", "t850", "z850",
+                "q700", "v700", "u700", "t700", "z700",
+                "q500", "v500", "u500", "t500", "z500",
+                "mslp"]
 
 # specific humidity aloft: trained from ERA5 (CERRA has no q on pressure levels),
 # MPI-GE hus at inference (variables.py: era5 source, multiplicative QDM)
@@ -643,8 +645,8 @@ add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="
 # Hurdle-gamma head, asymmetric U-Net, grid-point local norm of the predictors.
 TP_BOX = "ger32"
 TP_TRAIN = dict(
-    lr=5e-5, batch_size=8, conv_factor=512, max_iter=100000,
-    n_iters_val=20,                # validation batches per check
+    lr=5e-4, batch_size=32, conv_factor=512, max_iter=100000,
+    n_iters_val=229,                # validation batches per check
     log_interval=200,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
     n_ensemble_members=10,         # evaluation: output = mean of that many draws; 1 = exact mean
@@ -659,7 +661,12 @@ TP_CFG = exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle"
              **TP_TRAIN, **TP_HEAD, **ASYM)
 add(f"tp-{TP_BOX}-startday-hurdle-asym-localnorm-gerbox", TP_CFG, era5="only")
 
-
+# for _b, _lr in ((16, 7e-5), (32, 1e-4), (64, 1.4e-4)):
+#     add(f"tp-{TP_BOX}-bs{_b}",
+#         exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
+#             window=None, steady_region="gerbox", local_norm="gridpoint",
+#             **dict(TP_TRAIN, batch_size=_b, lr=_lr, n_iters_val=-(-1825 // _b)),
+#             **TP_HEAD, **ASYM), era5="only")
 # -----------------------------------------------------------------------------
 # 3.3 Root-zone soil water (rzwc)
 # -----------------------------------------------------------------------------
