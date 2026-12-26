@@ -170,3 +170,19 @@ def test_requires_targets(tmp_path):
     setup_cfg(local_norm="gridpoint")
     with pytest.raises(ValueError, match="n-target-data"):
         local_norm_entries(["a", "b"], 0)
+
+
+@pytest.mark.parametrize("mode", ["gridpoint", "monthly"])
+def test_static_field_repeated_over_many_years_stays_unchanged(mode):
+    # 30 years x 365 equal days: rounding in the running sums must not make the
+    # terrain look time-varying (it was standardised to 0 everywhere)
+    from climatereconstructionai.utils.local_norm import compute_entry_stats
+    field = np.random.default_rng(0).gamma(1.0, 400.0, (12, 12)).astype("float32")
+    field[0, 0] = np.nan
+    months = [np.arange(365) * 12 // 365 + 1] * 30
+    for f in (field, field / 1e4, field - 300):
+        year = np.broadcast_to(f, (365, 12, 12))
+        assert compute_entry_stats([year] * 30, months, mode, "orog") is None
+    # a small real variation is still found
+    q = 0.005 + 1e-4 * np.random.default_rng(1).normal(size=(365, 12, 12))
+    assert compute_entry_stats([q] * 30, months, mode, "q850") is not None
