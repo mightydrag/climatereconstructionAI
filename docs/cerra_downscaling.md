@@ -767,7 +767,24 @@ uses no statics and no time window: `--paper-unet-statics` adds the statics
 the `--recurrent-steps` step is used. Options: `--paper-unet-base`,
 `--paper-unet-levels`, `--paper-unet-kernel`, `--paper-unet-no-batch-norm`,
 `--paper-unet-upsample-conv`. Examples: `tp-ceu0125-daily-hurdle-paper`,
-`t2m-td-ceu0125-daily-gauss-paper`.
+`t2m-td-ceu0125-daily-gauss-paper`; for `tp_startday`
+`tp-ger32-startday-hurdle-paper-localnorm-gerbox-era5` (without statics, as published)
+and `tp-ger32-startday-hurdle-paper-terrain-localnorm-gerbox-era5`, with the data,
+predictors and loss of `tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5`.
+
+The original symmetric CRAI U-Net (320 -> 10 -> 320, terrain at 0.1°) runs with the same
+data and loss as `tp-ger32-startday-hurdle-sym-localnorm-gerbox-era5` (2° predictors
+interpolated to 320 × 320 inside the model, `--fusion-level 0`) and
+`tp-ger32-startday-hurdle-symdeep-localnorm-gerbox-era5` (2° predictors join at the
+20 × 20 encoder level). Both read the native 2° files, also with the MPI-GE driver.
+
+Number of doublings: the reference goes from 1.5° to 0.05° (factor 30) with only two
+doublings after the decoder. Its predictors cover a much larger area (31 × 42 cells,
+about 46° × 63°, padded to 64 × 64) than its output (256 × 256 cells, about 13° × 13°),
+so the maps grow only by a factor of 4 in cells, and the network has to learn which
+part of the input belongs to an output cell. Here input and output cover the same box
+(16 × 16 cells of 2° and 320 × 320 cells of 0.1°), so five doublings are needed
+(16 → 512, resized to 320) and every cell stays above its own location.
 
 Using the reference code directly instead would lose the static fields, the
 time window, the joint targets with Td ≤ T, the masks and the whole
