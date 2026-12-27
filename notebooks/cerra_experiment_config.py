@@ -17,7 +17,7 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     training / validation / test years   2b  splits
     training flags                       2c  MODEL_DEFAULTS, SMOKE_FLAGS
     loss setups                          2d  METHODS
-    predictor lists, asymmetric U-Net    2e  UPPER_AIR_PR, ASYM
+    predictor lists, U-Net variants      2e  UPPER_AIR_PR, ASYM, SYM_NET
  rarely: paths 1a, variables 1b (climatereconstructionai/variables.py), boxes 1c
 
  Priority (later wins): MODEL_DEFAULTS < box < target-variable defaults
@@ -550,6 +550,15 @@ TERRAIN_STATIC = ["orography"]#, "dz", "slope","aspect_sin", "aspect_cos", "tpi"
 ASYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, asymmetric=True,
             asym_encoder_layers=2, asym_bottleneck_blocks=2, asym_up_layers=4)
 
+# original symmetric CRAI U-Net (model/net.py): encoder and decoder on the 0.1 deg
+# grid (5 levels: ger32 320 -> 10 -> 320, ger16 160 -> 5 -> 160), statics at 0.1 deg;
+# the 2 deg predictors are read directly and interpolated bilinearly by the model
+SYM_NET = dict(input_grid="native", static=TERRAIN_STATIC + LSM)
+# where the 2 deg predictors join (--fusion-level): "sym" = first layer, on 0.1 deg;
+# "symdeep" = deepest encoder level that is not coarser than 2 deg (ger32: 20 x 20,
+# ger16: 10 x 10)
+SYM_LEVELS = (("sym", 0), ("symdeep", None))
+
 # lists used only by cerra_experiments_old.py
 DRIVERS = ["t2m", "dewpoint", "mslp", "u", "v"]
 UPPER_ATMO_850 = ["rh850","v850","u850","t850"]
@@ -624,6 +633,14 @@ add(f"vpd-{VPD_BOX}-upper-sfc",
 add(f"vpd-{VPD_BOX}-upper-sfc-terrainhead",
     exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **VPD_SETUP, **VPD_TERRAIN), era5="only")
 
+# original symmetric U-Net (SYM_NET): same data, constraints, loss and training
+# settings as the asymmetric upper-air run, only the network differs
+VPD_SYM_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint", steady_region="gerbox",
+                     **VPD_TRAIN, **SYM_NET, **VPD_CONSTRAINTS, **VPD_LOSS)
+for tag, level in SYM_LEVELS:
+    add(f"vpd-{VPD_BOX}-upper-{tag}",
+        exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_SYM_SETUP, fusion_level=level), era5="only")
+
 # Second mode: daily-mean temperature and dew point as targets, VPD = e0(T) - e0(Td)
 # (FAO-56 Eq. 11 with Tmean instead of the Tmax/Tmin average: e0 is convex, so
 # this VPD is somewhat lower). Td <= T by construction; L1 + VPD term (no
@@ -676,8 +693,8 @@ for tag, statics in (("", False), ("-terrain", True)):
 # original symmetric CRAI U-Net (model/net.py, 320 -> 10 -> 320), same data and loss;
 # terrain enters at 0.1 deg, "-sym": the 2 deg predictors are interpolated to 320 x 320
 # and enter the first layer too, "-symdeep": they join at the 20 x 20 encoder level
-SYM = dict(input_grid="native", static=TERRAIN_STATIC + LSM, hurdle_head="features")
-for tag, level in (("sym", 0), ("symdeep", None)):
+SYM = dict(SYM_NET, hurdle_head="features")
+for tag, level in SYM_LEVELS:
     add(f"tp-{TP_BOX}-startday-hurdle-{tag}-localnorm-gerbox",
         exp("tp_startday", UPPER_AIR_PR + PR_LEADS, box=TP_BOX, method="hurdle",
             window=None, steady_region="gerbox", local_norm="gridpoint",
@@ -716,6 +733,14 @@ RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1",
                     window=None, steady_region="gerbox", local_norm="gridpoint",
                     **RZWC_TRAIN, **{**ASYM, "static": RZWC_ASYM_STATIC})
 add(f"rzwc-{RZWC_BOX}-daily-aggtd-asym-gerbox", RZWC_ASYM_CFG, era5="only")
+# original symmetric U-Net (SYM_NET): same data, statics, loss and training settings
+# as the asymmetric run, only the network differs
+for tag, level in SYM_LEVELS:
+    add(f"rzwc-{RZWC_BOX}-daily-aggtd-{tag}-gerbox",
+        exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1",
+            window=None, steady_region="gerbox", local_norm="gridpoint",
+            **RZWC_TRAIN, **{**SYM_NET, "static": RZWC_ASYM_STATIC},
+            fusion_level=level), era5="only")
 
 
 # -----------------------------------------------------------------------------
