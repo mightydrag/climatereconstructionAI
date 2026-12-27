@@ -313,6 +313,8 @@ def exp(targets, inputs, box="ger", method="default", window=None,
         if box in LOWRES_DATASET:
             model["lowres_dataset_name"] = LOWRES_DATASET[box]
     model.update({k.replace("-", "_"): v for k, v in flags.items()})
+    if not model.get("time_encoding", MODEL_DEFAULTS.get("time_encoding")):
+        model.pop("time_encoding_entry", None)
     if len(targets) > 1:   # multi-target: one output channel per target
         model.setdefault("n_target_data", len(targets))
         model.setdefault("out_channels", len(targets))
@@ -456,15 +458,15 @@ MODEL_DEFAULTS = {
     "batch_size": 128,
     "loss_criterion": 7,
     "lambda_loss": "style,10.0",
-    "save_model_interval": 200,
-    "log_interval": 200,
+    "save_model_interval": 100,
+    "log_interval": 100,
     "eval_timesteps": "0,100",
     "max_iter": 100000,
     "attention": False,
     "precip_log_transform": False,
     "input_months": None,        # e.g. [5,6,7,8,9] -> May-Sep only
     "model_names": "best",       # eval: which checkpoint(s)
-    "time_encoding": True,       # add information to each channel which day of the year it is for seasonal information
+    "time_encoding": False,       # add information to each channel which day of the year it is for seasonal information
     # validation and early stopping: the validation loss is averaged over
     # n_iters_val batches per check (one check per log_interval iterations);
     # training stops after early_stopping_patience checks without a new best
@@ -502,7 +504,7 @@ METHODS = {
                             hurdle_loss_weighting="joint",   # exact joint NLL (reference code)
                             hurdle_shift=True,         # gamma on the excess over the threshold
                             write_sample=True,         # eval: one random draw -> *_sample.nc
-                            hurdle_threshold=0.1,      # mm
+                            hurdle_threshold=1,      # mm
                             hurdle_sigma_px=6,         # kernel width 60 km at 0.1 deg
                             n_ensemble_members=10),
     # loss 16: Gaussian head (mean + sigma per target, Gaussian NLL on the valid
@@ -539,7 +541,7 @@ SOIL_STATIC = ["orography","vwp","vtso"]
 LSM = ["land_sea_mask"]
 # static 0.1 deg fields for the asymmetric runs (notebooks/terrain_features.py
 # writes all but orography)
-TERRAIN_STATIC = ["orography", "dz", "slope","aspect_sin", "aspect_cos", "tpi", "coast_dist"]
+TERRAIN_STATIC = ["orography"]#, "dz", "slope","aspect_sin", "aspect_cos", "tpi", "coast_dist"]
 
 # asymmetric U-Net (model/asymmetric_net.py): predictors on their native 2 deg
 # grid, encoder on 2 deg, decoder upsamples to 0.1 deg with the statics as its
@@ -645,11 +647,12 @@ add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="
 # Hurdle-gamma head, asymmetric U-Net, grid-point local norm of the predictors.
 TP_BOX = "ger32"
 TP_TRAIN = dict(
-    lr=5e-4, batch_size=32, conv_factor=512, max_iter=100000,
+    lr=1e-4, batch_size=64, conv_factor=512, max_iter=100000,
     n_iters_val=229,                # validation batches per check
-    log_interval=200,              # training iterations between checks
+    log_interval=100,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
     n_ensemble_members=10,         # evaluation: output = mean of that many draws; 1 = exact mean
+    decoder_upsample="nearest",
 )
 # hurdle head on the decoder features + asymmetric decoder settings
 TP_HEAD = dict(hurdle_head="features", asym_double_conv=True, asym_pad_pow2=False,
