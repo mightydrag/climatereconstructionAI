@@ -1849,8 +1849,9 @@ def load_coarse(file_coarse, ref, chunks, var_file, keep_mask=None, interp="line
         if rename:
             coarse = coarse.rename(rename)
         coarse = coarse.sortby(r_lat).sortby(r_lon)
-        coarse = interp_to_grid(coarse, {r_lat: ref[r_lat].values,
-                                         r_lon: ref[r_lon].values}, interp)
+        coarse = interp_to_grid(coarse.load(), {r_lat: ref[r_lat].values,
+                                                r_lon: ref[r_lon].values}, interp)
+        coarse = coarse.chunk({k: v for k, v in chunks.items() if k in coarse.dims})
     coarse = xr.where(np.isnan(ref), np.nan, coarse)
     coarse = xr.align(coarse, ref, join="exact")[0]
     if keep_mask is not None:
