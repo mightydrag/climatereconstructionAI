@@ -30,6 +30,39 @@ from .utils.profiler import load_profiler
 # TODOS: Implement run_name und depth_level configs for argument filss
 
 
+def restore_training_state(ckpt_dict, model, optimizer, early_stop, lr_scheduler):
+    """Continue early stopping, the best model and the lr scheduler of a stopped job.
+    Checkpoints written before this state was saved start anew, as they did before."""
+    state = ckpt_dict.get("training_state")
+    if state is None:
+        print("No training state in the checkpoint: early stopping and learning rate start anew")
+        return
+    early_stop.load_state_dict(state["early_stop"])
+
+    best_file = "{:s}/ckpt/best.pth".format(cfg.snapshot_dir)
+    if os.path.isfile(best_file):
+        best = load_ckpt(best_file, cfg.device)
+        best_state = best.get("training_state")
+        if best_state is not None:
+            # best.pth can be newer than the checkpoint that is continued
+            if best_state["early_stop"]["lowest_loss"] <= early_stop.lowest_loss:
+                early_stop.lowest_loss = best_state["early_stop"]["lowest_loss"]
+                early_stop.global_iter_best = best_state["early_stop"]["global_iter_best"]
+            early_stop.best_model = copy.deepcopy(model)
+            load_model(best, early_stop.best_model)
+
+    if lr_scheduler is not None and state.get("lr_scheduler"):
+        # the patience of the command line counts, not the saved one
+        patience = lr_scheduler.patience
+        lr_scheduler.load_state_dict(state["lr_scheduler"])
+        lr_scheduler.patience = patience
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = state["lr"]
+    print("Continuing: best validation loss {:.4f} at iter {}, {} checks ago, lr = {:.1e}".format(
+        early_stop.lowest_loss, early_stop.global_iter_best, early_stop.checks_since_best,
+        optimizer.param_groups[0]["lr"]))
+
+
 def train(arg_file=None):
     # Configure logging
     # INFO, not DEBUG: DEBUG also prints the internals of other packages (matplotlib font search)
@@ -193,6 +226,7 @@ def train(arg_file=None):
         filter(lambda p: p.requires_grad, model.parameters()), lr=lr
     )
 
+    lr_scheduler = None
     if cfg.lr_scheduler_patience is not None:
         lr_scheduler = ReduceLROnPlateau(
             optimizer, "min", patience=cfg.lr_scheduler_patience
@@ -209,6 +243,9 @@ def train(arg_file=None):
         for param_group in optimizer.param_groups:
             param_group["lr"] = lr
         print("Starting from iter ", start_iter)
+
+        if not cfg.finetune:
+            restore_training_state(ckpt_dict, model, optimizer, early_stop, lr_scheduler)
 
     prof = load_profiler(start_iter)
 
@@ -255,6 +292,15 @@ def train(arg_file=None):
             val_loss = dict(zip(train_loss.keys(), val_loss))
 
             early_stop.update(val_loss["total"].item(), n_iter, model_save=model)
+            if early_stop.best_loss:
+                # write every new best at once: a job that hits its time limit
+                # never reaches the end of this function
+                save_ckpt(
+                    "{:s}/ckpt/best.pth".format(cfg.snapshot_dir),
+                    train_stats,
+                    [(str(n_iter), n_iter, model, optimizer)],
+                    training_state={"early_stop": early_stop.state_dict()},
+                )
 
             writer.update_scalars(val_loss, n_iter, "val")
 
@@ -286,6 +332,11 @@ def train(arg_file=None):
                 "{:s}/ckpt/{:d}.pth".format(cfg.snapshot_dir, n_iter),
                 train_stats,
                 [(str(n_iter), n_iter, model, optimizer)],
+                training_state={
+                    "early_stop": early_stop.state_dict(),
+                    "lr_scheduler": lr_scheduler.state_dict() if lr_scheduler else None,
+                    "lr": optimizer.param_groups[0]["lr"],
+                },
             )
 
         if n_iter in final_models:
@@ -308,6 +359,7 @@ def train(arg_file=None):
         "{:s}/ckpt/best.pth".format(cfg.snapshot_dir),
         train_stats,
         [(str(n_iter), n_iter, best_model, optimizer)],
+        training_state={"early_stop": early_stop.state_dict()},
     )
 
     save_ckpt("{:s}/ckpt/final.pth".format(cfg.snapshot_dir), train_stats, savelist)
