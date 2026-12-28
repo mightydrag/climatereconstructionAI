@@ -380,6 +380,37 @@ def _model_forward(model, image, mask):
         return torch.cat([out1, out2], dim=1)
 
 
+def physical_constraint_scores(output, names):
+    """Physical consistency checks on the denormalized model output.
+
+    output: (N, C, H, W) tensor in physical units; names: target data types
+    (index -> name). Returns a dict with the fraction of valid grid cells
+    violating each constraint:
+      tmin_gt_tmax   fraction where Tmin > Tmax
+      td_gt_tmid     fraction where Td > (Tmax + Tmin) / 2
+    Only computed when the required channels are present among the targets.
+    """
+    idx = {n: i for i, n in enumerate(names)}
+    scores = {}
+    tmax_c, tmin_c = idx.get("t2max"), idx.get("t2min")
+    td_c = idx.get("dewpoint")
+    if tmax_c is not None and tmin_c is not None:
+        tmax, tmin = output[:, tmax_c], output[:, tmin_c]
+        valid = torch.isfinite(tmax) & torch.isfinite(tmin)
+        if valid.any():
+            frac = ((tmin > tmax) & valid).sum().float() / valid.sum().float()
+            scores["tmin_gt_tmax"] = float(frac)
+    if td_c is not None and tmax_c is not None and tmin_c is not None:
+        td = output[:, td_c]
+        tmax, tmin = output[:, tmax_c], output[:, tmin_c]
+        tmid = 0.5 * (tmax + tmin)
+        valid = torch.isfinite(td) & torch.isfinite(tmid)
+        if valid.any():
+            frac = ((td > tmid) & valid).sum().float() / valid.sum().float()
+            scores["td_gt_tmid"] = float(frac)
+    return scores
+
+
 def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model):
     if not os.path.exists(cfg.evaluation_dirs[0]):
         os.makedirs("{:s}".format(cfg.evaluation_dirs[0]))
@@ -628,6 +659,18 @@ def infill(model, dataset, eval_path, output_names, data_stats, xr_dss, i_model)
                     mean_val,
                     std_val,
                 )
+
+        # Physical constraint checks on the denormalized output (physical units)
+        tgt_types = target_data_types()
+        if cfg.n_target_data > 0:
+            constraint_scores = physical_constraint_scores(
+                data_dict["output"], tgt_types
+            )
+            if constraint_scores:
+                msg = "  ".join(
+                    "{}={:.4f}".format(k, v) for k, v in constraint_scores.items()
+                )
+                print("Physical constraints (split {}): {}".format(split, msg))
 
         create_outputs(
             data_dict,

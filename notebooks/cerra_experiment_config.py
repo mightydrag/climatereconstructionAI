@@ -666,6 +666,27 @@ TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **TTD_TRAIN, **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
 
+# Single-target runs of the temperature / humidity variables: one model per
+# target (t2min, t2max, t2m, dewpoint, relative_humidity), same box, predictors,
+# asymmetric U-Net, L1 loss and training settings as the joint VPD runs, so the
+# individual skill can be compared with the joint one. era5="only": the q aloft
+# inputs come from ERA5 (MPI-GE hus at inference).
+INDIV_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
+                   steady_region="gerbox", **VPD_TRAIN, **ASYM)
+for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
+    add(f"{_t}-{VPD_BOX}-daily-indiv-asym-q-gerbox",
+        exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SETUP), era5="only")
+# same single-target runs with the symmetric CRAI U-Net (SYM_NET), one per
+# fusion level ("sym" = 2 deg predictors at the first layer, "symdeep" = at the
+# deepest encoder level not coarser than 2 deg), as for the joint VPD runs
+INDIV_SYM_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
+                       steady_region="gerbox", **VPD_TRAIN, **SYM_NET)
+for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
+    for _tag, _level in SYM_LEVELS:
+        add(f"{_t}-{VPD_BOX}-daily-indiv-{_tag}-q-gerbox",
+            exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SYM_SETUP, fusion_level=_level),
+            era5="only")
+
 
 # -----------------------------------------------------------------------------
 # 3.2 Precipitation
