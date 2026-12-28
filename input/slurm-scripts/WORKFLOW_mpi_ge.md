@@ -196,6 +196,13 @@ $S/7_evaluate_mpi.sh "$CFG" --ssp ssp370 --years 2071-2100 --ref cerra --ref-yea
 The difference from CERRA contains the climate change signal and the remaining
 bias. For the signal alone, compare with the historical MPI-GE run of step 6.
 
+Drought (SPI) today and in the scenario, see `docs/cerra_downscaling.md`, section 2d:
+
+```bash
+$S/4e_srun_spi.sh "$CFG" --mpi historical --members 1-9
+$S/4e_srun_spi.sh "$CFG" --mpi ssp370 --years 2071-2100 --members 1-9
+```
+
 For another scenario, run step 4 again with `--ssp ssp585` in all three stages.
 
 ## Problems

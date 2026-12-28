@@ -350,6 +350,32 @@ network does not have to be trained again, the width is only used for drawing. D
 change `hurdle_sigma_px` in `cerra_experiment_config.py` for a trained run: it is part of
 the hash and gives a new run name.
 
+## 2d. Drought index SPI (`4e_spi.py`)
+
+Monthly totals (SPI-1, 3, 6, 12) expressed as standard normal values, with the gamma and
+the exponentiated Weibull distribution (Pieper et al. 2020). Not part of 4a / 4b, because
+the fit needs about 30 years:
+
+```bash
+S=input/slurm-scripts
+$S/4e_srun_spi.sh "$CFG" --years 2020-2025                               # ERA5-driven
+$S/4e_srun_spi.sh "$CFG" --mpi historical --members 1-9                  # MPI-GE today
+$S/4e_srun_spi.sh "$CFG" --mpi ssp370 --years 2071-2100 --members 1-9    # change
+```
+
+| Run | Fitted to | Compared |
+|---|---|---|
+| ERA5-driven | CERRA 1985–2014 | network and CERRA, month by month |
+| `--mpi historical` | CERRA 1985–2014 | statistics of MPI-GE + network and CERRA |
+| `--mpi ssp370` | MPI-GE historical, all members | scenario and historical |
+
+- Uses the `sample` files. The definition, the outputs and all options are in the
+  docstring (`python3 $S/4e_spi.py --help`).
+- Hurdle threshold 1 mm: the network has no rain below 1 mm, CERRA has. `--min-rain 1`
+  removes it from all data; if the drought bias disappears, the threshold is the reason.
+- The fit table shows the share of months <= -1 (ideal 15.9 %) and the AICc of both
+  distributions. Six test years are few: long droughts there are chance.
+
 ## 3. Residual targets
 
 The model predicts only the **correction** to the coarse field: target = 0.1°
