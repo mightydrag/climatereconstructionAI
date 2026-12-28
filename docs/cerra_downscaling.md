@@ -273,7 +273,8 @@ draws: the mean plus noise with about 1/N of the predicted variance, which raise
 RMSE and the variance ratio. The generator therefore writes `--n-ensemble-members 1`
 into the eval configs (`EVAL_FLAGS`); the 10 in `TP_TRAIN` only stays for the run-name
 hash. `submit-eval-mean-sample.sh <eval config>` does the same for an existing config
-and evaluates mean and sample.
+and evaluates mean and sample (plus SPI, section 2d). It works for all models; runs
+without a sample are evaluated on the output only.
 
 This makes it possible to see whether a bias comes from occurrence or intensity,
 and to draw members offline.
@@ -365,7 +366,7 @@ the fit needs about 30 years:
 
 ```bash
 S=input/slurm-scripts
-$S/4e_srun_spi.sh "$CFG" --years 2020-2025                               # ERA5-driven
+$S/4e_srun_spi.sh "$CFG" --years 2020-2025                               # ERA5-driven (also started by submit-eval-mean-sample.sh)
 $S/4e_srun_spi.sh "$CFG" --mpi historical --members 1-9                  # MPI-GE today
 $S/4e_srun_spi.sh "$CFG" --mpi ssp370 --years 2071-2100 --members 1-9    # change
 ```

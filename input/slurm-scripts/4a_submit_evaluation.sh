@@ -456,7 +456,7 @@ SBATCH_ARGS=(
 )
 
 # Optional settings: only add them when they are actually set
-[[ -n "${DEPENDENCY:-}" ]] && SBATCH_ARGS+=(--dependency="${DEPENDENCY}")   # e.g. afterok:<jobid>
+[[ -n "${DEPENDENCY:-}" ]] && SBATCH_ARGS+=(--dependency="${DEPENDENCY}" --kill-on-invalid-dep=yes)   # e.g. afterok:<jobid>
 [[ -n "${ACCOUNT}"   ]] && SBATCH_ARGS+=(--account="${ACCOUNT}")
 [[ -n "${MAIL_TYPE}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-type="${MAIL_TYPE}")
 [[ -n "${MAIL_USER}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-user="${MAIL_USER}")

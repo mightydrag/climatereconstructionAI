@@ -8,7 +8,7 @@ Background on the options: [`docs/cerra_downscaling.md`](../../docs/cerra_downsc
 |---|---|---|
 | 1 | define and write the configs | `notebooks/cerra_experiment_config.py` |
 | 2 | train | `submit-train-cerra.sh` |
-| 3 | test against CERRA, 2020–2025 | `submit-eval-cerra.sh`, `4a_submit_evaluation.sh` |
+| 3 | test against CERRA, 2020–2025 | `submit-eval-mean-sample.sh` |
 | 4 | prepare and bias-correct MPI-GE (QDM against ERA5) | `submit-qdm-mpige.sh` |
 | 5 | run the network with MPI-GE | `6_srun_apply_mpi.sh` (runs `6_apply_mpi_qdm.py`) |
 | 6 | evaluate the climate | `7_evaluate_mpi.sh` |
@@ -89,8 +89,11 @@ $S/submit-eval-mean-sample.sh "$CFG"
 
 For a hurdle run this sets `--n-ensemble-members 1` in the eval config (output = exact
 mean), submits the inference and, after it has succeeded, one 4a job each for `output`
-(`analysis_mean/`) and `sample` (`analysis_sample/`). `--no-inference` only repeats the
-4a jobs. The inference overwrites the files in `data/`.
+(`analysis_mean/`) and `sample` (`analysis_sample/`), and one SPI job (`analysis_spi/`,
+precipitation only, off with `SPI=0`). Runs without a sample (VPD, soil moisture) get one
+4a job for `output` (`analysis/`). If the inference fails, the other jobs are cancelled.
+`--no-inference` only repeats the 4a and SPI jobs. The inference overwrites the files in
+`data/`.
 
 Use `output` for bias, RMSE and correlation, and `sample` for variance, extremes
 and spells.
