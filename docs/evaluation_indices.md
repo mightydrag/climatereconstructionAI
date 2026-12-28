@@ -59,6 +59,25 @@ those of the file, mm/day for precipitation.
 | `<tag>_climate_members.csv` | area mean per member |
 | `<tag>_climate_maps.nc` | map of each index |
 
+### Plots and figures
+
+All figures are also embedded in `<tag>_value_metrics.pdf`. NN lines show the member
+mean; when there are several members, the shaded band is the member min–max range
+(violin plots show the full distribution).
+
+| Figure | What it shows |
+|---|---|
+| `<tag>_climate_summary.png` | Seasonal area means of the main metrics (mean, std, P98, KSS, wet-day freq, Rx1day). Reference as black dash, NN as **violin plots** (member distribution per season), coarse as orange squares |
+| `<tag>_climate_pdfs.png` | Probability density of all daily values per season, log–log for precipitation. Individual NN members as thin lines, member mean as thick blue, reference black |
+| `<tag>_climate_doy.png` | Day-of-year climatology: mean (thick), P05 and P95 (thin). NN member range as shaded band |
+| `<tag>_climate_maps.png` / `_maps2.png` / `_maps3.png` | Maps of each metric (ANN): reference value, NN bias/ratio, coarse bias/ratio. Area mean in the title |
+| `<tag>_climate_qq.png` | Q-Q plot of all cells: reference quantiles P1–P99.95 on x, model on y. Diagonal = perfect. Thin lines = individual NN members, thick = member mean with range band. Log–log for precipitation. P99 marked |
+| `<tag>_point_<name>.png` | Point statistics (e.g. Hamburg): monthly mean, monthly std or wet-day share, and a Q-Q plot of the point's daily values |
+| `<tag>_climate_bias_boxes.png` | Box plots (25–75 % box, 5–95 % whiskers) of the per-cell bias of each metric, relative (%) or absolute. NN and coarse side by side |
+| `<tag>_climate_spatial.png` | Precipitation spatial structure: daily wet-area CDF, and block-mean std/P99 as model/reference ratio vs block size |
+| `<tag>_climate_lhd_ralsd.png` | Whole-year histogram (log y) and radially averaged power spectrum (log–log, wavelength in km). LHD and RALSD values in dB in the legend |
+| `<tag>_climate_gap_closed.png` | Heatmap of gap closed per metric × season (red = better than coarse, blue = worse). Values annotated in each cell |
+
 ## 3. Mean, variability and quantiles
 
 "Perfect" means: equal to the reference value.
