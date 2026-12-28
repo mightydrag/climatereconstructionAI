@@ -14,7 +14,7 @@
 #   input/slurm-scripts/run_focus_experiments.sh smoke     # submit the *-smoke training jobs
 #   input/slurm-scripts/run_focus_experiments.sh train     # submit the training jobs
 #   input/slurm-scripts/run_focus_experiments.sh wait      # block until the recorded jobs finish
-#   input/slurm-scripts/run_focus_experiments.sh eval      # submit eval + 4a analysis jobs
+#   input/slurm-scripts/run_focus_experiments.sh eval      # submit inference, then 4a (and SPI for tp)
 #   input/slurm-scripts/run_focus_experiments.sh all       # configs + smoke + train
 #
 # The optional 2nd argument of `configs` selects the experiments (same syntax
@@ -66,12 +66,11 @@ stage_configs() {
     else
         python3 notebooks/cerra_experiment_config.py 2>&1 | tee "$STATE_DIR/configs.log" | tail -30
     fi
-    # parse the printed submit block: "# <key>" followed by the train/eval/4a lines
+    # parse the printed submit block: "# <key>" followed by the train/eval lines
     awk '
         /^# /            { key = substr($0, 3) }
         /submit-train-cerra\.sh/ { train = $NF }
-        /submit-eval-cerra\.sh/  { eval = $NF }
-        /4a_submit_evaluation\.sh/  { if (key != "") { print key "\t" train "\t" eval } }
+        /submit-eval-mean-sample\.sh/  { if (key != "") { print key "\t" train "\t" $NF } }
     ' "$STATE_DIR/configs.log" > "$STATE_DIR/all_runs.tsv"
     grep -v -- "-smoke" "$STATE_DIR/all_runs.tsv" > "$RUNS_TSV" || true
     grep -- "-smoke"    "$STATE_DIR/all_runs.tsv" > "$SMOKE_TSV" || true
@@ -105,19 +104,20 @@ stage_wait() {
 
 stage_eval() {
     [ -s "$RUNS_TSV" ] || { echo "no runs in $RUNS_TSV -- run the configs stage first"; return 1; }
-    local key train eval out jid
+    local key train eval out jid failed=0
     while IFS=$'\t' read -r key train eval; do
         [ -f "$SCRIPTS/../levante/$eval" ] || { echo "missing $eval"; continue; }
         echo "=== eval for $key ==="
-        out="$("$SCRIPTS/submit-eval-cerra.sh" "$eval")"
+        # inference, then 4a (THR_FREQ=auto, AMS_METRICS=auto) and SPI, which wait for it
+        out="$(bash "$SCRIPTS/submit-eval-mean-sample.sh" "$eval")" \
+            || { echo "ERROR: evaluation of $key not (completely) submitted"; failed=1; }
         echo "$out"
-        jid="$(echo "$out" | grep -oE 'Submitted batch job [0-9]+' | grep -oE '[0-9]+' | tail -1)"
-        echo "eval $key $jid" >> "$JOBS_FILE"
-        echo ">>> submitted evaluation for $key as job $jid"
-        # 4a analysis with the new metrics (defaults: THR_FREQ=auto, AMS_METRICS=auto)
-        "$SCRIPTS/4a_submit_evaluation.sh" --config "$eval"
-        echo ">>> submitted 4a analysis for $key"
+        for jid in $(sed -n 's/.*Submitted batch job \([0-9][0-9]*\).*/\1/p' <<< "$out"); do
+            echo "eval $key $jid" >> "$JOBS_FILE"
+            echo ">>> submitted evaluation for $key as job $jid"
+        done
     done < "$RUNS_TSV"
+    return "$failed"
 }
 
 case "$STAGE" in

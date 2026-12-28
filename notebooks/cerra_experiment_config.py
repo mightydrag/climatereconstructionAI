@@ -1548,8 +1548,8 @@ def main(sel):
     for key, train_file, eval_file in submit:
         print(f"# {key}")
         print(f"../input/slurm-scripts/submit-train-cerra.sh {train_file}")
-        print(f"../input/slurm-scripts/submit-eval-cerra.sh {eval_file}")
-        print(f"../input/slurm-scripts/4a_submit_evaluation.sh --config {eval_file}")
+        # inference + 4a + SPI, each started after the inference has succeeded
+        print(f"../input/slurm-scripts/submit-eval-mean-sample.sh {eval_file}")
 
 
 # command line (ignored in Jupyter, where argv holds kernel flags starting with "-")
