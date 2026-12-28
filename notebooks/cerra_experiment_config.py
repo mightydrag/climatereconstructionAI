@@ -453,7 +453,7 @@ MODEL_DEFAULTS = {
     "encoding_layers": "5",
     "pooling_layers": "0",
     "normalize_data": True,
-    "decoder_upsample": "bilinear",
+    "decoder_upsample": "nearest",
     "conv_factor": 256,
     "batch_size": 128,
     "loss_criterion": 7,
@@ -596,8 +596,8 @@ OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "win
 # from the terrain statics; loss on the land of the Germany box (gerbox).
 VPD_BOX = "ger32"
 VPD_TRAIN = dict(
-    lr=5e-4, batch_size=8, conv_factor=256, max_iter=100000,
-    n_iters_val=20,                # validation batches per check
+    lr=1e-4, batch_size=32, conv_factor=256, max_iter=100000,
+    n_iters_val=58,                # validation batches per check
     log_interval=200,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
 )
