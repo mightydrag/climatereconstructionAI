@@ -158,8 +158,30 @@ fi
 # one analysis run per target variable; outputs are named <var>_*, so all
 # targets can share ${OUTPUT_DIR}
 failed=0
+
+# Derived VPD (--derive-vpd): on by itself when the targets of the run hold a
+# complete set (t2max+t2min or t2m, plus dewpoint). VPD is evaluated ONCE per
+# run, with the first temperature target, into <output dir>/vpd.
+# DERIVE_VPD: auto (default) | 1 (always, with the first target) | 0 (off).
+# An explicit --derive-vpd in EXTRA_ARGS wins.
+has_target() { [[ " ${TARGET_VARS[*]} " == *" $1 "* ]]; }
+VPD_TARGET=""
+case "${DERIVE_VPD:-auto}" in
+    auto)
+        if has_target dewpoint; then
+            if has_target t2max && has_target t2min; then VPD_TARGET="t2max"
+            elif has_target t2m; then VPD_TARGET="t2m"; fi
+        fi ;;
+    1) VPD_TARGET="${TARGET_VARS[0]}" ;;
+    0) ;;
+    *) echo "ERROR: DERIVE_VPD must be auto, 1 or 0 (got '${DERIVE_VPD}')" >&2; exit 1 ;;
+esac
+[[ -n "${VPD_TARGET}" ]] && echo "Derived VPD   : evaluated with target ${VPD_TARGET}"
+
 for tv in "${TARGET_VARS[@]}"; do
     echo "=== target variable: ${tv} ==="
+    VPD_ARGS=()
+    [[ "${tv}" == "${VPD_TARGET}" ]] && VPD_ARGS=(--derive-vpd 1)
     if ! python3 "${PYTHON_SCRIPT}" \
         "${INPUT_ARGS[@]}" \
         --var             "${tv}" \
@@ -193,6 +215,7 @@ for tv in "${TARGET_VARS[@]}"; do
         --ams-metrics     "${AMS_METRICS:-auto}" \
         --seasonal \
         ${DESEASONALIZE_FLAG} \
+        ${VPD_ARGS[@]+"${VPD_ARGS[@]}"} \
         ${EXTRA_ARGS:-}
     then
         echo "=== FAILED target ${tv} ==="

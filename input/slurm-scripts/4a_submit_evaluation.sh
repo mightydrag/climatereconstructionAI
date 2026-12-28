@@ -354,6 +354,9 @@ THR_FREQ="auto"                             # fixed-threshold day frequencies (V
 AMS_METRICS="auto"                          # VALUE AMS spells (BDryAMS/BWetAMS dry/wet,
                                             #     BColdAMS/BWarmAMS cold/warm); auto = on
                                             #     for precip and temperature, needs SPELL_DAYS > 0
+DERIVE_VPD="${DERIVE_VPD:-auto}"            # VPD from the temperature + dewpoint targets:
+                                            #     auto = when the run has both (once per
+                                            #     run, results in <output dir>/vpd); 1 / 0
 EXTRA_ARGS="${EXTRA_ARGS:-}"                # further options for the analysis script
 
 # File-name patterns passed to the analysis script (overridable via the
@@ -433,7 +436,7 @@ export OUTPUT_DIR OUTPUT_SUBDIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SC
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
 export FGC_BASELINE FGC_ERROR FGC_AGGREGATE PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
 export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
-export THR_FREQ AMS_METRICS
+export THR_FREQ AMS_METRICS DERIVE_VPD
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
