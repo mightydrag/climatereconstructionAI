@@ -483,6 +483,13 @@ MODEL_DEFAULTS = {
 # Early stopping cannot fire before max_iter as long as patience x 50 >= 500.
 SMOKE_FLAGS = dict(max_iter=500, log_interval=50, save_model_interval=100, n_iters_val=5)
 
+# Flags that differ in the EVAL config only. They are neither in the train config nor
+# in the run-name hash, so a changed value keeps the run name of trained models.
+# n_ensemble_members=1: the *_output.nc of a hurdle run is the exact mean of the
+# distribution; with N > 1 it is the average of N random draws, i.e. the mean plus
+# noise (N stays 10 in METHODS / TP_TRAIN because that value is part of the hash).
+EVAL_FLAGS = {"n_ensemble_members": 1}
+
 # ---- 2d. METHODS (downscaling method = loss setup) ---------------------------
 METHODS = {
     # loss 7: 6*L1(valid) + tv + prc + style (style weight from MODEL_DEFAULTS)
@@ -668,7 +675,8 @@ TP_TRAIN = dict(
     n_iters_val=229,                # validation batches per check
     log_interval=100,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
-    n_ensemble_members=10,         # evaluation: output = mean of that many draws; 1 = exact mean
+    n_ensemble_members=10,         # only kept for the run-name hash; the eval config gets
+                                   # the value of EVAL_FLAGS (1 = exact mean)
     decoder_upsample="nearest",
 )
 # hurdle head on the decoder features + asymmetric decoder settings
@@ -1384,6 +1392,12 @@ def render_train_config(key, cfg, flags, steady_names, names):
     return "\n".join(lines) + "\n"
 
 
+def eval_model_params(cfg):
+    """model_params with the EVAL_FLAGS (only flags that the run has)."""
+    m = model_params(cfg)
+    return {k: EVAL_FLAGS.get(k, v) for k, v in m.items()}
+
+
 def render_eval_config(key, cfg, flags, names):
     et = eval_templates(cfg, cfg_targets(cfg, key))
     lines = header_block(*names) + [
@@ -1403,7 +1417,7 @@ def render_eval_config(key, cfg, flags, names):
         f"--start-year {splits['test'][0]}",
         f"--end-year {splits['test'][1]}",
         "",
-    ] + model_block(model_params(cfg), for_eval=True)
+    ] + model_block(eval_model_params(cfg), for_eval=True)
     return "\n".join(lines) + "\n"
 
 
