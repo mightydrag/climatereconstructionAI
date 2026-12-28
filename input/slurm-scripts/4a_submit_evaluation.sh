@@ -304,7 +304,7 @@ PATH_NN="/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-
 # (config mode: from the args file; manual mode: PATH_NN/..). The analysis
 # script resolves it; pass --output-dir DIR to write elsewhere,
 # e.g. the old location "${SCRIPT_DIR}/results/${VAR}/${DATA_TAG}".
-OUTPUT_SUBDIR="analysis"
+OUTPUT_SUBDIR="${OUTPUT_SUBDIR:-analysis}"
 LOG_DIR="${SCRIPT_DIR}/4a_eval_logs"                # log folder (auto-created)
 
 # Job name is composed automatically, or hardcode it here:
@@ -316,7 +316,9 @@ JOB_NAME="eval_${VAR}_${DATA_TAG}_${YEAR_MIN}-${YEAR_MAX}"
 RENAME_NN=""                               # e.g. "longitude:lon,latitude:lat" if NN coords differ
 QUANTILES="0.05,0.25,0.5,0.75,0.95"        # error quantiles per grid cell
 QUANTILE_STRIDE="1"                         # time stride for quantile maps
-QQ_STRIDE="10"                              # time stride for QQ-plot samples
+QQ_STRIDE="${QQ_STRIDE:-1}"                 # time stride of the pooled samples: QQ plot, but
+                                            #     also MAE, EV, R2, variance ratio, ROC and
+                                            #     pooled FGC; 1 = all days, 10 = every 10th
 SCALE="1.0"                                 # scale applied to bias/RMSE/quantile MAPS
 CHUNK_TIME="30"                            # dask chunk size along time
 DESEASONALIZE="1"                           # 1 = remove day-of-year climatology from both
@@ -354,6 +356,9 @@ THR_FREQ="auto"                             # fixed-threshold day frequencies (V
 AMS_METRICS="auto"                          # VALUE AMS spells (BDryAMS/BWetAMS dry/wet,
                                             #     BColdAMS/BWarmAMS cold/warm); auto = on
                                             #     for precip and temperature, needs SPELL_DAYS > 0
+DERIVE_VPD="${DERIVE_VPD:-auto}"            # VPD from the temperature + dewpoint targets:
+                                            #     auto = when the run has both (once per
+                                            #     run, results in <output dir>/vpd); 1 / 0
 EXTRA_ARGS="${EXTRA_ARGS:-}"                # further options for the analysis script
 
 # File-name patterns passed to the analysis script (overridable via the
@@ -433,7 +438,7 @@ export OUTPUT_DIR OUTPUT_SUBDIR RENAME_NN QUANTILES QUANTILE_STRIDE QQ_STRIDE SC
 export DESEASONALIZE POINT_RADIUS_KM ROC_QUANTILES
 export FGC_BASELINE FGC_ERROR FGC_AGGREGATE PCT_BIAS_QUANTILES PCT_BIAS_NORM ROCSS_QUANTILES WET_THRESHOLD
 export NN_SUFFIX BRIER_THRESHOLDS HURDLE_SHIFT SPELL_DAYS SPELL_THRESHOLD EXTRA_ARGS
-export THR_FREQ AMS_METRICS
+export THR_FREQ AMS_METRICS DERIVE_VPD
 export MASK_FILE MASK_VAR MASK_VALUE MASK_MODE
 export ARGS_FILE FILE_PATTERN_NN FILE_PATTERN_REF
 
@@ -451,6 +456,7 @@ SBATCH_ARGS=(
 )
 
 # Optional settings: only add them when they are actually set
+[[ -n "${DEPENDENCY:-}" ]] && SBATCH_ARGS+=(--dependency="${DEPENDENCY}")   # e.g. afterok:<jobid>
 [[ -n "${ACCOUNT}"   ]] && SBATCH_ARGS+=(--account="${ACCOUNT}")
 [[ -n "${MAIL_TYPE}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-type="${MAIL_TYPE}")
 [[ -n "${MAIL_USER}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-user="${MAIL_USER}")

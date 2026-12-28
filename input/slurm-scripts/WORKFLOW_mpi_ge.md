@@ -84,12 +84,13 @@ the same checkpoint in steps 3, 5 and 7.
 ## 3. Test against CERRA (2020–2025)
 
 ```bash
-(cd input/slurm-scripts && ./submit-eval-cerra.sh "$CFG")
-# when that job has finished:
-for s in output sample; do
-    NN_SUFFIX=$s $S/4a_submit_evaluation.sh --config "$CFG"
-done
+$S/submit-eval-mean-sample.sh "$CFG"
 ```
+
+For a hurdle run this sets `--n-ensemble-members 1` in the eval config (output = exact
+mean), submits the inference and, after it has succeeded, one 4a job each for `output`
+(`analysis_mean/`) and `sample` (`analysis_sample/`). `--no-inference` only repeats the
+4a jobs. The inference overwrites the files in `data/`.
 
 Use `output` for bias, RMSE and correlation, and `sample` for variance, extremes
 and spells.
@@ -195,6 +196,13 @@ $S/7_evaluate_mpi.sh "$CFG" --ssp ssp370 --years 2071-2100 --ref cerra --ref-yea
 
 The difference from CERRA contains the climate change signal and the remaining
 bias. For the signal alone, compare with the historical MPI-GE run of step 6.
+
+Drought (SPI) today and in the scenario, see `docs/cerra_downscaling.md`, section 2d:
+
+```bash
+$S/4e_srun_spi.sh "$CFG" --mpi historical --members 1-9
+$S/4e_srun_spi.sh "$CFG" --mpi ssp370 --years 2071-2100 --members 1-9
+```
 
 For another scenario, run step 4 again with `--ssp ssp585` in all three stages.
 

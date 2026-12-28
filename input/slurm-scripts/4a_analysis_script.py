@@ -92,6 +92,11 @@ see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
   cells (and their deseasonalized counterparts) are added to the stats
   file, plus a time-series figure of the area-mean series
   (<var>_point_<name>_<y0>-<y1>_timeseries.png, or _area_... with radius).
+  The FRACTION OF GAP CLOSED PER METRIC (MAE, delta mean, variance ratio,
+  delta p98, EMD, PSS, dry-day frequency, --fgc-tail events) is computed for
+  the point as well, from ALL its days (no --qq-stride sub-sampling) and with
+  the thresholds of the point itself: table in the stats file next to the
+  pooled domain values, <tag>_point_<name>_fgc.csv and .png.
 
 DISTRIBUTION MATCHING:
   variance ratio (var NN / var ref) and fraction of gap closed
@@ -115,7 +120,12 @@ samples where BOTH fields are valid, then averaged over the years):
   * precipitation only (auto-detected, or --wet-threshold): wet-day
     frequency of NN and reference (value >= threshold, default 1 mm/day),
     the frequency change NN - ref (percentage points) and relative change
-    (%), plus ROCSS for wet-day occurrence.
+    (%), plus ROCSS for wet-day occurrence. The same for DRY days (value <
+    threshold): dry_freq_nn/_ref/_change (pp)/_change_rel (%); with a coarse
+    input also its own change (dry_freq_change_coarse) and the fraction of
+    gap closed 1 - |change NN| / |change coarse| (fraction_gap_closed_dryfreq,
+    row 'Dry freq' of the per-metric FGC table; NaN where the coarse input
+    misses by less than --fgc-min-gap x the reference dry-day frequency).
   * lag-1 autocorrelation of NN and reference per cell (VALUE BAC1; bias
     map bac1_bias), always.
   * fixed-threshold day frequencies (VALUE BFB0/BFA20/BFA25) via
@@ -209,13 +219,18 @@ SKILL THRESHOLDS (--skill-thresholds, on by default):
   (a group without 'var:' is the default group). --no-skill-check
   disables the check.
 
-DERIVED VPD (--derive-vpd 1|auto): when the run's NN and reference
-  directories also hold the ingredient files (t2max + t2min, else t2m, plus
-  dewpoint -- same naming with the variable token replaced), per-year VPD
-  (FAO-56 Eq. 11/12/14, kPa, clipped >= 0; file units K converted to degC)
-  is derived for NN and reference into <out-dir>/vpd_nn|vpd_ref and evaluated
-  as the additional variable 'vpd' (output dir <out-dir>/vpd; FGC vs the
-  climatology baseline, no coarse VPD input). After both evaluations,
+DERIVED VPD (--derive-vpd 1|auto): from the temperature (t2max + t2min, else
+  t2m) and dewpoint files of the run and of the reference, per-year VPD
+  (FAO-56 Eq. 11/12/14, kPa, clipped >= 0) is derived into
+  <out-dir>/vpd_nn|vpd_ref and evaluated as the additional variable 'vpd'
+  (output dir <out-dir>/vpd, same mask as the main variable; FGC vs the
+  climatology baseline, no coarse VPD input). The reference files are taken
+  from each variable's own --test-names list (config mode), else from the
+  same folder or the sibling folder of the variable (.../t2max/ ->
+  .../dewpoint/). Kelvin is recognised by the units attribute or, when that
+  is missing (CRAI output), by the value range. 4a_slurm_evaluation.sh
+  switches this on by itself, once per run, when the targets of the run hold
+  a complete set (DERIVE_VPD=0 disables it). After both evaluations,
   combined figures with one panel per variable (main variable and vpd) are
   drawn per metric into <out-dir>/combined_<metric>_*.png.
 
@@ -271,7 +286,9 @@ File-name patterns and --mask-file support these placeholders:
 """
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import subprocess
 import sys
 import glob
@@ -420,6 +437,15 @@ def metric_note(fname):
         return "Relative change in wet-day frequency (NN vs reference) in %: 0 = unchanged."
     if fname.startswith("wet_freq_change"):
         return "Change in wet-day frequency (NN minus reference) in percentage points: 0 = unchanged."
+    if fname.startswith("dry_freq_change_rel"):
+        return "Relative change in dry-day frequency (NN vs reference) in %: 0 = unchanged."
+    if fname.startswith("dry_freq_change_coarse"):
+        return "Change in dry-day frequency of the coarse input (minus reference) in percentage points."
+    if fname.startswith("dry_freq_change"):
+        return "Change in dry-day frequency (NN minus reference) in percentage points: 0 = unchanged."
+    if fname == "fraction_gap_closed_dryfreq":
+        return ("FGC of the dry-day frequency vs the coarse input: 1 = frequency exact, 0 = no gain, "
+                "<0 = worse.")
     if fname.startswith("rocss_wet"):
         return "ROCSS per cell for wet-day occurrence: 1 = perfect, 0 = no skill."
     if fname.startswith("drought_intensity"):
@@ -550,90 +576,110 @@ def run_skill_check(metrics, rules):
 # ------------------------------------------------------------------
 # Derived VPD (--derive-vpd) and combined per-variable figures
 # ------------------------------------------------------------------
-def derive_vpd(var, files, out_dir):
+def vpd_ingredient_files(var, files, key, args=None):
+    """{year: (nn_file, ref_file)} of the ingredient `key` for the years of
+    `files` (the files of the evaluated variable `var`).
+
+    Config mode: resolved like a run of 4a for that variable, i.e. from its
+    own --test-names list. Otherwise the variable token of the file names is
+    replaced; the reference is then looked up in the same folder and in the
+    variable's own folder (cerra_data/t2max/ -> cerra_data/dewpoint/)."""
+    if key == var:
+        return dict(files)
+    if args is not None and getattr(args, "args_file", None):
+        sub = argparse.Namespace(**vars(args))
+        sub.var, sub.var_file, sub.var_file_nn = key, None, None
+        sub.fgc_baseline = "climatology"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                found = resolve_inputs(sub)[3]
+        except (ValueError, KeyError, OSError):
+            found = {}
+        # a variable without its own list falls back to the LAST one, i.e. to
+        # another variable: accept only files that are named after `key`
+        if all(y in found and all(f"_{key}_" in Path(p).name for p in found[y])
+               for y in files):
+            return {y: found[y] for y in files}
+
+    def sibling(path):
+        path = Path(path)
+        if f"_{var}_" not in path.name:
+            raise ValueError(f"cannot derive a '{key}' file name from '{path}'")
+        name = path.name.replace(f"_{var}_", f"_{key}_", 1)
+        same = path.with_name(name)
+        own = path.parent.parent / key / name
+        return own if (path.parent.name == var and not same.is_file()) else same
+
+    return {y: (sibling(nn), sibling(ref)) for y, (nn, ref) in files.items()}
+
+
+def read_temperature_c(path, key):
+    """Temperature / dewpoint field of `path` in degC. Kelvin is recognised by
+    the units attribute; without a usable one (CRAI output files have none)
+    by the values (median > 150)."""
+    name = VAR_FILE_DEFAULTS.get(key, key)
+    with xr.open_dataset(str(path)) as ds:
+        da = ds[name] if name in ds.data_vars else ds[list(ds.data_vars)[0]]
+        da = da.load()
+    unit = str(da.attrs.get("units", "")).strip().lower()
+    if unit in ("k", "kelvin"):
+        kelvin = True
+    elif unit in ("c", "degc", "deg_c", "celsius", "degree_celsius",
+                  "degrees_celsius", "\u00b0c"):
+        kelvin = False
+    else:
+        vals = da.values[np.isfinite(da.values)]
+        kelvin = bool(vals.size and np.median(vals) > 150)
+    return da - 273.15 if kelvin else da
+
+
+def derive_vpd(var, files, out_dir, args=None):
     """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
-    from the run's temperature and dewpoint files, and write them as 'vpd'
-    NetCDF files into <out_dir>/vpd_nn and <out_dir>/vpd_ref (same file
-    naming as the run, variable token replaced by 'vpd').
+    from the run's temperature and dewpoint files, and write them as
+    <out_dir>/vpd_nn/vpd_<year>.nc and <out_dir>/vpd_ref/vpd_<year>.nc.
 
     Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
-    else t2m (Eq. 11); dewpoint always (Eq. 14). File units K are converted
-    to degC. Returns (nn_dir, ref_dir); raises FileNotFoundError listing
-    the missing ingredient files."""
+    else t2m (Eq. 11); dewpoint always (Eq. 14). Returns (nn_dir, ref_dir);
+    raises FileNotFoundError listing the missing ingredient files."""
     if hum is None:
         raise RuntimeError("humidity module not loaded; cannot derive VPD")
-    years = sorted(files)
-
-    def sibling(path, new_var):
-        s = str(path)
-        token = f"_{var}_"
-        if token not in s:
-            raise ValueError(f"cannot derive a '{new_var}' file name from '{s}'")
-        return Path(s.replace(token, f"_{new_var}_", 1))
-
-    nn0, ref0 = files[years[0]]
-    chosen = None
+    chosen, paths, problems = None, {}, []
     for cand in (("t2max", "t2min"), ("t2m",)):
         try:
-            probe = ([sibling(nn0, v) for v in cand]
-                     + [sibling(ref0, v) for v in cand]
-                     + [sibling(nn0, "dewpoint"), sibling(ref0, "dewpoint")])
-        except ValueError:
+            paths = {k: vpd_ingredient_files(var, files, k, args)
+                     for k in (*cand, "dewpoint")}
+        except ValueError as exc:
+            problems.append(str(exc))
             continue
-        if all(p.is_file() for p in probe):
+        missing = [str(p) for k in paths for y in files
+                   for p in paths[k][y] if not Path(p).is_file()]
+        if not missing:
             chosen = cand
             break
+        problems.append(f"{'+'.join(cand)}+dewpoint: {len(missing)} missing, e.g. "
+                        + ", ".join(missing[:3]))
     if chosen is None:
         raise FileNotFoundError(
-            "no complete VPD ingredient set next to the '" + str(var) + "' files "
-            f"(need t2max+t2min or t2m, plus dewpoint, in {Path(nn0).parent} "
-            f"and {Path(ref0).parent})")
+            "no complete VPD ingredient set (t2max+t2min or t2m, plus dewpoint) "
+            f"for the run of '{var}':\n  " + "\n  ".join(problems))
 
-    missing = []
-    for y in years:
-        nn_main, ref_main = files[y]
-        for k in list(chosen) + ["dewpoint"]:
-            for p in (sibling(nn_main, k), sibling(ref_main, k)):
-                if not p.is_file():
-                    missing.append(str(p))
-    if missing:
-        raise FileNotFoundError("missing VPD ingredient files:\n  "
-                                + "\n  ".join(missing[:10])
-                                + (f"\n  ... ({len(missing)} total)" if len(missing) > 10 else ""))
-
-    def read_temp(path, key):
-        name = VAR_FILE_DEFAULTS.get(key, key)
-        with xr.open_dataset(str(path)) as ds:
-            da = ds[name] if name in ds.data_vars else ds[list(ds.data_vars)[0]]
-            unit = str(da.attrs.get("units", "")).strip().lower()
-            da = da.load()
-        if unit in ("k", "kelvin"):
-            da = da - 273.15
-        return da
-
-    nn_dir = out_dir / "vpd_nn"
-    ref_dir = out_dir / "vpd_ref"
-    nn_dir.mkdir(parents=True, exist_ok=True)
-    ref_dir.mkdir(parents=True, exist_ok=True)
-    for y in years:
-        nn_main, ref_main = files[y]
-        for side, tkeys, src, dpath, odir in (
-                ("NN", chosen, nn_main, sibling(nn_main, "dewpoint"), nn_dir),
-                ("ref", chosen, ref_main, sibling(ref_main, "dewpoint"), ref_dir)):
-            temps = [read_temp(sibling(src, k), k) for k in tkeys]
-            tdew = read_temp(dpath, "dewpoint")
-            aligned = xr.align(*temps, tdew, join="exact")
-            temps, tdew = list(aligned[:-1]), aligned[-1]
+    dirs = (out_dir / "vpd_nn", out_dir / "vpd_ref")
+    for i, (side, odir) in enumerate(zip(("NN", "ref"), dirs)):
+        odir.mkdir(parents=True, exist_ok=True)
+        for y in sorted(files):
+            fields = [read_temperature_c(paths[k][y][i], k)
+                      for k in (*chosen, "dewpoint")]
+            *temps, tdew = xr.align(*fields, join="exact")
             vpd = hum.vapour_pressure_deficit(temps, tdew)
             vpd.name = "vpd"
             vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
                          "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
                                     else "FAO-56 Eq. 11/14"),
                          "references": hum.FAO56_REFERENCE}
-            out = odir / sibling(src, "vpd").name
+            out = odir / f"vpd_{y}.nc"
             vpd.to_dataset().to_netcdf(out)
             print(f"derived VPD ({side}, {y}): {out}")
-    return nn_dir, ref_dir
+    return dirs
 
 
 def discrete_cmap_norm(cmap, lo, hi, levels, vals):
@@ -850,7 +896,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--quantile-stride", type=int, default=1,
                    help="Time sub-sampling stride for the quantile maps")
     p.add_argument("--qq-stride", type=int, default=10,
-                   help="Time sub-sampling stride for the pooled QQ-plot samples")
+                   help="Time sub-sampling stride of the pooled samples: QQ plot, "
+                        "but also the pooled MAE, EV, R2, variance ratio, ROC and "
+                        "fraction of gap closed (1 = all days)")
     p.add_argument("--scale", type=float, default=1.0,
                    help="Scale factor applied to bias/RMSE/quantile MAPS only")
     p.add_argument("--chunk-time", type=int, default=30)
@@ -1072,7 +1120,8 @@ def parse_args() -> argparse.Namespace:
                         "temperature (t2max+t2min, else t2m) and dewpoint files "
                         "and evaluate it as the additional variable 'vpd' into "
                         "<output-dir>/vpd (own stats/maps; FGC vs the climatology "
-                        "baseline): 1 = require all ingredient files, "
+                        "baseline; the mask of the main variable): 1 = require "
+                        "all ingredient files, "
                         "'auto' = skip when any is missing, 0 (default) = off. "
                         "Afterwards, combined figures with one panel per variable "
                         "(main variable and vpd) are written to "
@@ -2614,6 +2663,108 @@ def qlabel(q):
 # ------------------------------------------------------------------
 # Probabilistic scores (hurdle-gamma parameters) and wet/dry spells
 # ------------------------------------------------------------------
+EMD_GRID = np.linspace(0.01, 0.99, 199)
+
+
+def w1_1d(a, b):
+    """1D Wasserstein distance (EMD) between two empirical distributions, via
+    a common quantile grid."""
+    return float(np.mean(np.abs(np.quantile(a, EMD_GRID) - np.quantile(b, EMD_GRID))))
+
+
+def freq_gap_closed(f_nn, f_base, f_ref, min_gap):
+    """Fraction of gap closed of an event frequency (numbers or maps):
+    1 - |f_nn - f_ref| / |f_base - f_ref|; NaN where the baseline misses by
+    less than min_gap x f_ref (as for the long spells)."""
+    gap = np.abs(f_base - f_ref)
+    ok = gap >= min_gap * np.abs(f_ref) + 1e-9
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = 1 - np.abs(f_nn - f_ref) / gap
+    if isinstance(ratio, xr.DataArray):
+        return ratio.where(ok)
+    return float(ratio) if ok else np.nan
+
+
+def point_fgc_rows(nn, ref, base, has_coarse, kind, min_gap, roc_qs,
+                   wet_thr=None, tails=(), tail_min_days=1):
+    """Fraction of gap closed per metric for one point / area.
+
+    nn, ref, base: arrays (time, cell); base = coarse input, or the per-cell
+    climatology when has_coarse is False (bias, variance ratio and dry-day
+    frequency have no meaningful gap then -> NaN). tails: (label, op, thr)
+    with thr a number or one threshold per cell. Only samples where all three
+    fields are valid are used. Returns a list of dicts: metric (label of the
+    domain table), nn / baseline (the score itself), fgc, n (samples)."""
+    ok = np.isfinite(nn) & np.isfinite(ref) & np.isfinite(base)
+    n_ok = int(ok.sum())
+    if n_ok < 2:
+        return []
+    n, r, b = (np.asarray(v, dtype="float64")[ok] for v in (nn, ref, base))
+    rows = []
+
+    def add(metric, v_nn, v_base, fgc, count=n_ok):
+        rows.append({"metric": metric, "nn": float(v_nn), "baseline": float(v_base),
+                     "fgc": float(fgc), "n": int(count)})
+
+    def closed(e_nn, e_base, min_e=1e-12):
+        return 1 - abs(e_nn) / abs(e_base) if abs(e_base) >= min_e else np.nan
+
+    sd = float(r.std())
+    min_e = max(min_gap * sd, 1e-12)
+    e_nn, e_b = fgc_err(n - r, kind), fgc_err(b - r, kind)
+    add(kind.upper(), e_nn.mean(), e_b.mean(), closed(e_nn.mean(), e_b.mean()))
+    d_nn, d_b = (n - r).mean(), (b - r).mean()
+    add("Delta mean", d_nn, d_b, closed(d_nn, d_b, min_e) if has_coarse else np.nan)
+    v_nn, v_b = ((n.var() / r.var(), b.var() / r.var()) if sd > 0
+                 else (np.nan, np.nan))
+    add("Var ratio", v_nn, v_b,
+        closed(v_nn - 1, v_b - 1, max(min_gap, 1e-12)) if has_coarse else np.nan)
+    p_nn, p_b = (np.quantile(v, 0.98) - np.quantile(r, 0.98) for v in (n, b))
+    add("Delta p98", p_nn, p_b, closed(p_nn, p_b, min_e))
+    w_nn, w_b = w1_1d(n, r), w1_1d(b, r)
+    add("EMD", w_nn, w_b, closed(w_nn, w_b))
+    if has_coarse:
+        pss = []
+        for q in roc_qs:
+            thr = float(np.quantile(r, q))
+            r_nn = roc_analysis(n, r > thr, thr)
+            r_b = roc_analysis(b, r > thr, thr)
+            if r_nn and r_b and r_b["pss"] < 1 - 1e-12:
+                pss.append((r_nn["pss"], r_b["pss"],
+                            (r_nn["pss"] - r_b["pss"]) / (1 - r_b["pss"])))
+        if pss:
+            add("PSS", *np.mean(pss, axis=0))
+    if wet_thr is not None:
+        f_nn, f_b, f_r = (float((v < wet_thr).mean()) for v in (n, b, r))
+        add("Dry freq", 100 * (f_nn - f_r), 100 * (f_b - f_r) if has_coarse else np.nan,
+            freq_gap_closed(f_nn, f_b, f_r, min_gap) if has_coarse else np.nan)
+    e_nn, e_b = (fgc_err(np.where(ok, v - ref, 0.0), kind) for v in (nn, base))
+    for label, op, thr in tails:
+        ev_obs = ok & tail_event(ref, thr, op)
+        ev_any = ok & (ev_obs | tail_event(nn, thr, op) | tail_event(base, thr, op))
+        for ev, suffix in ((ev_obs, ""), (ev_any, " any")):
+            cnt = int(ev.sum())
+            m_nn, m_b = ((e_nn[ev].mean(), e_b[ev].mean()) if cnt
+                         else (np.nan, np.nan))
+            add(f"{kind.upper()} {label}{suffix}", m_nn, m_b,
+                closed(m_nn, m_b) if cnt >= max(tail_min_days, 1) else np.nan, cnt)
+    return rows
+
+
+def point_fgc_lines(name, rows, domain, base_label):
+    """Text table of point_fgc_rows next to the pooled domain values."""
+    lines = [f"Fraction of gap closed per metric at {name} (vs {base_label}; NN / "
+             "baseline = the score itself, dry freq = change in percentage points; "
+             "domain = pooled over all cells; nan = no real gap or too few days):",
+             f"  {'metric':<18s}{'NN':>12s}{'baseline':>12s}{'FGC':>10s}"
+             f"{'domain':>10s}{'n':>9s}"]
+    for r in rows:
+        lines.append(f"  {r['metric']:<18s}{r['nn']:>12.4f}{r['baseline']:>12.4f}"
+                     f"{r['fgc']:>10.4f}{domain.get(r['metric'], np.nan):>10.4f}"
+                     f"{r['n']:>9d}")
+    return lines
+
+
 def hurdle_params_file(nn_file, suffix):
     """The <name>_hurdle_params.nc file written next to an output/sample file:
     the evaluated suffix (output/sample) is replaced by `suffix`."""
@@ -3619,6 +3770,15 @@ def main() -> None:
                 if tail_specs else [])
     # multi-year sums per (spec index, conditioning): num, den, cnt
     tail_acc = {}
+    # dry-day counts of NN, coarse input and reference on their common samples
+    dry_acc = {}
+    # daily series of the point / area cells (nn, ref, FGC baseline)
+    pt_series = {"nn": [], "ref": [], "base": []}
+    pt_sel = None
+    if point_stats_on:
+        pm_ = point_mask.stack(pt_cell=(p_lat, p_lon))
+        pm_ = pm_[pm_.values.astype(bool)]
+        pt_sel = {d: xr.DataArray(pm_[d].values, dims="pt_cell") for d in (p_lat, p_lon)}
 
     # ---------------- PASS 1: main loop over years (lazy) -------------
     for year in years:
@@ -3721,6 +3881,12 @@ def main() -> None:
             fgc_bias_y = xr.full_like(bias_y, np.nan)
             fgc_vr_y = xr.full_like(bias_y, np.nan)
 
+        dry_members = {}
+        if wet_on and coarse is not None:
+            dry_members = {"dry_cnt": fgc_ok.sum("time"),
+                           **{f"dry_{k}": (fgc_ok & (v < wet_thr)).sum("time")
+                              for k, v in (("nn", nn), ("coarse", coarse), ("ref", ref))}}
+
         # VALUE-style per-cell metrics (Spearman, percentile biases, ROCSS,
         # wet-day frequencies): one numpy pass per cell over the year;
         # needs the whole year of a cell in one chunk -> rechunk time
@@ -3792,6 +3958,7 @@ def main() -> None:
             "fgc_num": fgc_num_y,
             "fgc_den": fgc_den_y,
             **tail_members,
+            **dry_members,
             "fgc_bias": fgc_bias_y,
             "fgc_vr": fgc_vr_y,
             # moment sums as flat variables (a Dataset cannot hold a dict)
@@ -3833,6 +4000,15 @@ def main() -> None:
             stats_members["pt_ssn"] = (nn_r ** 2).sum()
             stats_members["pt_cnr"] = (nn_r * ref_r).sum()
             stats_members["pt_cnt"] = err_r.count()
+            # baseline of the point FGC: coarse input, else the yearly mean per
+            # cell (as in fgc_y); years without coarse files are left out when
+            # other years have them
+            base_pt = (coarse if coarse is not None
+                       else (ref.mean("time") if not coarse_files else np.nan)
+                       + 0 * ref)
+            for k, v in (("nn", nn), ("ref", ref), ("base", base_pt)):
+                stats_members[f"pts_{k}"] = (v.sel(pt_sel).transpose("time", "pt_cell")
+                                             .reset_coords(drop=True))
             stats_members["pt_nn_mean"] = nn_r.mean(dim=[p_lat, p_lon])
             stats_members["pt_ref_mean"] = ref_r.mean(dim=[p_lat, p_lon])
 
@@ -3916,6 +4092,12 @@ def main() -> None:
         for k in tail_members:
             v = stats[k].astype("float64")
             tail_acc[k] = v if k not in tail_acc else tail_acc[k] + v
+        for k in dry_members:
+            v = stats[k].astype("float64")
+            dry_acc[k] = v if k not in dry_acc else dry_acc[k] + v
+        if point_stats_on:
+            for k in pt_series:
+                pt_series[k].append(stats[f"pts_{k}"].values)
         fgc_bias_maps.append(stats["fgc_bias"])
         fgc_vr_maps.append(stats["fgc_vr"])
         if fgc_mom_y is not None:
@@ -4105,6 +4287,31 @@ def main() -> None:
         wet_rel_map = xr.where(wet_ref_map > 0,
                                100 * (wet_nn_map / wet_ref_map - 1), np.nan)
         rocss_wet_map = 2 * rank_mean.sel(metric="auc_wet", drop=True) - 1
+    # dry days (value < threshold): complement of the wet days for NN and
+    # reference; coarse input and FGC from the samples common to all three
+    dry_maps = {}
+    dry_change_c_s = dry_fgc_s = np.nan
+    if wet_on:
+        dry_nn_m, dry_ref_m = 1 - wet_nn_map, 1 - wet_ref_map
+        dry_maps = {
+            "dry_freq_nn": dry_nn_m,
+            "dry_freq_ref": dry_ref_m,
+            "dry_freq_change": 100 * (dry_nn_m - dry_ref_m),
+            "dry_freq_change_rel": xr.where(
+                dry_ref_m > 0, 100 * (dry_nn_m / dry_ref_m - 1), np.nan),
+        }
+    if dry_acc:
+        cnt = dry_acc["dry_cnt"].where(dry_acc["dry_cnt"] > 0)
+        f_n, f_c, f_r = (dry_acc[f"dry_{k}"] / cnt for k in ("nn", "coarse", "ref"))
+        dry_maps["dry_freq_change_coarse"] = 100 * (f_c - f_r)
+        dry_maps["fraction_gap_closed_dryfreq"] = freq_gap_closed(
+            f_n, f_c, f_r, args.fgc_min_gap)
+        tot = float(cnt.sum())
+        if tot > 0:
+            f_n, f_c, f_r = (float(dry_acc[f"dry_{k}"].sum()) / tot
+                             for k in ("nn", "coarse", "ref"))
+            dry_change_c_s = 100 * (f_c - f_r)
+            dry_fgc_s = freq_gap_closed(f_n, f_c, f_r, args.fgc_min_gap)
     # lag-1 autocorrelation (VALUE BAC1) and fixed-threshold day frequencies
     # (VALUE BFB0/BFA20/BFA25)
     bac1_nn_map = rank_mean.sel(metric="bac1_nn", drop=True)
@@ -4287,14 +4494,6 @@ def main() -> None:
     # Each entry: (label, pooled FGC, per-cell FGC map or None, list of
     # per-quantile FGC values or None). FGC = 1 - err(NN)/err(baseline), so
     # 1 = gap fully closed, 0 = no gain over the coarse input, <0 = worse.
-    p_grid = np.linspace(0.01, 0.99, 199)
-
-    def w1_1d(a, b):
-        # 1D Wasserstein (EMD) between two empirical distributions, via a
-        # common quantile grid
-        return float(np.mean(np.abs(np.quantile(a, p_grid)
-                                     - np.quantile(b, p_grid))))
-
     fgc_rows = []  # (label, pooled value, per-cell map, per-quantile values)
     if show_c:
         # NN on exactly the pooled points where the coarse input exists
@@ -4305,7 +4504,7 @@ def main() -> None:
         c_bias = coarse_raw["bias"]
         c_vr = coarse_raw["var_ratio"]
         nn_vr_c = float(np.var(nc_) / np.var(cr)) if np.var(cr) > 0 else np.nan
-        fgc_rows.append(("MAE", fgc_scalar, fgc_map, None))
+        fgc_rows.append((args.fgc_error.upper(), fgc_scalar, fgc_map, None))
         # bias from the full-field sums (NN and coarse input alike); not
         # defined where the coarse input is (nearly) unbiased
         fgc_rows.append(("Delta mean",
@@ -4332,6 +4531,9 @@ def main() -> None:
                    and r["coarse"]["pss"] < 1 - 1e-12]
         if pss_fgc:
             fgc_rows.append(("PSS", float(np.mean(pss_fgc)), None, pss_fgc))
+        if dry_acc:
+            fgc_rows.append(("Dry freq", dry_fgc_s,
+                             dry_maps["fraction_gap_closed_dryfreq"], None))
         print("Fraction of gap closed per metric (vs coarse input; NaN = the "
               f"coarse input has no real gap, < {m_gap:g} x std(ref) for "
               f"biases, |var ratio - 1| < {m_gap:g}):")
@@ -4349,7 +4551,7 @@ def main() -> None:
         base = ref_all - ref_all.mean()
         sd_r = float(np.std(ref_all))
         m_gap = args.fgc_min_gap
-        fgc_rows.append(("MAE", fgc_scalar, fgc_map, None))
+        fgc_rows.append((args.fgc_error.upper(), fgc_scalar, fgc_map, None))
         fgc_rows.append(("Delta mean", np.nan, fgc_bias_map, None))
         fgc_rows.append(("Var ratio", np.nan, fgc_vr_map, None))
         p98_ref = float(np.quantile(ref_all, 0.98))
@@ -4393,12 +4595,16 @@ def main() -> None:
     rocss_scalar = {q: 2 * float(sp_pooled[f"auc_q{int(round(q * 100)):02d}"]) - 1
                     for q in rocss_qs}
     wet_nn_s = wet_ref_s = wet_change_s = wet_rel_s = rocss_wet_s = np.nan
+    dry_nn_s = dry_ref_s = dry_change_s = dry_rel_s = np.nan
     if wet_on:
         wet_nn_s = float(sp_pooled["wetfreq_nn"])
         wet_ref_s = float(sp_pooled["wetfreq_ref"])
         wet_change_s = 100 * (wet_nn_s - wet_ref_s)
         wet_rel_s = 100 * (wet_nn_s / wet_ref_s - 1) if wet_ref_s > 0 else np.nan
         rocss_wet_s = 2 * float(sp_pooled["auc_wet"]) - 1
+        dry_nn_s, dry_ref_s = 1 - wet_nn_s, 1 - wet_ref_s
+        dry_change_s = 100 * (dry_nn_s - dry_ref_s)
+        dry_rel_s = 100 * (dry_nn_s / dry_ref_s - 1) if dry_ref_s > 0 else np.nan
     print(f"Spearman correlation (pooled): {spearman_scalar:.4f}")
     for q in pct_qs:
         print(f"Percentile bias {qlabel(q)}: {pct_abs_scalar[q]:.4f}"
@@ -4409,6 +4615,10 @@ def main() -> None:
         print(f"Wet-day frequency NN/ref:     {wet_nn_s:.4f} / {wet_ref_s:.4f}  "
               f"(change {wet_change_s:+.2f} pp, {wet_rel_s:+.1f} %)  "
               f"ROCSS wet = {rocss_wet_s:.4f}")
+        print(f"Dry-day frequency NN/ref:     {dry_nn_s:.4f} / {dry_ref_s:.4f}  "
+              f"(change {dry_change_s:+.2f} pp, {dry_rel_s:+.1f} %"
+              + (f"; coarse input {dry_change_c_s:+.2f} pp, FGC {dry_fgc_s:.4f}"
+                 if dry_acc else "") + ")")
     # mean over the grid cells: the pooled samples are raveled (time, lat, lon),
     # so a lag-1 there pairs neighbouring cells, not consecutive days
     bac1_nn_s = float(bac1_nn_map.mean())
@@ -4678,6 +4888,38 @@ def main() -> None:
                 print(f"  coarse input: EV={pca['ev']:.4f}  corr={pca['corr']:.4f}  "
                       f"RMSE={pca['rmse']:.4f}  MAE={pca['mae']:.4f}  "
                       f"var_ratio={pca['var_ratio']:.4f}")
+    # fraction of gap closed per metric and dry-day frequency at the point,
+    # from all its days
+    point_lines, point_fgc = [], []
+    if point_stats_on:
+        ps = {k: np.concatenate(v) for k, v in pt_series.items()}
+        tails_pt = [(spec["label"], spec["op"],
+                     thr_i.sel(pt_sel).values if isinstance(thr_i, xr.DataArray)
+                     else thr_i) for spec, thr_i in zip(tail_specs, tail_thr)]
+        point_fgc = point_fgc_rows(
+            ps["nn"], ps["ref"], ps["base"], bool(coarse_files), args.fgc_error,
+            args.fgc_min_gap, [float(q) for q in args.roc_quantiles.split(",")],
+            wet_thr=wet_thr if wet_on else None, tails=tails_pt,
+            tail_min_days=args.fgc_tail_min_days)
+        if point_fgc:
+            point_lines = point_fgc_lines(args.point_name, point_fgc,
+                                          {r[0]: r[1] for r in fgc_rows}, fgc_base)
+        ok_p = np.isfinite(ps["nn"]) & np.isfinite(ps["ref"])
+        if wet_on and ok_p.any():
+            f_n, f_r = (float((ps[k][ok_p] < wet_thr).mean()) for k in ("nn", "ref"))
+            rel = 100 * (f_n / f_r - 1) if f_r > 0 else np.nan
+            point_lines.append(
+                f"Dry-day frequency at {args.point_name} (< {wet_thr:g} {unit}), "
+                f"NN / ref: {f_n:.4f} / {f_r:.4f}  (change {100 * (f_n - f_r):+.2f} pp, "
+                f"{rel:+.1f} %)")
+        print("\n".join(point_lines))
+        if point_fgc:
+            dom = {r[0]: r[1] for r in fgc_rows}
+            pt_stem = (f"{tag}_{'area' if args.point_radius_km > 0 else 'point'}_"
+                       + args.point_name.lower().replace(" ", "_") + "_fgc")
+            pd.DataFrame([{**r, "fgc_domain": dom.get(r["metric"], np.nan)}
+                          for r in point_fgc]).to_csv(
+                out_dir / f"{pt_stem}.csv", index=False, float_format="%.6g")
     # coarse-baseline point/area stats for the stats file (empty if none)
     point_c = pooled_from(pt_c) if pt_c["n"] >= 2 else {}
     point_c_anom = pooled_from(pt_c_a) if pt_c_a["n"] >= 2 else {}
@@ -4696,6 +4938,8 @@ def main() -> None:
             **{f"rocss_q{int(round(q * 100)):02d}": rocss_scalar[q]
                for q in rocss_qs},
             "wet_freq_change_rel": wet_rel_s, "rocss_wet": rocss_wet_s,
+            "dry_freq_change": dry_change_s, "dry_freq_change_rel": dry_rel_s,
+            "fgc_dry_freq": dry_fgc_s,
         }
         if paper:
             skill_metrics["kge"] = paper.get("kge", np.nan)
@@ -4753,6 +4997,7 @@ def main() -> None:
             "wet_freq_change": wet_change_map,
             "wet_freq_change_rel": wet_rel_map,
             "rocss_wet": rocss_wet_map,
+            **dry_maps,
         })
     if deseasonalize:
         maps.update({
@@ -4911,6 +5156,16 @@ def main() -> None:
                     f"{float(wet_rel_map.mean()):.6f}\n")
             f.write(f"  ROCSS wet days:              {rocss_wet_s:.6f} | "
                     f"{float(rocss_wet_map.mean()):.6f}\n")
+            for lab, val, key in (
+                    ("Dry-day freq. NN:", dry_nn_s, "dry_freq_nn"),
+                    ("Dry-day freq. ref:", dry_ref_s, "dry_freq_ref"),
+                    ("Dry-day freq. change (pp):", dry_change_s, "dry_freq_change"),
+                    ("Dry-day freq. change (%):", dry_rel_s, "dry_freq_change_rel"),
+                    ("Dry-day chg coarse (pp):", dry_change_c_s, "dry_freq_change_coarse"),
+                    ("Dry-day freq. FGC:", dry_fgc_s, "fraction_gap_closed_dryfreq")):
+                if key in dry_maps:
+                    f.write(f"  {lab:<29s}{val:.6f} | "
+                            f"{float(dry_maps[key].mean()):.6f}\n")
         f.write(f"  Lag-1 autocorr. NN (BAC1):   {bac1_nn_s:.6f} | "
                 f"{float(bac1_nn_map.mean()):.6f}\n")
         f.write(f"  Lag-1 autocorr. ref:         {bac1_ref_s:.6f} | "
@@ -4985,6 +5240,8 @@ def main() -> None:
                     f.write(stat_line(label, point_results_anom[key],
                                       point_c_anom.get(key), pca_show,
                                       prec=6) + "\n")
+        if point_lines:
+            f.write("\n" + "\n".join(point_lines) + "\n")
         if prob_lines:
             f.write("\n" + "\n".join(prob_lines) + "\n")
         if spatial_lines:
@@ -5246,6 +5503,30 @@ def main() -> None:
                      "ROCSS (wet days)", "rocss_wet",
                      f"ROCSS for wet-day occurrence, {ylab}")
 
+    # --- dry-day frequency change (NN, coarse input) and its FGC ----------
+    if wet_on:
+        shown = [k for k in ("dry_freq_change", "dry_freq_change_coarse") if k in dry_maps]
+        vals = np.concatenate([np.abs(dry_maps[k].values).ravel() for k in shown])
+        vm = float(np.nanmax(vals)) if np.isfinite(vals).any() else 1.0
+        vm = vm or 1.0                      # same scale for NN and coarse input
+        for k in shown:
+            who = "coarse input" if k.endswith("coarse") else "NN"
+            map_and_hist(dry_maps[k], "BrBG_r", -vm, vm,
+                         f"Dry-day frequency change {who} - ref [pp]",
+                         "Dry-day frequency change [percentage points]", k,
+                         f"Dry-day (< {wet_thr:g} {unit}) frequency change, {who}, {ylab}")
+        rel = dry_maps["dry_freq_change_rel"]
+        vm = (float(np.nanpercentile(np.abs(rel.values), 99))
+              if np.isfinite(rel.values).any() else 1.0) or 1.0
+        map_and_hist(rel, "BrBG_r", -vm, vm, "Relative dry-day frequency change [%]",
+                     "Dry-day frequency change [%]", "dry_freq_change_rel",
+                     f"Relative dry-day frequency change (NN/ref - 1), {ylab}")
+        if "fraction_gap_closed_dryfreq" in dry_maps:
+            map_and_hist(dry_maps["fraction_gap_closed_dryfreq"], "RdBu_r", -1, 1,
+                         "Fraction of gap closed (dry-day frequency)",
+                         "Fraction of gap closed", "fraction_gap_closed_dryfreq",
+                         f"Fraction of gap closed, dry-day frequency, {ylab}")
+
     # --- explained variance (raw) -----------------------------------------
     map_and_hist(ev_map, "RdBu_r", -1, 1,
                  "Explained variance", "Explained variance",
@@ -5449,7 +5730,9 @@ def main() -> None:
                              (nn_all, "C0", "NN")):
         xs = np.sort(data)
         ys = np.arange(1, len(xs) + 1) / len(xs)
-        ax_cdf.plot(xs, ys, color=color, lw=1.5, label=lab)
+        # at most 20000 points: with --qq-stride 1 there are millions
+        i_cdf = np.unique(np.linspace(0, len(xs) - 1, min(20000, len(xs))).astype(int))
+        ax_cdf.plot(xs[i_cdf], ys[i_cdf], color=color, lw=1.5, label=lab)
     ax_cdf.set_xlabel(f"{var_file} value")
     ax_cdf.set_ylabel("Cumulative fraction")
     ax_cdf.set_title(with_meta(f"Empirical CDF, {ylab}"))
@@ -5494,6 +5777,33 @@ def main() -> None:
                     dpi=150)
         plt.close(fig)
 
+    # --- fraction of gap closed per metric: point vs domain ----------------
+    pt_rows = [r for r in point_fgc if np.isfinite(r["fgc"])]
+    if pt_rows:
+        dom = {r[0]: r[1] for r in fgc_rows}
+        ypos = np.arange(len(pt_rows))[::-1]
+        fig, ax = plt.subplots(figsize=(8, 1.8 + 0.42 * len(pt_rows)))
+        ax.barh(ypos, [max(r["fgc"], -1.0) for r in pt_rows], height=0.6,
+                color="C0", label=args.point_name)
+        dv = np.array([dom.get(r["metric"], np.nan) for r in pt_rows], dtype=float)
+        ax.plot(np.clip(dv, -1, None), ypos, "D", color="k", ms=5, ls="",
+                label="domain (pooled)")
+        for r, yy in zip(pt_rows, ypos):
+            ax.text(1.03, yy, f"{r['fgc']:.2f}", va="center", fontsize=8)
+        ax.axvline(0, color="k", lw=1)
+        ax.set_xlim(-1.02, 1.15)
+        ax.set_yticks(ypos)
+        ax.set_yticklabels([r["metric"] for r in pt_rows])
+        ax.set_xlabel("Fraction of gap closed (values below -1 drawn at -1)")
+        ax.set_title(with_meta(f"Fraction of gap closed at {args.point_name}"),
+                     fontsize=9)
+        ax.legend(frameon=False, fontsize=8, loc="upper center",
+                  bbox_to_anchor=(0.5, -0.55 / (0.42 * len(pt_rows) + 0.6)), ncol=2)
+        plt.tight_layout(rect=(0, 0.03, 1, 1))
+        fig_note(fig, "1 = gap fully closed, 0 = no gain over the baseline, <0 = worse.")
+        fig.savefig(out_dir / f"{pt_stem}.png", dpi=150)
+        plt.close(fig)
+
     # --- VALUE-style summary: boxes over grid cells -------------------------
     # one panel per metric group; box = 25-75 %, whiskers = 5-95 % of the grid
     # cells, black bar = median, red diamond = value from the pooled samples;
@@ -5519,7 +5829,8 @@ def main() -> None:
         panels.append(("ROCSS", "[unitless]", 1.0, roc_entries))
     if wet_on:
         panels.append(("Rain-frequency change", "[percentage points]", 0.0,
-                       [("wet days", wet_change_map, wet_change_s)]))
+                       [("wet days", wet_change_map, wet_change_s),
+                        ("dry days", dry_maps["dry_freq_change"], dry_change_s)]))
     panels.append(("Lag-1 autocorr. (BAC1)", "[unitless]", 1.0,
                    [("NN", bac1_nn_map, bac1_nn_s),
                     ("ref", bac1_ref_map, bac1_ref_s),
@@ -5656,9 +5967,9 @@ def main() -> None:
 
     # ---- optionally derive VPD from the temperature/dewpoint files and
     # evaluate it as an additional variable, then draw combined figures -----
-    if str(args.derive_vpd) in ("1", "auto") and hum is not None:
+    if str(args.derive_vpd) in ("1", "auto"):
         try:
-            vpd_nn_dir, vpd_ref_dir = derive_vpd(var, files, out_dir)
+            vpd_nn_dir, vpd_ref_dir = derive_vpd(var, files, out_dir, args)
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             if str(args.derive_vpd) == "1":
                 raise SystemExit(f"--derive-vpd: {exc}")
@@ -5668,10 +5979,20 @@ def main() -> None:
             cmd = [sys.executable, os.path.abspath(__file__),
                    "--path-original", str(vpd_ref_dir),
                    "--path-nn", str(vpd_nn_dir),
-                   "--var", "vpd",
+                   "--var", "vpd", "--var-file", "vpd",
+                   "--file-pattern-nn", "vpd_{year}.nc",
+                   "--file-pattern-ref", "vpd_{year}.nc",
                    "--year-min", str(years[0]), "--year-max", str(years[-1]),
                    "--output-dir", str(vpd_eval_dir)]
             cmd += ["--fgc-baseline", "climatology"]   # no ERA5 / 2 deg VPD files
+            # the RESOLVED mask of the main variable: in config mode it comes
+            # from the args file, which the VPD run does not see
+            if mask_file:
+                cmd += ["--mask-file", str(mask_file),
+                        "--mask-value", str(args.mask_value),
+                        "--mask-mode", args.mask_mode]
+                if args.mask_var:
+                    cmd += ["--mask-var", args.mask_var]
             for flag in ("seasonal", "deseasonalize", "no_point_stats",
                          "no_skill_check"):
                 if getattr(args, flag):
@@ -5683,7 +6004,7 @@ def main() -> None:
                          "annual_indices", "figures_pdf", "skill_thresholds",
                          "map_zoom", "map_aspect", "quantiles", "scale",
                          "wet_threshold", "point_name", "point_lat",
-                         "point_lon", "point_radius_km", "mask_file"):
+                         "point_lon", "point_radius_km"):
                 val = getattr(args, flag)
                 if val is not None and val != "":
                     cmd += ["--" + flag.replace("_", "-"), str(val)]
