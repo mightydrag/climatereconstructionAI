@@ -258,7 +258,10 @@ PROBABILISTIC SCORES AND SPELLS (PASS 3, per year):
   --spell-days days (wet = value >= --spell-threshold): frequency, length,
   annual longest spell, and day-by-day hit rate / false alarms / CSI / PSS
   of 'inside a long spell' for the evaluated field, the most likely state
-  of the distribution (P(wet) > 0.5) and the coarse input. Maps of all of
+  of the distribution (P(wet) > 0.5) and the coarse input. For hurdle runs
+  also the PROBABILITY of being inside a long spell (exact for draws that are
+  independent between the days): Brier score, skill, reliability, and the
+  yes/no scores of probability >= 0.5. Maps of all of
   these -> <tag>_prob_spell_maps.nc. VALUE AMS metrics (--ams-metrics):
   the MEDIAN of the annual longest dry/wet spell (BDryAMS/BWetAMS) joins
   the spell table, and for temperature variables cold/warm spells below /
@@ -2869,6 +2872,92 @@ def contingency(pred, obs, valid):
             "pss": pod - pofd}
 
 
+def spell_probability(q, min_len, block=2000):
+    """Probability that a day lies inside a spell of at least min_len days, from the
+    probability q (T, N) that the single day is in that state (0 on missing days, which
+    end a spell). Exact for draws that are independent between the days, like the
+    network's sample: it is the average over infinitely many of them.
+
+    P = q_t * sum f(m) g(n) over m + n + 1 >= min_len, with f / g the probability of
+    exactly m / n such days directly before / after day t (the last class: or more)."""
+    q = np.asarray(q)
+    T, N = q.shape
+    L = int(min_len)
+    if L <= 1:
+        return q.astype("float32")
+    out_ = np.empty((T, N), dtype="float32")
+
+    def before(x):
+        """(T, n, L): probability of exactly m = 0 .. L-2, or >= L-1, days before t."""
+        f = np.zeros((T, x.shape[1], L), dtype="float32")
+        f[0, :, 0] = 1
+        for t in range(1, T):
+            y = x[t - 1][:, None]
+            f[t, :, 1:] = y * f[t - 1, :, :-1]
+            f[t, :, L - 1] += x[t - 1] * f[t - 1, :, L - 1]
+            f[t, :, 0] = 1 - x[t - 1]
+        return f
+
+    for i in range(0, N, block):
+        x = q[:, i:i + block].astype("float32")
+        f, g = before(x), before(x[::-1])[::-1]
+        # g summed from n = L - 1 - m on, for m = 0 .. L-1
+        tail = np.cumsum(g[:, :, ::-1], axis=2)
+        out_[:, i:i + block] = x * (f * tail).sum(axis=2)
+    return np.clip(out_, 0, 1)
+
+
+def spell_prob_block(out, maps, to_map, kind, L, p_wet, masks, st, n_years):
+    """Scores of the predicted probability of being inside a long dry / wet spell."""
+    # common days of the network, the reference and the coarse input
+    ok = (st["reference"] >= 0) & np.isfinite(p_wet)
+    p_day = np.where(ok, 1 - p_wet if kind == "dry" else p_wet, 0.0)
+    prob = spell_probability(p_day, L)
+    obs = masks["reference"]
+    coarse = masks.get("coarse input")
+    use = ok if coarse is None else ok & (st["coarse input"] >= 0)
+    n = use.sum(0)
+    N = n.sum()
+    if not N:
+        return
+    with np.errstate(invalid="ignore", divide="ignore"):
+        se = np.where(use, (prob - obs) ** 2, 0).sum(0)
+        o = (obs & use).sum(0) / n
+        clim = np.where(n > 0, n * o * (1 - o), 0.0)
+        bs, bs_clim = se.sum() / N, clim.sum() / N
+        maps[f"{kind}_spell_prob_bss_clim"] = to_map(np.where(clim > 0, 1 - se / clim, np.nan))
+        maps[f"{kind}_spell_prob_days"] = to_map(
+            np.where(n > 0, np.where(use, prob, 0).sum(0) / n_years, np.nan))
+    out()
+    out(f"Probability of being inside a {kind} spell >= {L} d (exact, all possible draws):")
+    row = (lambda label, v: out(f"  {label + ':':44s}{v:10.3f}"))
+    row("Brier score", bs)
+    if bs_clim > 0:
+        row("skill (BSS) vs climatology, 0 = none", 1 - bs / bs_clim)
+    if coarse is not None:
+        bs_c = np.where(use, coarse != obs, 0).sum() / N
+        if bs_c > 0:
+            row("skill (BSS) vs coarse input", 1 - bs / bs_c)
+    yes = contingency(prob >= 0.5, obs, use)
+    row("hit rate, probability >= 0.5", yes["pod"])
+    row("false alarm ratio", yes["far"])
+    row("critical success index", yes["csi"])
+    row("days per year, reference", (obs & use).sum() / (n > 0).sum() / n_years)
+    row("days per year, expected from probability",
+        prob[use].sum() / (n > 0).sum() / n_years)
+    out("  (if clearly fewer are expected than observed: the daily chance of the other state "
+        "is too high, or the days are more linked than the network assumes)")
+    edges = np.linspace(0, 1, 6)
+    b = np.clip(np.digitize(prob[use], edges) - 1, 0, 4)
+    c, sp, so = (np.bincount(b, weights=w, minlength=5) for w in (None, prob[use], obs[use]))
+    out(f"  {'reliability:':14s}" + "".join(f"{f'{edges[i]:.1f}-{edges[i + 1]:.1f}':>10s}"
+                                            for i in range(5)))
+    for label, v in (("predicted", sp), ("observed", so)):
+        out(f"  {label:14s}" + "".join(f"{v[i] / c[i]:10.3f}" if c[i] else f"{'-':>10s}"
+                                       for i in range(5)))
+    out(f"  {'share of days':14s}" + "".join(f"{v / N:10.3f}" for v in c))
+
+
 def prob_and_spell_metrics(args, var, years, files, coarse_files,
                            chunks, var_file, var_file_nn, keep_mask, out_dir, tag, unit=""):
     """PASS 3 (per year): probabilistic scores of the hurdle-gamma predictive
@@ -2945,6 +3034,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files,
                  "NN P(wet)>0.5": "nn_most_likely", "coarse input": "coarse"}
     states = {f: [] for f in fields}
     temp_series = {f: [] for f in fields}  # raw values for cold/warm spells
+    p_wet_series = []  # P(X >= spell threshold), NaN = missing
     year_idx = []
     cells = None
     grid = None
@@ -3023,6 +3113,7 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files,
                 vals["NN P(wet)>0.5"] = np.where(np.isfinite(p),
                                                  np.where(pw > 0.5, st + 1.0, st - 1.0),
                                                  np.nan)
+                pw_day = np.where(np.isfinite(p), pw, np.nan).astype("float32")
             if x_c is not None:
                 vals["coarse input"] = x_c
             # a missing year in between breaks the spells
@@ -3030,6 +3121,10 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files,
             gap = prev_last is not None and (first - prev_last).days > 1
             prev_last = pd.Timestamp(str(ref["time"].values[-1])[:10])
             ok = np.isfinite(y)
+            if do_spell and do_prob:
+                if gap:
+                    p_wet_series.append(np.full((1, cells.size), np.nan, dtype="float32"))
+                p_wet_series.append(pw_day)
             for f in fields:
                 v = vals[f]
                 if do_ams_temp:
@@ -3207,6 +3302,9 @@ def prob_and_spell_metrics(args, var, years, files, coarse_files,
                     spell_pss_fgc.append((p_nn - p_c) / (1 - p_c))
                 out(f"{f'fraction of gap closed, days in {kind} spells:':46s}"
                     f"{pooled:{col_w}.3f}")
+            if do_prob:
+                spell_prob_block(out, maps, to_map, kind, L, np.concatenate(p_wet_series),
+                                 masks, st, len(years))
             out()
         if spell_pss_fgc:
             fgc_extra.append(("Spell PSS", float(np.mean(spell_pss_fgc)), None, spell_pss_fgc))
