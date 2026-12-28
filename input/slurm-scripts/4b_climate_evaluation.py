@@ -815,9 +815,15 @@ def main(argv=None):
             ref_v = [sub[(sub.source == "reference") & (sub.season == s)].value.mean() for s in seasons]
             nn_v = [sub[(sub.source == "nn") & (sub.season == s)].value for s in seasons]
             ax.plot(x, ref_v, "k_", ms=18, mew=2, label="reference")
-            ax.errorbar(x - 0.12, [v.mean() for v in nn_v],
-                        yerr=[v.std() if len(v) > 1 else 0 for v in nn_v],
-                        fmt="o", color="C0", label="NN (members)")
+            nn_arr = [np.asarray(v, dtype="float64") for v in nn_v]
+            parts = ax.violinplot(nn_arr, positions=x - 0.12, widths=0.22,
+                                  showmeans=True, showextrema=False)
+            for body in parts["bodies"]:
+                body.set_facecolor("C0")
+                body.set_alpha(0.5)
+                body.set_edgecolor("C0")
+            parts["cmeans"].set_color("C0")
+            parts["cmeans"].set_linewidth(1.5)
             if c_ms:
                 c_v = [sub[(sub.source == "coarse") & (sub.season == s)].value.mean() for s in seasons]
                 ax.plot(x + 0.12, c_v, "s", color="C1", label="coarse input")
@@ -825,7 +831,7 @@ def main(argv=None):
             ax.set_xticklabels(seasons)
             ax.set_title(f"{metric_info(metric)[0]}  ({metric})", fontsize=9)
         axes[0].legend(fontsize=8)
-        fig.suptitle(f"{a.tag}: seasonal area means")
+        fig.suptitle(f"{a.tag}: seasonal area means (violin = NN member distribution)")
         fig.tight_layout()
         save(fig, "climate_summary")
     except Exception as e:

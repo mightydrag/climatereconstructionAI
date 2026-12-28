@@ -307,12 +307,24 @@ class Extras:
     def _qq(self, ax, key, unit):
         ref = self.data["reference"][0][key]
         self._lines(ax, ref, key, x_is_ref=True)
+        for src, runs in self.data.items():
+            if src == "reference" or not runs:
+                continue
+            arr = np.array([d[key] for d in runs])
+            if len(arr) > 1:
+                for row in arr:
+                    ax.plot(ref, row, color=STYLE[src]["color"], lw=0.4, alpha=0.3)
         top = max(np.nanmax(d[key]) for r in self.data.values() for d in r)
         low = min(np.nanmin(d[key]) for r in self.data.values() for d in r)
         ax.plot([low, top], [low, top], "k-", lw=0.8)
         i = int(np.argmin(abs(QQ_LEVELS - 0.99)))
         ax.axvline(ref[i], color="0.6", lw=0.8, ls=":")
         ax.text(ref[i], low, " P99", fontsize=7, color="0.4", va="bottom")
+        if self.a.precip:
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.set_xlim(left=max(low, 1e-3))
+            ax.set_ylim(bottom=max(low, 1e-3))
         ax.set_xlabel(f"reference quantiles {unit}")
         ax.set_ylabel(f"model quantiles {unit}")
         ax.legend(fontsize=7)
@@ -479,7 +491,12 @@ class Extras:
         g = df.pivot(index="metric", columns="season", values="gap").reindex(
             index=list(dict.fromkeys(df.metric)), columns=["ANN", "DJF", "MAM", "JJA", "SON"])
         g = g.dropna(how="all")
-        fig, ax = plt.subplots(figsize=(7, 1.5 + 0.32 * len(g)))
+        has_spread = "nn_std" in df.columns and df["nn_std"].notna().any()
+        ncols = 2 if has_spread else 1
+        fig, axes = plt.subplots(1, ncols, figsize=(7 + 4.5 * (ncols - 1), 1.5 + 0.32 * len(g)),
+                                 squeeze=False,
+                                 gridspec_kw=dict(width_ratios=[len(g.columns), 1.6] if ncols == 2 else [1]))
+        ax = axes[0, 0]
         im = ax.imshow(g.values.astype(float), cmap="RdBu", vmin=-1, vmax=1, aspect="auto")
         for (i, j), v in np.ndenumerate(g.values.astype(float)):
             if np.isfinite(v):
@@ -490,7 +507,30 @@ class Extras:
         ax.set_yticks(range(len(g)))
         ax.set_yticklabels(g.index, fontsize=8)
         fig.colorbar(im, ax=ax, extend="min")
-        ax.set_title("Gap closed (1 = same as the reference, 0 = no better than\n"
-                     "the coarse input, < 0 = worse; blank = coarse input has no gap)", fontsize=9)
+        ax.set_title("Gap closed, member mean (1 = same as the reference, 0 = no better\n"
+                     "than the coarse input, < 0 = worse; blank = no gap)", fontsize=9)
+        if has_spread:
+            ax2 = axes[0, 1]
+            metrics = list(g.index)
+            spread = []
+            for m in metrics:
+                sub = df[df.metric == m]
+                vals = sub["nn_std"].dropna().values
+                spread.append(vals if len(vals) else np.array([np.nan]))
+            parts = ax2.violinplot(spread, positions=range(len(metrics)), widths=0.6,
+                                   showmeans=True, showextrema=False)
+            for body in parts["bodies"]:
+                body.set_facecolor("C0")
+                body.set_alpha(0.5)
+                body.set_edgecolor("C0")
+            parts["cmeans"].set_color("k")
+            parts["cmeans"].set_linewidth(1.2)
+            ax2.set_xticks(range(len(metrics)))
+            ax2.set_xticklabels(metrics, rotation=40, ha="right", fontsize=7)
+            ax2.axhline(0, color="k", lw=0.6, ls="--")
+            ax2.set_ylabel("NN std over members")
+            ax2.set_title("Member spread of the NN value\n(violin = distribution over seasons)",
+                          fontsize=8)
+        fig.suptitle(f"{self.a.tag}: gap closed vs the coarse input", fontsize=10)
         return fig
 
