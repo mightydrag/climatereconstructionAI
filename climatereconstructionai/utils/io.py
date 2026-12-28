@@ -1,3 +1,4 @@
+import os
 import re
 
 import torch
@@ -12,8 +13,11 @@ def get_state_dict_on_cpu(obj):
     return state_dict
 
 
-def save_ckpt(ckpt_name, train_stats, savelist):
+def save_ckpt(ckpt_name, train_stats, savelist, training_state=None):
+    """training_state: early stopping and lr scheduler, to continue a stopped job."""
     ckpt_dict = {"labels": [], "train_stats": train_stats}
+    if training_state is not None:
+        ckpt_dict["training_state"] = training_state
     for label, iter, model, optimizer in savelist:
         if model is not None:
             ckpt_dict["labels"].append(label)
@@ -23,7 +27,9 @@ def save_ckpt(ckpt_name, train_stats, savelist):
                 "optimizer": optimizer.state_dict(),
             }
     if ckpt_dict["labels"]:
-        torch.save(ckpt_dict, ckpt_name)
+        # a job killed while writing must not leave a broken file
+        torch.save(ckpt_dict, ckpt_name + ".tmp")
+        os.replace(ckpt_name + ".tmp", ckpt_name)
 
 
 def load_ckpt(ckpt_name, device):

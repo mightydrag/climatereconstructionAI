@@ -69,6 +69,23 @@ class early_stopping():
         else:
             self.best_loss = False
 
+    STATE = ("lowest_loss", "global_iter_best", "value_index", "pat_index",
+             "criterion_diff", "checks_since_best")
+
+    def state_dict(self):
+        """Everything except the best model itself (that is in best.pth)."""
+        state = {k: getattr(self, k) for k in self.STATE}
+        state["patience_ar"] = self.patience_ar.tolist()
+        return state
+
+    def load_state_dict(self, state):
+        for k in self.STATE:
+            setattr(self, k, state[k])
+        if len(state["patience_ar"]) == self.patience:
+            self.patience_ar = np.array(state["patience_ar"], dtype=float)
+        else:       # --early-stopping-patience was changed: count anew
+            self.pat_index = 0
+
     def update(self, value, global_iter, model_save=None):
 
         self.update_best_iter(value, global_iter, model_save=model_save)
