@@ -603,7 +603,7 @@ OLD_DRIVERS = ["t2m", "relative_humidity","surface_pressure", "wind_speed", "win
 # from the terrain statics; loss on the land of the Germany box (gerbox).
 VPD_BOX = "ger32"
 VPD_TRAIN = dict(
-    lr=1e-4, batch_size=32, conv_factor=256, max_iter=100000,
+    lr=1e-4, batch_size=32, conv_factor=512, max_iter=10000,
     n_iters_val=58,                # validation batches per check
     log_interval=200,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
@@ -628,6 +628,11 @@ VPD_INPUTS_SURFACE_Q = ["t2max", "t2min", "dewpoint", "t2m"] + UPPER_ATMO_Q + ["
 VPD_SURFACE = ["t2max", "t2min", "dewpoint", "u", "v"]    # added to the upper air (-sfc)
 VPD_TERRAIN = dict(asym_head_features=64)                 # nonlinear 0.1 deg terrain head
 
+VPD_FREE_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
+                      steady_region="gerbox",
+                      **{**VPD_TRAIN, "lr": 5e-4}, **SYM_NET)
+add(f"vpd-{VPD_BOX}-upper-sym-free",
+    exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_FREE_SETUP, fusion_level=0), era5="only")
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
     exp(VPD_TARGETS, VPD_INPUTS_SURFACE_Q, **VPD_SETUP), era5="only")
 VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_SETUP)
