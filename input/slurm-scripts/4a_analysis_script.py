@@ -896,7 +896,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--quantile-stride", type=int, default=1,
                    help="Time sub-sampling stride for the quantile maps")
     p.add_argument("--qq-stride", type=int, default=10,
-                   help="Time sub-sampling stride for the pooled QQ-plot samples")
+                   help="Time sub-sampling stride of the pooled samples: QQ plot, "
+                        "but also the pooled MAE, EV, R2, variance ratio, ROC and "
+                        "fraction of gap closed (1 = all days)")
     p.add_argument("--scale", type=float, default=1.0,
                    help="Scale factor applied to bias/RMSE/quantile MAPS only")
     p.add_argument("--chunk-time", type=int, default=30)
@@ -5728,7 +5730,9 @@ def main() -> None:
                              (nn_all, "C0", "NN")):
         xs = np.sort(data)
         ys = np.arange(1, len(xs) + 1) / len(xs)
-        ax_cdf.plot(xs, ys, color=color, lw=1.5, label=lab)
+        # at most 20000 points: with --qq-stride 1 there are millions
+        i_cdf = np.unique(np.linspace(0, len(xs) - 1, min(20000, len(xs))).astype(int))
+        ax_cdf.plot(xs[i_cdf], ys[i_cdf], color=color, lw=1.5, label=lab)
     ax_cdf.set_xlabel(f"{var_file} value")
     ax_cdf.set_ylabel("Cumulative fraction")
     ax_cdf.set_title(with_meta(f"Empirical CDF, {ylab}"))

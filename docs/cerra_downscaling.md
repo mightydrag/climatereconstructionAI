@@ -268,6 +268,13 @@ output (mean) omitted the threshold on wet days (`p * μ` instead of
 `p * (μ + threshold)`); with more members the mean was already right because
 the members add the threshold.
 
+**Exact mean.** With `--n-ensemble-members N > 1` the output is the average of N random
+draws: the mean plus noise with about 1/N of the predicted variance, which raises the
+RMSE and the variance ratio. The generator therefore writes `--n-ensemble-members 1`
+into the eval configs (`EVAL_FLAGS`); the 10 in `TP_TRAIN` only stays for the run-name
+hash. `submit-eval-mean-sample.sh <eval config>` does the same for an existing config
+and evaluates mean and sample.
+
 This makes it possible to see whether a bias comes from occurrence or intensity,
 and to draw members offline.
 
