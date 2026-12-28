@@ -23,7 +23,8 @@ How to run the scripts: `input/slurm-scripts/WORKFLOW_mpi_ge.md` and
 8. [Day-by-day scores (step 4 only)](#8-day-by-day-scores-step-4-only)
 9. [`output` or `sample`?](#9-output-or-sample)
 10. [Suggested set for `tp_startday`](#10-suggested-set-for-tp_startday)
-11. [References](#11-references)
+11. [Climate change signal vs the GCM signal (scenario runs)](#11-climate-change-signal-vs-the-gcm-signal-scenario-runs)
+12. [References](#12-references)
 
 ## 1. Which index for which run
 
@@ -303,11 +304,45 @@ Extremes, spells and `interannual_std` need many years: use several members and 
 CERRA is a reanalysis, not an observation. A perfect value means that the network
 reproduces CERRA, including its errors.
 
-## 11. References
+## 11. Climate change signal vs the GCM signal (scenario runs)
+
+`4b_signal_evaluation.py` (after both step-7 evaluations of `WORKFLOW_mpi_ge.md`
+exist) follows González-Abad & Gutiérrez (2025, doi:10.1175/AIES-D-24-0121.1,
+Figs. 7–10): the climate change signal of the downscaled run,
+`delta NN = nn_scenario − nn_historical`, is compared with the driving model's
+own signal, `delta GCM = coarse_scenario − coarse_historical`, per index
+(default: the paper's set — mean, R01, SDII, Rx1day, P99 for precipitation;
+mean, P02/P98, std, interannual std, threshold frequencies for temperature).
+
+| Score | Definition | Perfect |
+|---|---|---|
+| `signal_rmse` | RMSE over the cells of `delta NN − delta GCM` | 0 |
+| `pattern_corr` | Pearson correlation of the two signal maps over the cells | 1 |
+| `magnitude_diff` | area mean of `delta NN` − area mean of `delta GCM` | 0 |
+| `magnitude_ratio` | area mean of `delta NN` / area mean of `delta GCM` (NaN if the GCM signal is 0) | 1 |
+| `member_spread_std` | std over the members of each member's area-mean signal (from the two `*_climate_members.csv`) | small |
+
+Outputs: `<tag>_signal_stats.txt`, `<tag>_signal.csv`, `<tag>_signal_maps.nc`
+(`delta_NN_*`, `delta_GCM_*`, `signal_residual_*` maps) and
+`<tag>_signal_maps.png` (GCM signal, NN signal, difference per index). The
+maps are member means; the member spread is of the area-mean signal, because
+`4b` writes only member-mean maps.
+
+The paper's warning applies here: a good historical assessment cannot certify
+a scenario — extrapolation failures (trend artifacts, wrong extreme-value
+changes) are only visible in this signal comparison. For the stochastic head,
+the extremes of the scenario (Rx1day, P99) are part of the signal: the paper
+found that distributional (STO) losses overestimate the Rx1day signal.
+
+## 12. References
 
 - Berrocal, Raftery and Gneiting (2008): Probabilistic quantitative precipitation field
   forecasting using a two-stage spatial model. Annals of Applied Statistics 2(4),
   1170–1193. [arXiv:0901.3484](https://arxiv.org/pdf/0901.3484)
+- González-Abad & Gutiérrez (2025): Are deep learning methods suitable for downscaling
+  global climate projections? An intercomparison for temperature and precipitation over
+  Spain. Artif. Intell. Earth Syst. 4(4), e240121.
+  [doi:10.1175/AIES-D-24-0121.1](https://doi.org/10.1175/AIES-D-24-0121.1)
 - Gutiérrez et al. (2019): An intercomparison of a large ensemble of statistical
   downscaling methods over Europe: Results from the VALUE perfect predictor
   cross-validation experiment. Int. J. Climatol. 39, 3750–3785.

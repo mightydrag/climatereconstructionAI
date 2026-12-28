@@ -200,6 +200,28 @@ $S/7_evaluate_mpi.sh "$CFG" --ssp ssp370 --years 2071-2100 --ref cerra --ref-yea
 The difference from CERRA contains the climate change signal and the remaining
 bias. For the signal alone, compare with the historical MPI-GE run of step 6.
 
+### Climate change signal vs the GCM's own signal
+
+As in González-Abad & Gutiérrez (2025, doi:10.1175/AIES-D-24-0121.1, Figs. 7–10),
+judge the scenario by its climate change signal (scenario minus historical)
+against the signal of MPI-GE itself, per index (mean, R01, SDII, Rx1day, P99
+for precipitation), incl. the spread of the signal over the members. Run it
+after both step-7 evaluations exist (it reads only their small output files):
+
+```bash
+E=evaluations/tp_startday/<run-name>
+python3 input/slurm-scripts/4b_signal_evaluation.py \
+    --hist-dir $E/mpi-historical/analysis_climate_1985-2014 \
+    --scen-dir $E/mpi-ssp370/analysis_climate_2071-2100 \
+    --var tp_startday --out-dir $E/analysis_signal_2071-2100 --tag tp_startday_ssp370_signal
+```
+
+Outputs: `<tag>_signal_stats.txt` / `.csv` (signal RMSE, pattern correlation,
+magnitude ratio vs the GCM signal, member spread), `<tag>_signal_maps.nc` and
+`<tag>_signal_maps.png` (GCM signal, NN signal, difference). A good historical
+step-7 assessment cannot certify the scenario; extrapolation failures show up
+only here.
+
 Drought (SPI) today and in the scenario, see `docs/cerra_downscaling.md`, section 2d:
 
 ```bash
