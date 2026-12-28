@@ -610,6 +610,7 @@ VPD_TRAIN = dict(
 )
 
 VPD_TARGETS = ["t2max", "t2min", "dewpoint"]
+VPD_RH_TARGETS = ["t2max", "t2min", "relative_humidity"]
 # Tmin <= Tmax and Td <= mean(Tmax, Tmin) by construction (VPD >= 0)
 VPD_CONSTRAINTS = dict(temperature_range="2tmax,2tmin",
                        dewpoint_depression="dewpoint,2tmax,2tmin")
@@ -633,6 +634,8 @@ VPD_FREE_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
                       **{**VPD_TRAIN, "lr": 5e-4}, **SYM_NET)
 add(f"vpd-{VPD_BOX}-upper-sym-free",
     exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_FREE_SETUP, fusion_level=0), era5="only")
+add(f"vpd-RH-{VPD_BOX}-upper-sym-free",
+    exp(VPD_RH_TARGETS, VPD_INPUTS_Q, **VPD_FREE_SETUP, fusion_level=0), era5="only")
 add(f"vpd-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland",
     exp(VPD_TARGETS, VPD_INPUTS_SURFACE_Q, **VPD_SETUP), era5="only")
 VPD_ASYM_CFG = exp(VPD_TARGETS, VPD_INPUTS_Q, **VPD_SETUP)
@@ -640,10 +643,6 @@ add(f"vpd-{VPD_BOX}-upper-daily-joint-asym-q-vpdloss-boxland", VPD_ASYM_CFG, era
 # ablations of the upper-air run: terrain head, near-surface inputs, both
 add(f"vpd-{VPD_BOX}-upper-terrainhead",
     exp(VPD_TARGETS, UPPER_AIR_PR, **VPD_SETUP, **VPD_TERRAIN), era5="only")
-add(f"vpd-{VPD_BOX}-upper-sfc",
-    exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **VPD_SETUP), era5="only")
-add(f"vpd-{VPD_BOX}-upper-sfc-terrainhead",
-    exp(VPD_TARGETS, UPPER_AIR_PR + VPD_SURFACE, **VPD_SETUP, **VPD_TERRAIN), era5="only")
 
 # original symmetric U-Net (SYM_NET): same data, constraints, loss and training
 # settings as the asymmetric upper-air run, only the network differs
@@ -665,6 +664,7 @@ TTD_LOSS = dict(dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_los
 TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **TTD_TRAIN, **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
+
 
 
 # -----------------------------------------------------------------------------
