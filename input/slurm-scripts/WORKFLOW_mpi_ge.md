@@ -84,12 +84,13 @@ the same checkpoint in steps 3, 5 and 7.
 ## 3. Test against CERRA (2020–2025)
 
 ```bash
-(cd input/slurm-scripts && ./submit-eval-cerra.sh "$CFG")
-# when that job has finished:
-for s in output sample; do
-    NN_SUFFIX=$s $S/4a_submit_evaluation.sh --config "$CFG"
-done
+$S/submit-eval-mean-sample.sh "$CFG"
 ```
+
+For a hurdle run this sets `--n-ensemble-members 1` in the eval config (output = exact
+mean), submits the inference and, after it has succeeded, one 4a job each for `output`
+(`analysis_mean/`) and `sample` (`analysis_sample/`). `--no-inference` only repeats the
+4a jobs. The inference overwrites the files in `data/`.
 
 Use `output` for bias, RMSE and correlation, and `sample` for variance, extremes
 and spells.

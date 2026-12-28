@@ -304,7 +304,7 @@ PATH_NN="/work/uo1075/u244085/trees_in_the_city/ML_downscaling/Physics-Informed-
 # (config mode: from the args file; manual mode: PATH_NN/..). The analysis
 # script resolves it; pass --output-dir DIR to write elsewhere,
 # e.g. the old location "${SCRIPT_DIR}/results/${VAR}/${DATA_TAG}".
-OUTPUT_SUBDIR="analysis"
+OUTPUT_SUBDIR="${OUTPUT_SUBDIR:-analysis}"
 LOG_DIR="${SCRIPT_DIR}/4a_eval_logs"                # log folder (auto-created)
 
 # Job name is composed automatically, or hardcode it here:
@@ -316,7 +316,9 @@ JOB_NAME="eval_${VAR}_${DATA_TAG}_${YEAR_MIN}-${YEAR_MAX}"
 RENAME_NN=""                               # e.g. "longitude:lon,latitude:lat" if NN coords differ
 QUANTILES="0.05,0.25,0.5,0.75,0.95"        # error quantiles per grid cell
 QUANTILE_STRIDE="1"                         # time stride for quantile maps
-QQ_STRIDE="10"                              # time stride for QQ-plot samples
+QQ_STRIDE="${QQ_STRIDE:-1}"                 # time stride of the pooled samples: QQ plot, but
+                                            #     also MAE, EV, R2, variance ratio, ROC and
+                                            #     pooled FGC; 1 = all days, 10 = every 10th
 SCALE="1.0"                                 # scale applied to bias/RMSE/quantile MAPS
 CHUNK_TIME="30"                            # dask chunk size along time
 DESEASONALIZE="1"                           # 1 = remove day-of-year climatology from both
@@ -451,6 +453,7 @@ SBATCH_ARGS=(
 )
 
 # Optional settings: only add them when they are actually set
+[[ -n "${DEPENDENCY:-}" ]] && SBATCH_ARGS+=(--dependency="${DEPENDENCY}")   # e.g. afterok:<jobid>
 [[ -n "${ACCOUNT}"   ]] && SBATCH_ARGS+=(--account="${ACCOUNT}")
 [[ -n "${MAIL_TYPE}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-type="${MAIL_TYPE}")
 [[ -n "${MAIL_USER}" && "${MAIL_TYPE}" != "NONE" ]] && SBATCH_ARGS+=(--mail-user="${MAIL_USER}")
