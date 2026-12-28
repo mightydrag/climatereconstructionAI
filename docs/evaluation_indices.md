@@ -236,6 +236,20 @@ For ERA5-driven runs. ŷ is the prediction, y the reference on the same day.
 | Hit rate, FAR, CSI | hits / events; false alarms / predicted events; hits / (hits + misses + false alarms) | 1, 0, 1 |
 | Fraction of gap closed (FGC) | 1 − MAE(NN) / MAE(coarse); see section 7 | 1 |
 
+**Do the dry spells match day by day?** Step 4 scores each day and cell as "inside a dry
+spell of at least 10 days" (`--spell-days`), section `Dry / wet spells` of the stats file:
+
+| Forecast | Use it for |
+|---|---|
+| `sample` | number and length of spells. As a match of days it is strict: one randomly placed wet day breaks a spell |
+| `P(wet)>0.5` | matching days; has too many and too long dry spells |
+| Probability of being in a spell | matching days without this bias: Brier skill, reliability, CSI for probability >= 0.5 |
+
+The probability is calculated exactly from the daily rain probabilities. It assumes, like
+`sample`, that the random part of one day is independent of the next. If the expected
+number of days in dry spells is clearly below the reference although the number of dry days
+is right, that assumption is too simple.
+
 **PSS has two meanings.** In this repository it is the Peirce skill score, for events. In
 climate papers, PSS is often the **Perkins** skill score: the overlap of two histograms,
 Σ min(p, q), 1 = identical. The scripts do not calculate it. For daily precipitation most
