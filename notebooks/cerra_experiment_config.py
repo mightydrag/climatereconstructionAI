@@ -676,6 +676,16 @@ INDIV_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
 for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
     add(f"{_t}-{VPD_BOX}-daily-indiv-asym-q-gerbox",
         exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SETUP), era5="only")
+# same single-target runs with the symmetric CRAI U-Net (SYM_NET), one per
+# fusion level ("sym" = 2 deg predictors at the first layer, "symdeep" = at the
+# deepest encoder level not coarser than 2 deg), as for the joint VPD runs
+INDIV_SYM_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
+                       steady_region="gerbox", **VPD_TRAIN, **SYM_NET)
+for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
+    for _tag, _level in SYM_LEVELS:
+        add(f"{_t}-{VPD_BOX}-daily-indiv-{_tag}-q-gerbox",
+            exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SYM_SETUP, fusion_level=_level),
+            era5="only")
 
 
 # -----------------------------------------------------------------------------
