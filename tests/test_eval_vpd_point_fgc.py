@@ -107,7 +107,7 @@ def test_vpd_end_to_end_config_mode(m, tmp_path):
     nn = xr.open_dataset(out / "vpd_nn" / "vpd_2020.nc")["vpd"]
     assert float(nn.max()) < 10 and abs(float((nn - got).mean())) < 0.1
 
-    maps = xr.open_dataset(next((out / "vpd").glob("vpd_*_maps.nc")))
+    maps = xr.open_dataset(next((out / "vpd").glob("vpd_2020-2021_maps.nc")))
     bias = maps["bias"]
     assert np.isnan(bias[0]).all() and np.isfinite(bias[1:]).all()   # mask handed on
     assert list((out / "vpd").glob("*_point_hamburg_fgc.csv"))
@@ -191,7 +191,7 @@ def test_point_fgc_and_dry_days_end_to_end(tmp_path):
     argv, out = _tp_run(tmp_path)
     r = _run(*argv)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    maps = xr.open_dataset(next(out.glob("tp_*_maps.nc")))
+    maps = xr.open_dataset(next(out.glob("tp_2020-2021_maps.nc")))
     t = pd.read_csv(next(out.glob("*_point_hamburg_fgc.csv"))).set_index("metric")
     assert next(out.glob("*_point_hamburg_fgc.png")).stat().st_size > 0
 
@@ -227,7 +227,7 @@ def test_climatology_baseline_has_no_dry_day_fgc(tmp_path):
     argv, out = _tp_run(tmp_path, coarse=False)
     r = _run(*argv)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    maps = xr.open_dataset(next(out.glob("tp_*_maps.nc")))
+    maps = xr.open_dataset(next(out.glob("tp_2020-2021_maps.nc")))
     assert "dry_freq_change" in maps and "fraction_gap_closed_dryfreq" not in maps
     t = pd.read_csv(next(out.glob("*_point_hamburg_fgc.csv"))).set_index("metric")
     np.testing.assert_allclose(t.loc["MAE", "fgc"], maps["fraction_gap_closed"].values[HH],
