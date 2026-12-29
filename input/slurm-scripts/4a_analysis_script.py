@@ -902,6 +902,9 @@ def parse_args() -> argparse.Namespace:
                    help="Time sub-sampling stride of the pooled samples: QQ plot, "
                         "but also the pooled MAE, EV, R2, variance ratio, ROC and "
                         "fraction of gap closed (1 = all days)")
+    p.add_argument("--dist-log", action="store_true",
+                   help="Log-spaced bins and log axes in the value-distribution "
+                        "figure (histogram and CDF); automatic for tp/tp_startday")
     p.add_argument("--scale", type=float, default=1.0,
                    help="Scale factor applied to bias/RMSE/quantile MAPS only")
     p.add_argument("--chunk-time", type=int, default=30)
@@ -5811,7 +5814,16 @@ def main() -> None:
     fig, (ax_hist, ax_cdf) = plt.subplots(1, 2, figsize=(13, 5))
     lo = min(float(nn_all.min()), float(ref_all.min()))
     hi = max(float(nn_all.max()), float(ref_all.max()))
-    bins = np.linspace(lo, hi, 51)
+    # tp is zero-inflated with a heavy wet tail: log-spaced bins make the
+    # dry-day mass and the tail visible (on for tp automatically, --dist-log
+    # forces it for any variable)
+    dist_log = args.dist_log or var_file in ("tp", "tp_startday")
+    dist_eps = max(hi * 1e-6, 1e-12)
+    if dist_log and hi > dist_eps:
+        bins = np.logspace(np.log10(max(lo, dist_eps)), np.log10(hi), 51)
+    else:
+        dist_log = False
+        bins = np.linspace(lo, hi, 51)
     ax_hist.hist(ref_all, bins=bins, density=True, alpha=0.6,
                  color="C1", label="Reference")
     ax_hist.hist(nn_all, bins=bins, density=True, alpha=0.6,
@@ -5820,7 +5832,15 @@ def main() -> None:
                     label=f"ref mean = {float(ref_all.mean()):.4f}")
     ax_hist.axvline(float(nn_all.mean()), color="C0", ls="--", lw=1,
                     label=f"NN mean  = {float(nn_all.mean()):.4f}")
-    ax_hist.set_xlabel(f"{var_file} value")
+    if dist_log:
+        ax_hist.set_xscale("log")
+        ax_hist.set_yscale("log")
+        # zeros fall outside the log bins: report their share as text
+        ax_hist.text(0.02, 0.95,
+                     f"zeros: ref {100 * float(np.mean(ref_all <= 0)):.1f}%, "
+                     f"NN {100 * float(np.mean(nn_all <= 0)):.1f}%",
+                     transform=ax_hist.transAxes, va="top", fontsize=8)
+    ax_hist.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
     ax_hist.set_ylabel("Density")
     ax_hist.set_title(with_meta(f"Distribution of values, {ylab}"))
     ax_hist.legend(frameon=False)
@@ -5832,7 +5852,10 @@ def main() -> None:
         # at most 20000 points: with --qq-stride 1 there are millions
         i_cdf = np.unique(np.linspace(0, len(xs) - 1, min(20000, len(xs))).astype(int))
         ax_cdf.plot(xs[i_cdf], ys[i_cdf], color=color, lw=1.5, label=lab)
-    ax_cdf.set_xlabel(f"{var_file} value")
+    if dist_log:
+        ax_cdf.set_xscale("log")
+        ax_cdf.set_xlim(left=dist_eps)
+    ax_cdf.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
     ax_cdf.set_ylabel("Cumulative fraction")
     ax_cdf.set_title(with_meta(f"Empirical CDF, {ylab}"))
     ax_cdf.legend(frameon=False)
