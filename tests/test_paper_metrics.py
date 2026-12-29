@@ -120,3 +120,57 @@ def test_rmse_and_nan_handling():
     obs = np.array([1.0, 2.0, 5.0])
     assert pm.rmse(sim, obs) == pytest.approx(np.sqrt(2.0))
     assert np.isnan(pm.rmse(np.array([np.nan]), np.array([1.0])))
+
+
+def test_retention_curves():
+    assert pm.SOIL_CLASSES == ("sand", "ffl", "loess")
+    assert pm.SOIL_RETENTION_PF[0] == pytest.approx(-1.0)
+    assert pm.SOIL_RETENTION_PF[-1] == pytest.approx(5.0)
+    for name in pm.SOIL_CLASSES:
+        theta = pm.SOIL_RETENTION_THETA[name]
+        assert len(theta) == len(pm.SOIL_RETENTION_PF)
+        assert np.all(np.diff(theta) <= 1e-12)  # retention: d theta / d pF <= 0
+    i2 = int(round((2.0 - pm.SOIL_RETENTION_PF[0]) / 0.05))   # pF 2.00 (100 hPa)
+    i42 = int(round((4.2 - pm.SOIL_RETENTION_PF[0]) / 0.05))  # pF 4.20
+    assert pm.SOIL_RETENTION_THETA["sand"][i2] == pytest.approx(0.055)
+    assert pm.SOIL_RETENTION_THETA["ffl"][i2] == pytest.approx(0.144)
+    assert pm.SOIL_RETENTION_THETA["loess"][i2] == pytest.approx(0.292)
+    assert pm.SOIL_RETENTION_THETA["sand"][i42] == pytest.approx(0.023)
+    assert pm.SOIL_RETENTION_THETA["loess"][i42] == pytest.approx(0.112)
+
+
+def test_swp_edges_to_theta_per_soil():
+    soil = np.array([[0, 1], [2, 0]])
+    thr = pm.swp_edges_to_theta((-1200.0, -500.0, -155.0), soil)
+    assert thr.shape == (3, 2, 2)
+    # ascending SWP edge -> increasing theta threshold
+    assert np.all(np.diff(thr, axis=0) > 0)
+    # at the same suction, loess holds more water than sand
+    assert thr[0, 1, 0] > thr[0, 0, 0]
+    # -155 hPa ~ pF 2.19: sand theta ~ 0.035 (between pF 2.15 and 2.20)
+    assert thr[2, 0, 0] == pytest.approx(0.0365, abs=0.002)
+    # invalid soil class -> NaN thresholds
+    bad = pm.swp_edges_to_theta((-1200.0, -500.0, -155.0), np.array([[7]]))
+    assert np.all(np.isnan(bad))
+
+
+def test_swp_binned_skill_perfect():
+    obs = rng.uniform(0.02, 0.39, size=(300, 3, 4))
+    soil = rng.integers(0, 3, size=(3, 4))
+    res = pm.swp_binned_skill(obs, obs.copy(), soil)
+    assert set(res) == {"<-1200", "-1200 to -500", "-500 to -155", ">-155"}
+    for metrics in res.values():
+        assert metrics["rmse"] == pytest.approx(0.0)
+        assert metrics["kge"] == pytest.approx(1.0)
+        assert metrics["kss"] == pytest.approx(0.0)
+    assert sum(m["n"] for m in res.values()) == obs.size
+
+
+def test_swp_binned_skill_dry_class_worse():
+    obs = rng.uniform(0.02, 0.39, size=(4000, 2, 2))
+    soil = np.zeros((2, 2), dtype=int)  # all sand: theta(1200 hPa) ~ 0.023
+    sim = obs.copy()
+    sim[obs <= 0.023] += 0.05  # corrupt only the driest SWP class
+    res = pm.swp_binned_skill(sim, obs, soil)
+    assert res["<-1200"]["rmse"] > res[">-155"]["rmse"]
+    assert res[">-155"]["rmse"] == pytest.approx(0.0)

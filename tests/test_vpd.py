@@ -5,6 +5,7 @@ from climatereconstructionai.utils.humidity import (
     mean_saturation_vapour_pressure,
     saturation_vapour_pressure,
     vapour_pressure_deficit,
+    vapour_pressure_deficit_from_rh,
 )
 
 
@@ -33,6 +34,34 @@ def test_vpd_modes_and_clip():
     assert vapour_pressure_deficit([np.array([10.0])], np.array([12.0]), clip=False)[0] < 0.0
     with pytest.raises(ValueError):
         vapour_pressure_deficit([t, t, t], td)
+
+
+def test_vpd_from_rh_matches_dewpoint_when_rh_consistent():
+    # rh = ea/es * 100 with ea = e0(Tdew): both routes must agree
+    tmax, tmin, tdew = np.array([30.0]), np.array([10.0]), np.array([15.0])
+    es = mean_saturation_vapour_pressure(tmax, tmin)
+    rh = 100.0 * saturation_vapour_pressure(tdew) / es
+    np.testing.assert_allclose(
+        vapour_pressure_deficit_from_rh([tmax, tmin], rh, rh_is_percent=True),
+        vapour_pressure_deficit([tmax, tmin], tdew),
+    )
+    # fraction input gives the same result
+    np.testing.assert_allclose(
+        vapour_pressure_deficit_from_rh([tmax, tmin], rh / 100.0,
+                                       rh_is_percent=False),
+        vapour_pressure_deficit([tmax, tmin], tdew),
+    )
+
+
+def test_vpd_from_rh_saturated_and_clip():
+    t = np.array([25.0])
+    assert vapour_pressure_deficit_from_rh([t], np.array([100.0]))[0] == 0.0
+    # rh > 100 % (supersaturated) clips to 0, or stays negative with clip=False
+    assert vapour_pressure_deficit_from_rh([t], np.array([110.0]))[0] == 0.0
+    assert vapour_pressure_deficit_from_rh([t], np.array([110.0]),
+                                            clip=False)[0] < 0.0
+    with pytest.raises(ValueError):
+        vapour_pressure_deficit_from_rh([t, t, t], np.array([50.0]))
 
 
 def test_dewpoint_depression_keeps_td_below_reference():
