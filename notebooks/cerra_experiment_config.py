@@ -32,7 +32,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
     python3 cerra_experiment_config.py "tp-*-smoke"            # the smoke tests first
     python3 cerra_experiment_config.py tp-ger32-startday-hurdle-asym-localnorm-gerbox-era5
     python3 cerra_experiment_config.py all                     # every experiment
+    python3 cerra_experiment_config.py <name> --no-masks       # skip the 2a mask step
     CERRA_SELECTED=... python3 cerra_experiment_config.py
+    CERRA_NO_MASKS=1 python3 cerra_experiment_config.py         # same as --no-masks
     (in Jupyter: set `selected` in section 2a)
 
  Ablations and all older experiments (cerra_experiments_old.py), on request:
@@ -56,6 +58,9 @@ downscaling runs. Script version of cerra_experiment_config.ipynb.
 =============================================================================
  WHAT THE SCRIPT DOES
 =============================================================================
+  0. runs notebooks/2a_grid_change_cerra_ger.py for the selected experiments, so
+     the masks, steady masks and (for filled-input runs) the blocky 0.1 deg
+     inputs are always written before the file check (--no-masks skips it),
   1. checks that every required .nc file exists (writes nothing if one is missing),
   2. writes the JSON file lists under {ml_path}/data/...,
   3. derives a unique run name per experiment: readable tag + hash of ALL
@@ -1447,6 +1452,24 @@ def render_eval_config(key, cfg, flags, names):
     return "\n".join(lines) + "\n"
 
 
+# ---- masks: run 2a_grid_change_cerra_ger.py for the selected experiments -------
+def ensure_masks(run_configs, dry_run=False):
+    """Write the masks, steady masks (and, for filled-input runs, the blocky 0.1 deg
+    inputs) of the selected experiments with notebooks/2a_grid_change_cerra_ger.py,
+    so they exist before check_files() runs. Existing files are skipped (2a's default).
+    2a exits with status 1 if a file it can write fails; missing source data is only
+    reported (check_files lists those files). Skipped with --no-masks / CERRA_NO_MASKS=1."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(globals().get("__file__", os.getcwd() + "/x")))
+    path = os.path.join(here, "2a_grid_change_cerra_ger.py")
+    spec = importlib.util.spec_from_file_location("grid2a", path)
+    g2a = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g2a)
+    mode = "filled" if any(not is_native(c) for c in run_configs.values()) else "masks"
+    print(f"\n----- 2a grid processing ({mode}) for {len(run_configs)} experiment(s) -----")
+    g2a.run(list(run_configs), mode=mode, splits=list(splits), dry_run=dry_run)
+
+
 # ---- selection ----
 def resolve_selection(sel):
     """str / list of names or wildcards / "all" / None -> {key: cfg}."""
@@ -1484,7 +1507,7 @@ def print_table(configs):
 # =============================================================================
 # MAIN
 # =============================================================================
-def main(sel):
+def main(sel, no_masks=False):
     if sel == "list" or sel == ["list"]:
         print_table(EXPERIMENTS)
         return
@@ -1507,6 +1530,9 @@ def main(sel):
         names[key] = n
 
     check_dataset_names(run_configs)
+
+    if not no_masks:
+        ensure_masks(run_configs)
 
     missing = {k: m for k, c in run_configs.items() if (m := check_files(k, c))}
     if missing:
@@ -1579,6 +1605,8 @@ if _args:
     selected = _args if len(_args) > 1 else _args[0]
 if os.environ.get("CERRA_SELECTED"):
     selected = os.environ["CERRA_SELECTED"].split(",")
+# --no-masks / CERRA_NO_MASKS=1: skip the 2a mask generation in main()
+_no_masks = "--no-masks" in sys.argv[1:] or os.environ.get("CERRA_NO_MASKS") == "1"
 
 if __name__ == "__main__":
-    main(selected)
+    main(selected, no_masks=_no_masks)
