@@ -664,6 +664,13 @@ TTD_LOSS = dict(dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_los
 TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **TTD_TRAIN, **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
+# Derived RH for this run (avoids predicting the bounded 2r directly, so no
+# regression-to-the-mean smoothing of the RH distribution): after evaluation,
+# derive 2r from the NN's t2m and dewpoint files (RH = 100 * e0(Td)/e0(T),
+# FAO-56 Eq. 11, clipped to [0, 100] %) and run 4a on the result, e.g.
+#   python -m climatereconstructionai.utils.humidity --in-dir <nn_output_dir> \
+#       --tokens t2m,dewpoint --var-map t2m:2t,dewpoint:dewpoint \
+#       --quantity rh --out-token relative_humidity
 
 # Single-target runs of the temperature / humidity variables: one model per
 # target (t2min, t2max, t2m, dewpoint, relative_humidity), same box, predictors,
