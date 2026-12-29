@@ -390,7 +390,7 @@ ERA5_TWINS = {
     # root-zone (0-1 m) soil water: pre_process_era5.py rzwc --land-only
     # (0.07 swvl1 + 0.21 swvl2 + 0.72 swvl3, m3 m-3; cells without land stay
     # missing, as in the CERRA and MPI-GE rzwc)
-    "rzwc":     dict(var="rzwc", tag="remapcon_land"),
+    "rzwc":     dict(var="rzwc", tag="remapcon"),
     # rolling means/sums: pre_process_era5.py --roll N[,N...] (or roll_daily.py
     # directly on the daily products): trailing N-day window across year
     # boundaries, 365 steps per year, field <field>_<N>d<op>, e.g.

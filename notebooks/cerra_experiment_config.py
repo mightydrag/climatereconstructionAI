@@ -681,10 +681,17 @@ for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
 INDIV_SYM_SETUP = dict(box=VPD_BOX, method="l1", local_norm="gridpoint",
                        steady_region="gerbox", **VPD_TRAIN, **SYM_NET)
 for _t in ("t2min", "t2max", "t2m", "dewpoint", "relative_humidity"):
-    for _tag, _level in SYM_LEVELS:
-        add(f"{_t}-{VPD_BOX}-daily-indiv-{_tag}-q-gerbox",
-            exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SYM_SETUP, fusion_level=_level),
-            era5="only")
+    if _t == "relative_humidity":
+        for _tag, _level in SYM_LEVELS:
+            add(f"{_t}-{VPD_BOX}-daily-indiv-{_tag}-q-gerbox",
+                exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SYM_SETUP, fusion_level=_level,
+                as_target=dict(min_bounds=[0], max_bounds=[100])),
+                era5="only") 
+    else:
+        for _tag, _level in SYM_LEVELS:
+            add(f"{_t}-{VPD_BOX}-daily-indiv-{_tag}-q-gerbox",
+                exp(_t, VPD_INPUTS_SURFACE_Q, **INDIV_SYM_SETUP, fusion_level=_level),
+                era5="only")
 
 
 
@@ -751,8 +758,8 @@ for tag, level in SYM_LEVELS:
 # point, stress onset), which shape CERRA-Land soil water.
 RZWC_BOX = "ger16"
 RZWC_TRAIN = dict(
-    lr=5e-4, batch_size=32, conv_factor=256, max_iter=100000,
-    n_iters_val=20,                # validation batches per check
+    lr=5e-4, batch_size=32, conv_factor=512, max_iter=100000,
+    n_iters_val=58,                # validation batches per check
     log_interval=200,              # training iterations between checks
     early_stopping_patience=25,    # checks without a new best before stopping
 )
@@ -762,7 +769,7 @@ RZWC_AGG_TD = ["tp_10dsum", "tp_30dsum", "tp_90dsum",
                "ssrd","ssrd_10dmean"]
 RZWC_STATIC = SOIL_STATIC + LSM          # (orography, vwp, vtso, land-sea fraction)
 # asymmetric decoder statics: terrain fields + soil fields + land-sea fraction
-RZWC_ASYM_STATIC = ["vwp", "vtso"] + LSM
+RZWC_ASYM_STATIC = ["vwp", "vtso"] + LSM + TERRAIN_STATIC
 RZWC_ASYM_CFG = exp("rzwc", RZWC_AGG_TD, box=RZWC_BOX, method="l1",
                     window=None, steady_region="gerbox", local_norm="gridpoint",
                     **RZWC_TRAIN, **{**ASYM, "static": RZWC_ASYM_STATIC})

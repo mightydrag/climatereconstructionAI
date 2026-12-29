@@ -14,9 +14,9 @@
 
 #SBATCH --job-name=t2m_eval          # overridden by submit.sh
 #SBATCH --partition=standard         # overridden by submit.sh
-#SBATCH --time=06:00:00              # overridden by submit.sh
+#SBATCH --time=01:00:00              # overridden by submit.sh
 #SBATCH --cpus-per-task=8            # overridden by submit.sh
-#SBATCH --mem=32G                     # overridden by submit.sh
+#SBATCH --mem=64G                     # overridden by submit.sh
 #SBATCH --output=/dev/null           # overridden by submit.sh
 
 source ~/.bashrc
