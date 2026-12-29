@@ -26,6 +26,15 @@ Command line (post-processing of evaluated output files):
     python -m climatereconstructionai.utils.humidity --in-dir <output_dir> \
         --tokens t2max,t2min,dewpoint --var-map t2max:2tmax,t2min:2tmin,dewpoint:dewpoint
     # -> writes cerra_dm_vpd_ger_2016_crai_output.nc etc. next to the inputs
+
+Relative humidity from temperature and dewpoint (RH = 100 * e0(Td) / e0(T),
+clipped to [0, 100] %; with two temperatures es follows FAO-56 Eq. 12).
+Same modes, with --quantity rh and the variable written as '2r' (%):
+
+    python -m climatereconstructionai.utils.humidity --in-dir <nn_output_dir> \
+        --tokens t2m,dewpoint --var-map t2m:2t,dewpoint:dewpoint \
+        --quantity rh --out-token relative_humidity
+    # -> cerra_dm_relative_humidity_ger_2016_crai_output.nc, evaluable with 4a
 """
 
 import argparse
@@ -56,6 +65,10 @@ def _exp(x):
 
 def _clip_min(x, lo):
     return x.clamp_min(lo) if _is_tensor(x) else np.maximum(x, lo)
+
+
+def _clip_max(x, hi):
+    return x.clamp_max(hi) if _is_tensor(x) else np.minimum(x, hi)
 
 
 def saturation_vapour_pressure(t_c):
@@ -95,6 +108,29 @@ def vapour_pressure_deficit(temperatures_c, tdew_c, clip=True):
     return _clip_min(vpd, 0.0) if clip else vpd
 
 
+def relative_humidity(temperatures_c, tdew_c, clip=True):
+    """Relative humidity in % from temperature(s) and dewpoint, all in degC.
+
+    One temperature: RH = 100 * e0(Td) / e0(T); two temperatures [Tmax, Tmin]:
+    es after FAO-56 Eq. 12. clip=True clamps the result to [0, 100] %.
+    """
+    temperatures_c = list(temperatures_c)
+    if len(temperatures_c) == 1:
+        es = saturation_vapour_pressure(temperatures_c[0])
+    elif len(temperatures_c) == 2:
+        es = mean_saturation_vapour_pressure(temperatures_c[0], temperatures_c[1])
+    else:
+        raise ValueError(
+            "temperatures_c must be [T] or [Tmax, Tmin], got {} entries".format(
+                len(temperatures_c)
+            )
+        )
+    rh = 100.0 * actual_vapour_pressure_from_dewpoint(tdew_c) / es
+    if clip:
+        rh = _clip_max(_clip_min(rh, 0.0), 100.0)
+    return rh
+
+
 def _split_spec(spec):
     path, sep, var = spec.rpartition(":")
     if not sep or not path or not var:
@@ -102,20 +138,29 @@ def _split_spec(spec):
     return path, var
 
 
-def _write_vpd(temps, tdew, out_path):
-    """Align inputs, compute VPD and write it as variable 'vpd' (kPa)."""
+def _write_derived(temps, tdew, out_path, quantity="vpd"):
+    """Align inputs, compute VPD or RH and write it as a one-variable dataset."""
     import xarray as xr
 
     *temps, tdew = xr.align(*temps, tdew, join="exact")
-    vpd = vapour_pressure_deficit(temps, tdew)
-    vpd.name = "vpd"
-    vpd.attrs = {
-        "units": "kPa",
-        "long_name": "vapour pressure deficit",
-        "method": "FAO-56 Eq. 11/14" if len(temps) == 1 else "FAO-56 Eq. 11/12/14",
+    if quantity == "rh":
+        out = relative_humidity(temps, tdew)
+        name, units = "2r", "%"
+        long_name = "relative humidity"
+        method = "RH = 100 * e0(Td) / e0(T), FAO-56 Eq. 11"
+    else:
+        out = vapour_pressure_deficit(temps, tdew)
+        name, units = "vpd", "kPa"
+        long_name = "vapour pressure deficit"
+        method = "FAO-56 Eq. 11/14" if len(temps) == 1 else "FAO-56 Eq. 11/12/14"
+    out.name = name
+    out.attrs = {
+        "units": units,
+        "long_name": long_name,
+        "method": method,
         "references": FAO56_REFERENCE,
     }
-    vpd.to_dataset().to_netcdf(out_path)
+    out.to_dataset().to_netcdf(out_path)
 
 
 def _run_folder(args):
@@ -173,10 +218,10 @@ def _run_folder(args):
         with xr.open_dataset(partners[dew_tok]) as ds:
             tdew = ds[var_map.get(dew_tok, dew_tok)] - (
                 KELVIN_OFFSET if dew_unit == "K" else 0.0)
-        _write_vpd(temps, tdew, out_path)
+        _write_derived(temps, tdew, out_path, args.quantity)
         print(f"WROTE {out_path}")
         done += 1
-    print(f"folder mode: {done} VPD files written, {skipped} skipped "
+    print(f"folder mode: {done} {args.quantity.upper()} files written, {skipped} skipped "
           f"(in {in_dir} -> {out_dir})")
     return 0 if done or skipped else 1
 
@@ -186,8 +231,16 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         prog="humidity",
-        description="Vapour pressure deficit after FAO-56 (Allen et al. 1998) "
-        "from temperature and dewpoint netCDF files",
+        description="Vapour pressure deficit or relative humidity after FAO-56 "
+        "(Allen et al. 1998) from temperature and dewpoint netCDF files",
+    )
+    parser.add_argument(
+        "--quantity",
+        choices=("vpd", "rh"),
+        default="vpd",
+        help="What to derive: 'vpd' (default) writes variable 'vpd' in kPa; "
+        "'rh' writes variable '2r' in %% (RH = 100 * e0(Td) / e0(T), clipped "
+        "to [0, 100]); use --out-token relative_humidity for the file name",
     )
     parser.add_argument(
         "--temperature",
@@ -250,7 +303,7 @@ def main(argv=None):
     dew_unit = args.dewpoint_unit or args.temperature_unit
     tdew = xr.open_dataset(path)[var] - (KELVIN_OFFSET if dew_unit == "K" else 0.0)
 
-    _write_vpd(temps, tdew, args.out)
+    _write_derived(temps, tdew, args.out, args.quantity)
 
 
 if __name__ == "__main__":
