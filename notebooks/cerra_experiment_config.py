@@ -664,6 +664,14 @@ TTD_LOSS = dict(dewpoint_depression="dewpoint,2t", loss_criterion=15, lambda_los
 TTD_ASYM_CFG = exp(["t2m", "dewpoint"], TTD_INPUTS_Q, box=VPD_BOX, method="l1",
                    window=(1, 1), steady_region="boxland", **TTD_TRAIN, **ASYM, **TTD_LOSS)
 add(f"t2m-td-{VPD_BOX}-daily-joint-asym-q-vpdloss-boxland", TTD_ASYM_CFG, era5="only")
+# same joint T/Td run with the symmetric CRAI U-Net (SYM_NET), one per fusion
+# level, as for the VPD runs above
+TTD_SYM_SETUP = dict(box=VPD_BOX, method="l1", window=(1, 1),
+                     steady_region="boxland", **TTD_TRAIN, **SYM_NET, **TTD_LOSS)
+for _tag, _level in SYM_LEVELS:
+    add(f"t2m-td-{VPD_BOX}-daily-joint-{_tag}-q-vpdloss-boxland",
+        exp(["t2m", "dewpoint"], TTD_INPUTS_Q,
+            **TTD_SYM_SETUP, fusion_level=_level), era5="only")
 # Derived RH for this run (avoids predicting the bounded 2r directly, so no
 # regression-to-the-mean smoothing of the RH distribution): after evaluation,
 # derive 2r from the NN's t2m and dewpoint files (RH = 100 * e0(Td)/e0(T),
