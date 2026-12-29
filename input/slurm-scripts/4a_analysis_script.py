@@ -58,6 +58,9 @@ PAPER METRICS (--paper-metrics 1, default): additionally computes the metrics
 of Wang & Tian (2024, doi:10.1007/s00382-024-07406-9) for comparison with that
 paper: pooled KGE / KSS / RMSE, RMSE/KGE/KSS stratified by observation
 percentile bins (--paper-percentiles, default 1,33,66,99), a per-cell KGE map,
+for rzwc/vsw with --soil-map also RMSE/KGE/KSS stratified by soil water
+potential class (--swp-edges, default <-1200, -1200 to -500, -500 to -155,
+>-155 hPa; per-soil-class retention curves, 'swp_classes' in the json),
 the map correlation of the day-of-year climatology between NN and reference,
 and for SPEI variables the per-cell drought intensity (SPEI <= -1 events) and
 moderate/severe/extreme drought-category frequencies. Results are printed,
@@ -1080,6 +1083,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--paper-percentiles", default="1,33,66,99",
                    help="Observation-percentile bin edges for the binned "
                         "RMSE/KGE/KSS (comma-separated)")
+    p.add_argument("--soil-map", default="",
+                   help="NetCDF with a per-cell soil-class map (integer "
+                        "codes 0=sand, 1=ffl, 2=loess; --soil-var selects "
+                        "the variable, default: the file's only data "
+                        "variable), nearest-neighbour aligned to the target "
+                        "grid. For rzwc/vsw with --paper-metrics 1 this also "
+                        "computes RMSE/KGE/KSS stratified by soil water "
+                        "potential class (--swp-edges) into "
+                        "<tag>_paper_metrics.json as 'swp_classes'")
+    p.add_argument("--soil-var", default="",
+                   help="Variable name in the --soil-map file (default: the "
+                        "file's only data variable)")
+    p.add_argument("--swp-edges", default="-1200,-500,-155",
+                   help="SWP class edges as negative suction in hPa "
+                        "(comma-separated, any order); default "
+                        "-1200,-500,-155 gives the classes <-1200, "
+                        "-1200 to -500, -500 to -155, >-155 hPa")
     # --- map display ------------------------------------------------------
     p.add_argument("--map-zoom", choices=("valid", "none"), default="valid",
                    help="'valid' (default): crop each map to the bounding box "
@@ -1925,6 +1945,27 @@ def detect_spatial_names(ds):
             f"(dims: {list(ds.dims)}, coords: {list(ds.coords)})."
         )
     return lat, lon
+
+
+def load_soil_map(path, var_name, ref_map):
+    """Per-cell soil-class codes (0=sand, 1=ffl, 2=loess, see
+    paper_metrics.SOIL_CLASSES) from a NetCDF file, nearest-neighbour aligned
+    to the grid of ``ref_map`` (a (lat, lon) DataArray). Returns a numpy
+    (lat, lon) array, or None when the file cannot be loaded."""
+    if not path:
+        return None
+    try:
+        with xr.open_dataset(path) as ds:
+            name = var_name or next(iter(ds.data_vars))
+            da = ds[name]
+            lat_n, lon_n = detect_spatial_names(ref_map)
+            da = da.sel({lat_n: ref_map[lat_n], lon_n: ref_map[lon_n]},
+                       method="nearest")
+            return np.asarray(da.values, dtype=float)
+    except Exception as exc:
+        print(f"WARNING: could not load soil map {path} ({exc}); "
+              "skipping the SWP-class metrics")
+        return None
 
 
 def build_keep_mask(args, mask_file, ref_file):
@@ -4462,17 +4503,33 @@ def main() -> None:
         paper["kss"] = pm.ks_statistic(nn_paper, ref_paper)
         paper["kge_map_mean"] = (float(kge_map.mean()) if kge_map is not None
                                  else float("nan"))
+        lat_n, lon_n = detect_spatial_names(kge_map) if kge_map is not None \
+            else (None, None)
+        ngrid = (kge_map.sizes[lat_n] * kge_map.sizes[lon_n]
+                 if kge_map is not None else 0)
+        shape = (-1, kge_map.sizes[lat_n], kge_map.sizes[lon_n]) \
+            if kge_map is not None else None
         pcts = tuple(float(x) for x in args.paper_percentiles.split(",")
                      if x.strip())
         if pcts and kge_map is not None:
-            lat_n, lon_n = detect_spatial_names(kge_map)
-            ngrid = kge_map.sizes[lat_n] * kge_map.sizes[lon_n]
-            shape = (-1, kge_map.sizes[lat_n], kge_map.sizes[lon_n])
             binned = pm.percentile_binned_skill(
                 nn_paper[: ngrid * (nn_paper.size // ngrid)].reshape(shape),
                 ref_paper[: ngrid * (ref_paper.size // ngrid)].reshape(shape),
                 percentiles=pcts)
             paper["percentile_bins"] = binned
+        # rzwc only: skill per soil water potential (SWP) class, which needs a
+        # per-cell soil-class map (--soil-map) to turn the SWP edges (hPa)
+        # into water-content thresholds via the retention curves
+        names = {str(var).lower(), str(var_file).lower()}
+        if args.soil_map and kge_map is not None and names & RZWC_NAMES:
+            soil = load_soil_map(args.soil_map, args.soil_var, kge_map)
+            if soil is not None:
+                edges = tuple(float(x) for x in args.swp_edges.split(",")
+                              if x.strip())
+                paper["swp_classes"] = pm.swp_binned_skill(
+                    nn_paper[: ngrid * (nn_paper.size // ngrid)].reshape(shape),
+                    ref_paper[: ngrid * (ref_paper.size // ngrid)].reshape(shape),
+                    soil, edges_hpa=edges)
         if doy_acc["doy_sum_nn"] is not None and doy_acc["doy_sum_ref"] is not None:
             clim_nn = doy_acc["doy_sum_nn"] / doy_acc["doy_cnt_nn"]
             clim_ref = doy_acc["doy_sum_ref"] / doy_acc["doy_cnt_ref"]
@@ -4491,9 +4548,9 @@ def main() -> None:
                     np.nanmean(np.concatenate(drought_af["ref"])))
         print("\nWang & Tian (2024) paper metrics (pooled over all years/cells):")
         for k, v in paper.items():
-            if k == "percentile_bins":
+            if k in ("percentile_bins", "swp_classes"):
                 for b, mv in v.items():
-                    print(f"  {b:<10s} RMSE={mv['rmse']:.4f} KGE={mv['kge']:.4f} "
+                    print(f"  {b:<18s} RMSE={mv['rmse']:.4f} KGE={mv['kge']:.4f} "
                           f"KSS={mv['kss']:.4f} (n={mv['n']})")
             else:
                 print(f"  {k}: {v:.6f}" if isinstance(v, float) else f"  {k}: {v}")
