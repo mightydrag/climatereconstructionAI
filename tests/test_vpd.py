@@ -3,6 +3,7 @@ import pytest
 
 from climatereconstructionai.utils.humidity import (
     mean_saturation_vapour_pressure,
+    relative_humidity,
     saturation_vapour_pressure,
     vapour_pressure_deficit,
 )
@@ -21,6 +22,26 @@ def test_fao56_mean_saturation_exceeds_saturation_at_mean():
     assert mean_saturation_vapour_pressure(tmax, tmin) > saturation_vapour_pressure(
         0.5 * (tmax + tmin)
     )
+
+
+def test_relative_humidity_values_and_clip():
+    # Td == T -> 100 %
+    t = np.array([25.0])
+    np.testing.assert_allclose(relative_humidity([t], t.copy()), 100.0, atol=1e-9)
+    # dry air: Td well below T -> small positive RH
+    rh = relative_humidity([np.array([30.0])], np.array([0.0]))
+    assert 0.0 < rh[0] < 100.0
+    # supersaturation (Td > T) is clipped to 100 %, unclipped it exceeds 100
+    assert relative_humidity([np.array([10.0])], np.array([12.0]))[0] == 100.0
+    assert relative_humidity([np.array([10.0])], np.array([12.0]), clip=False)[0] > 100.0
+    # two-temperature mode: es after FAO-56 Eq. 12
+    tmax, tmin, td = np.array([30.0]), np.array([20.0]), np.array([20.0])
+    expected = 100.0 * saturation_vapour_pressure(td) / mean_saturation_vapour_pressure(
+        tmax, tmin
+    )
+    np.testing.assert_allclose(relative_humidity([tmax, tmin], td), expected, rtol=1e-12)
+    with pytest.raises(ValueError):
+        relative_humidity([t, t, t], td)
 
 
 def test_vpd_modes_and_clip():

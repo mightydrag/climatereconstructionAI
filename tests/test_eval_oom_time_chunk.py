@@ -37,6 +37,40 @@ def test_time_axis_is_split_on_oom(monkeypatch):
     assert torch.equal(out, image)
 
 
+def test_time_axis_is_split_on_cpu_oom(monkeypatch):
+    # CPU-only eval nodes: torch raises RuntimeError "out of memory" (a hard
+    # cgroup kill cannot be caught, but the allocator error can); n_recurrent_steps
+    # is 1 even without a recurrent layer and must not block the split
+    from climatereconstructionai.utils.evaluation import _model_forward
+    _setup_cfg(monkeypatch)
+    monkeypatch.setattr(cfg, "n_recurrent_steps", 1, raising=False)
+
+    class _CpuOomAbove(_OomAbove):
+        def forward(self, image, mask):
+            if image.shape[1] > self.max_t:
+                raise RuntimeError("DefaultCPUAllocator: out of memory")
+            return image * mask
+
+    model = _CpuOomAbove(max_t=2)
+    image = torch.arange(32, dtype=torch.float32).reshape(1, 8, 1, 2, 2)
+    mask = torch.ones_like(image)
+    out = _model_forward(model, image, mask)
+    assert out.shape == image.shape
+    assert torch.equal(out, image)
+
+
+def test_non_oom_runtime_error_reraises(monkeypatch):
+    from climatereconstructionai.utils.evaluation import _model_forward
+    _setup_cfg(monkeypatch)
+
+    class _Broken(torch.nn.Module):
+        def forward(self, image, mask):
+            raise RuntimeError("some unrelated error")
+
+    with pytest.raises(RuntimeError, match="unrelated"):
+        _model_forward(_Broken(), torch.ones(1, 4, 1, 2, 2), torch.ones(1, 4, 1, 2, 2))
+
+
 def test_recurrent_models_are_not_chunked(monkeypatch):
     from climatereconstructionai.utils.evaluation import _model_forward
     _setup_cfg(monkeypatch)
