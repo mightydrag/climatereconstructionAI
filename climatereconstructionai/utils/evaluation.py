@@ -367,8 +367,14 @@ def _model_forward(model, image, mask):
     """
     try:
         return model(image, mask)
-    except torch.cuda.OutOfMemoryError:
-        recurrent = getattr(cfg, "recurrent_steps", 0) or getattr(cfg, "n_recurrent_steps", 0)
+    except RuntimeError as err:
+        # CUDA OOM is a RuntimeError subclass; on CPU-only nodes the same
+        # split helps when torch's allocator reports "out of memory"
+        if not _too_large_for_gpu(err):
+            raise
+        # n_recurrent_steps is sum(time_steps)+1, i.e. 1 even without a
+        # recurrent layer; only recurrent_steps > 0 means time-dependent
+        recurrent = getattr(cfg, "recurrent_steps", 0)
         pooling = getattr(cfg, "time_pooling", "none")
         if image.shape[1] <= 1 or recurrent or pooling not in (None, "none"):
             raise
