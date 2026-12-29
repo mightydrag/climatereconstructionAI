@@ -95,6 +95,32 @@ def vapour_pressure_deficit(temperatures_c, tdew_c, clip=True):
     return _clip_min(vpd, 0.0) if clip else vpd
 
 
+def vapour_pressure_deficit_from_rh(temperatures_c, rh, rh_is_percent=True,
+                                    clip=True):
+    """Vapour pressure deficit es - ea in kPa from relative humidity instead
+    of a dewpoint: ea = rh * es (FAO-56, ea = rh/100 * es with rh in %).
+
+    temperatures_c: [T] (es = e0(T)) or [Tmax, Tmin] (es after FAO-56 Eq. 12),
+    in degC; rh: relative humidity, in % (rh_is_percent=True, e.g. CERRA 2r)
+    or as a fraction 0..1. clip=False keeps negative values (used inside the
+    loss so the gradient is not cut off).
+    """
+    temperatures_c = list(temperatures_c)
+    if len(temperatures_c) == 1:
+        es = saturation_vapour_pressure(temperatures_c[0])
+    elif len(temperatures_c) == 2:
+        es = mean_saturation_vapour_pressure(temperatures_c[0], temperatures_c[1])
+    else:
+        raise ValueError(
+            "temperatures_c must be [T] or [Tmax, Tmin], got {} entries".format(
+                len(temperatures_c)
+            )
+        )
+    frac = rh / 100.0 if rh_is_percent else rh
+    vpd = es * (1.0 - frac)
+    return _clip_min(vpd, 0.0) if clip else vpd
+
+
 def _split_spec(spec):
     path, sep, var = spec.rpartition(":")
     if not sep or not path or not var:
