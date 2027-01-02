@@ -30,6 +30,12 @@ All statistics pool all grid cells and time steps of the period (NaNs are
 masked); the KS test is subsampled to --ks-max-points values (fixed seed) to
 stay fast on 30-year daily fields.
 
+With --category-summary an additional report groups the variables by category
+(surface vs upper-air at 850/700/500 hPa, from climatereconstructionai/
+variables.py) and compares the member+variable means per group, showing
+whether the upper-air MPI fields sit closer to the ERA5 reference than the
+surface fields (smaller |rel_bias|, var_ratio nearer 1, higher KS p-value).
+
 Example
 -------
   python -m climatereconstructionai.pp_diagnostics \\
@@ -38,7 +44,8 @@ Example
       --qdm-mod "/work/mpige_2deg_qdm/{key}/{key}_day_MPI-ESM1-2-LR_historical_*_qdm.nc" \\
       --vars 2t:t2m,tp:tp,q:850 --keys auto \\
       --period 1985-2014 --time-floor D \\
-      --out pp_diagnostics.csv --maps-out pp_coverage.nc
+      --out pp_diagnostics.csv --maps-out pp_coverage.nc \\
+      --category-summary
 
 --vars takes MOD_NAME[:REF_NAME] as in quantile_mapping.ensemble (folder keys of
 climatereconstructionai/variables.py work, e.g. --vars t2m,tp reads the files
@@ -53,6 +60,7 @@ import os
 
 import numpy as np
 
+from . import variables as vartab
 from .quantile_mapping.ensemble import (
     DEFAULT_MEMBER_REGEX,
     expand,
@@ -313,11 +321,94 @@ def print_summary(rows):
             sel = [r for r in rows if r["var"] == var and r["dataset"] == dataset]
             if not sel:
                 continue
-            n = len(sel)
             mean = lambda f: float(np.nanmean([r[f] for r in sel]))
             print("{:<10s} {:<6s} {:>10.4f} {:>10.4f} {:>8.4f} {:>8.4f} {:>9.4f}"
                   .format(var, dataset, mean("rel_bias"), mean("var_ratio"),
                           mean("ks_d"), mean("ks_p"), mean("coverage")))
+
+
+def _category_label(group, level_hpa):
+    if group == "upper_air" and level_hpa is not None:
+        return "upper_air_{}hPa".format(level_hpa)
+    return group
+
+
+def category_summary(rows):
+    """Group rows by variable category (surface / upper_air@level) and dataset.
+
+    Returns {category: {dataset: {metric: mean_value}}} with the member- and
+    variable-mean of each metric, plus the count of contributing rows."""
+    groups = {}
+    for r in rows:
+        group, level = vartab.variable_category(r["var"])
+        cat = _category_label(group, level)
+        ds = r["dataset"]
+        g = groups.setdefault(cat, {}).setdefault(ds, {"n": 0, "vars": set()})
+        g["n"] += 1
+        g["vars"].add(r["var"])
+        for metric in ("bias", "rel_bias", "var_ratio", "ks_d", "ks_p", "coverage"):
+            g.setdefault(metric, []).append(r[metric])
+    out = {}
+    for cat, datasets in groups.items():
+        out[cat] = {}
+        for ds, g in datasets.items():
+            entry = {"n_rows": g["n"], "n_vars": len(g["vars"]),
+                     "vars": sorted(g["vars"])}
+            for metric in ("bias", "rel_bias", "var_ratio", "ks_d", "ks_p", "coverage"):
+                vals = g.get(metric, [])
+                entry[metric] = float(np.nanmean(vals)) if vals else np.nan
+            out[cat][ds] = entry
+    return out
+
+
+def print_category_summary(rows):
+    """Print the category-grouped summary: surface vs upper-air (850/700/500 hPa).
+
+    Shows whether upper-air MPI fields sit closer to the ERA5 reference than
+    surface fields (smaller |rel_bias|, var_ratio nearer 1, higher ks_p)."""
+    summary = category_summary(rows)
+    if not summary:
+        return
+    print("\ncategory summary (member+variable means; ideal: |rel_bias| 0, "
+          "var_ratio 1, ks_p >= 0.05, coverage 1)")
+    hdr = "{:<18s} {:<6s} {:>6s} {:>6s} {:>10s} {:>10s} {:>8s} {:>8s} {:>9s}".format(
+        "category", "set", "n_vars", "n_rows", "rel_bias", "var_ratio",
+        "ks_d", "ks_p", "coverage")
+    print(hdr)
+    order = sorted(summary, key=lambda c: (c != "surface", c))
+    for cat in order:
+        for ds in ("raw", "qdm"):
+            e = summary[cat].get(ds)
+            if e is None:
+                continue
+            print("{:<18s} {:<6s} {:>6d} {:>6d} {:>10.4f} {:>10.4f} {:>8.4f} "
+                  "{:>8.4f} {:>9.4f}".format(
+                      cat, ds, e["n_vars"], e["n_rows"], e["rel_bias"],
+                      e["var_ratio"], e["ks_d"], e["ks_p"], e["coverage"]))
+    surface = summary.get("surface", {})
+    upper = {c: v for c, v in summary.items() if c.startswith("upper_air")}
+    if surface and upper:
+        print("\nupper-air vs surface (raw MPI vs ERA5):")
+        for metric, better in (("rel_bias", "abs_lower"), ("var_ratio", "closer_to_1"),
+                               ("ks_p", "higher")):
+            s = surface.get("raw", {}).get(metric, np.nan)
+            u_vals = [v.get("raw", {}).get(metric, np.nan) for v in upper.values()]
+            u = float(np.nanmean(u_vals)) if u_vals else np.nan
+            if not (np.isfinite(s) and np.isfinite(u)):
+                continue
+            if better == "abs_lower":
+                verdict = "upper-air closer" if abs(u) < abs(s) else "surface closer"
+                print("  {:<10s} surface={:>8.4f}  upper-air={:>8.4f}  -> {}".format(
+                    metric, s, u, verdict))
+            elif better == "closer_to_1":
+                verdict = ("upper-air closer" if abs(u - 1) < abs(s - 1)
+                           else "surface closer")
+                print("  {:<10s} surface={:>8.4f}  upper-air={:>8.4f}  -> {}".format(
+                    metric, s, u, verdict))
+            else:
+                verdict = "upper-air closer" if u > s else "surface closer"
+                print("  {:<10s} surface={:>8.4f}  upper-air={:>8.4f}  -> {}".format(
+                    metric, s, u, verdict))
 
 
 def main(argv=None):
@@ -347,6 +438,10 @@ def main(argv=None):
     p.add_argument("--out", default=None, help="CSV output path (default: stdout)")
     p.add_argument("--maps-out", default=None,
                    help="optional NetCDF with the per-cell range-coverage maps")
+    p.add_argument("--category-summary", action="store_true",
+                   help="also print a summary grouped by variable category "
+                        "(surface vs upper-air 850/700/500 hPa) to show whether "
+                        "upper-air MPI fields sit closer to ERA5 than surface fields")
     args = p.parse_args(argv)
     args.ks_max_points = args.ks_max_points or None
 
@@ -358,6 +453,8 @@ def main(argv=None):
         write_maps(maps, args.maps_out)
         print("wrote {}".format(args.maps_out))
     print_summary(rows)
+    if args.category_summary:
+        print_category_summary(rows)
     print("\nreference: " + PP_REFERENCE)
     return 0
 
