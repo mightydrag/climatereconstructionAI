@@ -1,5 +1,6 @@
 """--fgc-baseline of 4a_analysis_script.py: finding and loading the files."""
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -104,6 +105,11 @@ def test_region_from_name(m):
     assert m.region_from_name("vpd.nc") == "ger"
 
 
+def test_coarse_interp_defaults_to_nearest(m, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["4a_analysis_script.py"])
+    assert m.parse_args().coarse_interp == "nearest"
+
+
 def test_load_coarse_interpolates_and_finds_the_variable(m, tmp_path):
     t = np.arange("2020-01-01", "2020-01-04", dtype="datetime64[D]")
     lat, lon = 47.05 + 0.1 * np.arange(60), 5.05 + 0.1 * np.arange(60)
@@ -118,8 +124,10 @@ def test_load_coarse_interpolates_and_finds_the_variable(m, tmp_path):
                 "time_bnds": (("time", "bnds"), np.zeros((3, 2)))},
                coords={"time": t + np.timedelta64(12, "h"), "latitude": clat,
                        "longitude": clon}).to_netcdf(path)
-    out = m.load_coarse(str(path), ref, {"time": 1}, "dewpoint")
-    np.testing.assert_allclose(out.values, ref.values, atol=1e-9)   # linear is exact here
-    assert np.isnan(out.values[:, 0, 0]).all()
+    linear = m.load_coarse(str(path), ref, {"time": 1}, "dewpoint", interp="linear")
+    np.testing.assert_allclose(linear.values, ref.values, atol=1e-9)   # linear is exact here
+    assert np.isnan(linear.values[:, 0, 0]).all()
     near = m.load_coarse(str(path), ref, {"time": 1}, "dewpoint", interp="nearest")
     assert np.nanmax(np.abs(near.values - ref.values)) > 1
+    default = m.load_coarse(str(path), ref, {"time": 1}, "dewpoint")
+    np.testing.assert_allclose(default.values, near.values)
