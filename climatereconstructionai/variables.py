@@ -450,6 +450,35 @@ def era5_source(key):
     return {"tag": "remapcon", "prefix": "dm", "name": e["var"], **e}
 
 
+def variable_category(key):
+    """Category of a variable for comparative diagnostics: (group, level_hpa).
+
+    group is "surface", "upper_air", or "other"; level_hpa is the pressure
+    level in hPa for upper-air variables (850, 700, 500, ...), else None.
+    Derived/rolling/lagged variables inherit the category of their base."""
+    key = key_of(key)
+    v = VARIABLES.get(key)
+    if v is None:
+        return ("other", None)
+    if v.get("static"):
+        return ("other", None)
+    m = v.get("mpi") or {}
+    if m.get("level"):
+        return ("upper_air", m["level"] // 100)
+    e = v.get("era5") or {}
+    if e.get("level"):
+        return ("upper_air", e["level"])
+    r = v.get("rolling")
+    if r:
+        return variable_category(r["base"])
+    lg = v.get("lag")
+    if lg:
+        return variable_category(lg["base"])
+    if v.get("mpi") or v.get("era5"):
+        return ("surface", None)
+    return ("other", None)
+
+
 def era5_keys():
     """Keys trained on ERA5 that MPI-GE can drive (era5 source and an MPI source)."""
     return [k for k, v in VARIABLES.items()

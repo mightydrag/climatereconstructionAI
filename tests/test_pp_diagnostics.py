@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from climatereconstructionai.pp_diagnostics import (
+    category_summary,
     diagnose_pair,
     diagnose_variable,
     ks_2samp,
@@ -16,7 +17,75 @@ from climatereconstructionai.pp_diagnostics import (
     relative_mean_bias,
     variance_ratio,
 )
+from climatereconstructionai import variables as vartab
 from climatereconstructionai.quantile_mapping import QuantileDeltaMapping
+
+
+# --------------------------------------------------- variable categorization ---
+def test_variable_category_surface():
+    assert vartab.variable_category("t2m") == ("surface", None)
+    assert vartab.variable_category("tp") == ("surface", None)
+    assert vartab.variable_category("mslp") == ("surface", None)
+    assert vartab.variable_category("u") == ("surface", None)
+
+
+def test_variable_category_upper_air():
+    assert vartab.variable_category("t850") == ("upper_air", 850)
+    assert vartab.variable_category("rh700") == ("upper_air", 700)
+    assert vartab.variable_category("u500") == ("upper_air", 500)
+    assert vartab.variable_category("q850") == ("upper_air", 850)
+    assert vartab.variable_category("z500") == ("upper_air", 500)
+
+
+def test_variable_category_derived_inherits_base():
+    assert vartab.variable_category("t2m_10dmean") == ("surface", None)
+    assert vartab.variable_category("rh850_lead1") == ("upper_air", 850)
+    assert vartab.variable_category("u850_lead1") == ("upper_air", 850)
+
+
+def test_variable_category_static_and_unknown():
+    assert vartab.variable_category("orography") == ("other", None)
+    assert vartab.variable_category("nonexistent_var") == ("other", None)
+
+
+# --------------------------------------------------- category summary ---
+def _rows_for_category_test():
+    rows = []
+    for var, rel_bias, var_ratio, ks_p in (
+        ("t2m", 0.30, 1.5, 0.001),
+        ("tp", 0.50, 2.0, 0.0001),
+        ("t850", 0.05, 1.05, 0.5),
+        ("rh700", 0.08, 1.10, 0.3),
+        ("u500", 0.02, 0.98, 0.8),
+    ):
+        rows.append(dict(var=var, member="r1", dataset="raw", n=100,
+                         bias=0.1, rel_bias=rel_bias, var_ratio=var_ratio,
+                         ks_d=0.2, ks_p=ks_p, coverage=0.9))
+    return rows
+
+
+def test_category_summary_groups_surface_and_upper_air():
+    summary = category_summary(_rows_for_category_test())
+    assert "surface" in summary
+    assert "upper_air_850hPa" in summary
+    assert "upper_air_700hPa" in summary
+    assert "upper_air_500hPa" in summary
+    assert summary["surface"]["raw"]["n_vars"] == 2
+    assert summary["upper_air_850hPa"]["raw"]["n_vars"] == 1
+
+
+def test_category_summary_upper_air_closer_to_ideal():
+    """Upper-air rows with smaller biases must score closer to ideal."""
+    summary = category_summary(_rows_for_category_test())
+    s = summary["surface"]["raw"]
+    u850 = summary["upper_air_850hPa"]["raw"]
+    assert abs(u850["rel_bias"]) < abs(s["rel_bias"])
+    assert abs(u850["var_ratio"] - 1.0) < abs(s["var_ratio"] - 1.0)
+    assert u850["ks_p"] > s["ks_p"]
+
+
+def test_category_summary_empty_rows():
+    assert category_summary([]) == {}
 
 
 def _synthetic(n_time=3000, n_lat=3, n_lon=4, seed=0):
@@ -198,3 +267,52 @@ def test_cli_end_to_end(tmp_path):
     assert set(ds.data_vars) == {"cov_pr_raw", "cov_pr_qdm"}
     assert ds["cov_pr_qdm"].shape == (2, 2, 3)   # member, lat, lon
     assert float(ds["cov_pr_qdm"].min()) == pytest.approx(1.0)
+
+
+# -------------------------------------------- auto path resolution (wrapper) ---
+def test_resolve_variable_surface_cerra_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("t2m", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "2t"
+    assert r["mod_var"] == "2t"
+    assert "/era5/2t/era5_dm_2t_" in r["ref_pat"]
+    assert "/mpi/t2m/t2m_day_MPI-ESM1-2-LR_historical_*.nc" in r["mod_pat"]
+    assert "/qdm/t2m/t2m_day_MPI-ESM1-2-LR_historical_*_qdm.nc" in r["qdm_pat"]
+
+
+def test_resolve_variable_upper_air_cerra_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("t850", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "t"           # ERA5 name, not CERRA short name
+    assert r["mod_var"] == "t850"        # CERRA short name in MPI files
+    assert "/era5/t/era5_dm_t_lev85000_" in r["ref_pat"]
+    assert "/mpi/t850/t850_day_" in r["mod_pat"]
+
+
+def test_resolve_variable_era5_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("q850", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "q"
+    assert r["mod_var"] == "q850"
+    assert "/era5/q/era5_dm_q_lev85000_" in r["ref_pat"]
+
+
+def test_resolve_variable_unknown_key():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    assert resolve_variable("nonexistent", "/e", "/m", "/q", "ger", "M") is None
+
+
+def test_resolve_variable_no_mpi_source():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    # orography is static, no MPI source
+    assert resolve_variable("orography", "/e", "/m", "/q", "ger", "M") is None
+
+
+def test_resolve_all_filters_unresolvable():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_all
+    result = resolve_all(["t2m", "nonexistent", "orography", "t850"],
+                         "/e", "/m", "/q", "ger", "M")
+    assert set(result) == {"t2m", "t850"}
