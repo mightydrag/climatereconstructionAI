@@ -41,6 +41,26 @@ def test_value_distribution_uses_paired_finite_samples():
         plt.close(fig)
 
 
+def test_value_distribution_includes_baseline_on_common_samples():
+    m = _load()
+    nn = np.array([1.0, 2.0, 3.0, 4.0])
+    ref = np.array([2.0, 3.0, 4.0, 5.0])
+    baseline = np.array([0.0, np.nan, 6.0, np.inf])
+
+    fig = m.value_distribution_figure(nn, ref, "t2m", False, "Hamburg", baseline)
+
+    assert fig is not None
+    try:
+        ax_cdf = fig.axes[1]
+        lines = {line.get_label(): line for line in ax_cdf.lines}
+        assert set(lines) == {"NN", "Reference", "FGC baseline"}
+        np.testing.assert_array_equal(lines["NN"].get_xdata(), [1.0, 3.0])
+        np.testing.assert_array_equal(lines["Reference"].get_xdata(), [2.0, 4.0])
+        np.testing.assert_array_equal(lines["FGC baseline"].get_xdata(), [0.0, 6.0])
+    finally:
+        plt.close(fig)
+
+
 def test_value_distribution_handles_empty_and_constant_samples():
     m = _load()
     assert m.value_distribution_figure([np.nan], [1.0], "t2m", False, "empty") is None
