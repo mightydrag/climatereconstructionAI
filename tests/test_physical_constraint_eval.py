@@ -79,3 +79,53 @@ def test_batch_multiple_samples():
     scores = physical_constraint_scores(output, ["t2max", "t2min"])
     # 4 valid cells in sample 0 (0 violations) + 4 in sample 1 (4 violations) = 4/8
     assert abs(scores["tmin_gt_tmax"] - 0.5) < 1e-6
+
+
+def test_dewpoint_above_t2m_detected():
+    # t2m + dewpoint without t2max/t2min: the generic Td <= T check must fire
+    t2m = torch.full((1, 2, 2), 290.0)
+    td = torch.full((1, 2, 2), 285.0)
+    td[0, 0, 0] = 295.0  # 1 of 4 cells violates
+    output = torch.stack([t2m, td], dim=1)
+    scores = physical_constraint_scores(output, ["t2m", "dewpoint"])
+    assert "td_gt_tmid" not in scores  # needs t2max/t2min
+    assert abs(scores["td_gt_t"] - 0.25) < 1e-6
+
+
+def test_dewpoint_equal_t2m_no_violation():
+    t2m = torch.full((1, 2, 2), 290.0)
+    td = torch.full((1, 2, 2), 290.0)  # Td == T is allowed (RH = 100 %)
+    output = torch.stack([t2m, td], dim=1)
+    scores = physical_constraint_scores(output, ["t2m", "dewpoint"])
+    assert scores["td_gt_t"] == 0.0
+
+
+def test_td_gt_t_worst_over_temperature_pairs():
+    # t2max=310, t2min=290, td=300: Td > Tmin everywhere, Td > Tmax nowhere,
+    # Td > midpoint (300) nowhere -> td_gt_t = 1.0 while td_gt_tmid = 0.0
+    tmax = torch.full((1, 2, 2), 310.0)
+    tmin = torch.full((1, 2, 2), 290.0)
+    td = torch.full((1, 2, 2), 300.0)
+    output = torch.stack([tmax, tmin, td], dim=1)
+    scores = physical_constraint_scores(output, ["t2max", "t2min", "dewpoint"])
+    assert scores["td_gt_t"] == 1.0
+    assert scores["td_gt_tmid"] == 0.0
+
+
+def test_dewpoint_aliases_detected():
+    t = torch.full((1, 2, 2), 290.0)
+    td = torch.full((1, 2, 2), 295.0)
+    output = torch.stack([t, td], dim=1)
+    scores = physical_constraint_scores(output, ["tas", "tdps"])
+    assert scores["td_gt_t"] == 1.0
+
+
+def test_td_gt_t_nan_cells_excluded():
+    t2m = torch.full((1, 2, 2), 290.0)
+    td = torch.full((1, 2, 2), 295.0)  # all violate
+    t2m[0, 0, 0] = float("nan")
+    td[0, 0, 0] = float("nan")
+    output = torch.stack([t2m, td], dim=1)
+    scores = physical_constraint_scores(output, ["t2m", "dewpoint"])
+    # 3 valid cells, all violate -> 1.0
+    assert abs(scores["td_gt_t"] - 1.0) < 1e-6
