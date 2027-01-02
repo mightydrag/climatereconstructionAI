@@ -144,9 +144,13 @@ Calculated per cell from 199 quantiles.
 
 ### Quantile distance (`quantile_distance`)
 
-Mean absolute difference of 49 quantiles between P01 and P99, in the unit of the variable.
-An estimate of the Earth Mover's / Wasserstein-1 distance (EMD) without the most extreme
-1 % on both sides.
+In the step 7 climate evaluation, this is an estimate of the Earth Mover's /
+Wasserstein-1 distance (EMD): the mean absolute difference between 49
+corresponding quantiles from P01 to P99, in the variable's units. The most
+extreme 1 % on both sides is excluded; 0 means identical distributions.
+
+Step 4 instead labels its related 199-quantile metric `EMD`; see
+[section 8](#8-day-by-day-scores-step-4-only) for that definition and its FGC.
 
 ### LHD (`lhd`), logarithmic histogram distance
 
@@ -255,6 +259,16 @@ For ERA5-driven runs. ŷ is the prediction, y the reference on the same day.
 | CRPS | error of the whole predicted distribution; equals the MAE for a single value | 0 |
 | Hit rate, FAR, CSI | hits / events; false alarms / predicted events; hits / (hits + misses + false alarms) | 1, 0, 1 |
 | Fraction of gap closed (FGC) | 1 − MAE(NN) / MAE(coarse); see section 7 | 1 |
+
+**EMD in the per-metric FGC table.** Step 4 calls its Earth Mover's /
+Wasserstein-1 distance `EMD`. It is approximated by the mean absolute difference
+between 199 corresponding quantiles from P01 to P99, in the variable's units;
+0 means identical distributions. The reported FGC is
+`1 - EMD_NN / EMD_coarse`, where both distances are measured against the
+reference: 1 = gap closed, 0 = no gain, and < 0 = worse than the coarse input.
+This is a distribution metric, not a day-by-day error, and uses a different
+quantile grid from step 7's 49-quantile
+[`quantile_distance`](#6-comparing-whole-distributions-and-fields).
 
 **Do the dry spells match day by day?** Step 4 scores each day and cell as "inside a dry
 spell of at least 10 days" (`--spell-days`), section `Dry / wet spells` of the stats file:
