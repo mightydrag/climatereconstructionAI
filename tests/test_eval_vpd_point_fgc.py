@@ -184,6 +184,8 @@ def test_vpd_end_to_end_config_mode(m, tmp_path, era5):
     bias = maps["bias"]
     assert np.isnan(bias[0]).all() and np.isfinite(bias[1:]).all()   # mask handed on
     assert list((out / "vpd").glob("*_point_hamburg_fgc.csv"))
+    assert list(out.glob("*_point_hamburg_value_distribution.png"))
+    assert list((out / "vpd").glob("*_point_hamburg_value_distribution.png"))
     assert list(out.glob("combined_*.png"))
 
     stats = next((out / "vpd").glob("*_stats.txt")).read_text()
