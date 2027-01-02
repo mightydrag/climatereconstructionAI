@@ -123,12 +123,20 @@ for several scores, printed, written to the stats file and drawn as a heatmap
 | Delta mean | `1 - |bias_NN| / |bias_coarse|` |
 | Var ratio | `1 - |vr_NN - 1| / |vr_coarse - 1|` |
 | Delta p98 | `1 - |Δp98_NN| / |Δp98_coarse|` |
-| EMD | `1 - W1_NN / W1_coarse` (distance between the distributions) |
+| EMD | `1 - W1_NN / W1_coarse`; W1 = Earth Mover's / Wasserstein-1 distance to the reference |
 | PSS | `(PSS_NN - PSS_c) / (1 - PSS_c)`, mean over the ROC quantiles |
 | CRPS | `1 - CRPS_NN / MAE_coarse`: the whole hurdle-gamma distribution (the CRPS of a single value is its absolute error); hurdle runs |
 | Brier | `1 - BS_NN / BS_coarse`, mean over `--brier-thresholds` (NN probability vs the coarse input's 0/1 forecast); hurdle runs |
 | Dry spells, Wet spells | `1 - |d_NN - d_ref| / |d_coarse - d_ref|`, d = days per year in spells ≥ `--spell-days`; per cell and pooled |
 | Spell PSS | `(PSS_NN - PSS_c) / (1 - PSS_c)` of "inside a long spell", mean of dry and wet |
+
+For `EMD`, the 4a script approximates W1 by the mean absolute difference between
+199 corresponding quantiles from P01 to P99, in the variable's units; 0 means
+identical distributions. This 199-quantile `EMD` is distinct from the climate
+evaluation's 49-quantile `quantile_distance`; see the definitions for
+[4a EMD](evaluation_indices.md#8-day-by-day-scores-step-4-only) and
+[climate quantile distance](evaluation_indices.md#6-comparing-whole-distributions-and-fields),
+plus the FGC interpretation.
 
 Bias, variance-ratio, p98 and spell-day values are NaN where the coarse input
 has no real gap (`--fgc-min-gap`, default 0.05 × the reference value). The
