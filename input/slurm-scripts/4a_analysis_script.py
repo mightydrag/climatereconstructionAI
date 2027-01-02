@@ -170,9 +170,9 @@ FRACTION OF GAP CLOSED:
     climatology     no files: the per-cell mean of the reference
     <template>      any other files, e.g. '/path/{var}/x_{var}_{year}_{reg}.nc'
                     (tokens as below, glob chars ok); must exist
-  Baseline files may be on any regular lat/lon grid (--coarse-interp) and may
-  name their variable differently. The baseline and files actually used are
-  printed at startup and written to the stats-file header.
+  Baseline files may be on any regular lat/lon grid (--coarse-interp, nearest
+  by default) and may name their variable differently. The baseline and files
+  actually used are printed at startup and written to the stats-file header.
 
 FRACTION OF GAP CLOSED ON TAIL EVENTS (--fgc-tail):
   The FGC above averages over ALL days, so it is dominated by ordinary days.
@@ -917,12 +917,11 @@ def parse_args() -> argparse.Namespace:
                    help="Override the {res} token in file patterns (default: 01deg; "
                         "use e.g. 005deg when the NN output is on the 0.05 deg grid)")
     p.add_argument("--coarse-interp", choices=("nearest", "linear"),
-                   default="linear",
+                   default="nearest",
                    help="How a coarse field on a different (e.g. 2 deg) grid is "
-                        "put onto the target grid for the FGC baseline: 'linear' "
-                        "(default) = bilinear interpolation; 'nearest' = the "
-                        "value of the closest coarse cell (blocky: the FGC map "
-                        "then shows the 2 deg cells)")
+                        "put onto the target grid for the FGC baseline: 'nearest' "
+                        "(default) = the closest coarse cell, matching block-filled "
+                        "inputs; 'linear' = bilinear interpolation")
     p.add_argument("--rename-nn", default="",
                    help="Optional coord renames for the NN file, "
                         "e.g. 'longitude:lon,latitude:lat,valid_time:time'")
@@ -1914,7 +1913,7 @@ def coarse_variable(ds, var_file, file_coarse):
     return cand[0]
 
 
-def load_coarse(file_coarse, ref, chunks, var_file, keep_mask=None, interp="linear"):
+def load_coarse(file_coarse, ref, chunks, var_file, keep_mask=None, interp="nearest"):
     """Open an FGC baseline file and align it to the (already aligned) reference
     field: same time axis, same grid (a different grid is interpolated with
     method `interp`, --coarse-interp), the reference NaN pattern and the cell

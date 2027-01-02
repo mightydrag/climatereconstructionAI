@@ -76,9 +76,14 @@ run's args file, so Germany and `ceu` runs both resolve.
 | option | values | meaning |
 |---|---|---|
 | `--fgc-baseline` (`FGC_BASELINE`) | `era5` (default), `coarse`, `climatology`, or a file template | the field to beat, see below |
-| `--coarse-interp` | `linear` (default), `nearest` | how a 2° baseline is put onto the target grid |
+| `--coarse-interp` | `nearest` (default), `linear` | how a 2° baseline is put onto the target grid |
 | `--fgc-error` (`FGC_ERROR`) | `mae` (default), `mse` | error measure; `mse` matches an MSE training loss |
 | `--fgc-aggregate` (`FGC_AGGREGATE`) | `ratio-of-sums` (default), `mean-of-ratios` | per-cell value over the years: sum the errors over all years and divide once (robust for dry cells and years with a tiny baseline error, e.g. precipitation), or the old behaviour, one ratio per year averaged |
+
+`nearest` is the default because the standard `input_grid="filled"` predictors
+are blocky 2° values replicated onto the 0.1° grid. Use `linear` when a smoothed
+baseline is wanted instead; FGC values obtained with different interpolation
+methods are not directly comparable.
 
 The baseline files are found from the reference folder and `variables.py`;
 nothing has to be named:
