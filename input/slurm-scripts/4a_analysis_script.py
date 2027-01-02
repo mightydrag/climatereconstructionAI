@@ -223,8 +223,10 @@ DERIVED VPD (--derive-vpd 1|auto): from the temperature (t2max + t2min, else
   t2m) and dewpoint files of the run and of the reference, per-year VPD
   (FAO-56 Eq. 11/12/14, kPa, clipped >= 0) is derived into
   <out-dir>/vpd_nn|vpd_ref and evaluated as the additional variable 'vpd'
-  (output dir <out-dir>/vpd, same mask as the main variable; FGC vs the
-  climatology baseline, no coarse VPD input). The reference files are taken
+  (output dir <out-dir>/vpd, same mask as the main variable). With the default
+  --fgc-baseline era5 and complete daily ERA5 ingredient files, VPD is also
+  derived from them into <out-dir>/vpd_era5 and used as the FGC baseline;
+  otherwise FGC uses the climatology baseline. The reference files are taken
   from each variable's own --test-names list (config mode), else from the
   same folder or the sibling folder of the variable (.../t2max/ ->
   .../dewpoint/). Kelvin is recognised by the units attribute or, when that
@@ -636,16 +638,8 @@ def read_temperature_c(path, key):
     return da - 273.15 if kelvin else da
 
 
-def derive_vpd(var, files, out_dir, args=None):
-    """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
-    from the run's temperature and dewpoint files, and write them as
-    <out_dir>/vpd_nn/vpd_<year>.nc and <out_dir>/vpd_ref/vpd_<year>.nc.
-
-    Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
-    else t2m (Eq. 11); dewpoint always (Eq. 14). Returns (nn_dir, ref_dir);
-    raises FileNotFoundError listing the missing ingredient files."""
-    if hum is None:
-        raise RuntimeError("humidity module not loaded; cannot derive VPD")
+def vpd_ingredient_set(var, files, args=None):
+    """Temperature keys and NN/reference paths of a complete VPD ingredient set."""
     chosen, paths, problems = None, {}, []
     for cand in (("t2max", "t2min"), ("t2m",)):
         try:
@@ -665,24 +659,62 @@ def derive_vpd(var, files, out_dir, args=None):
         raise FileNotFoundError(
             "no complete VPD ingredient set (t2max+t2min or t2m, plus dewpoint) "
             f"for the run of '{var}':\n  " + "\n  ".join(problems))
+    return chosen, paths
 
+
+def write_vpd_products(files, chosen, paths, side, label, odir):
+    """Write per-year VPD from one side of an ingredient-path mapping."""
+    odir.mkdir(parents=True, exist_ok=True)
+    for y in sorted(files):
+        fields = [read_temperature_c(paths[k][y][side], k)
+                  for k in (*chosen, "dewpoint")]
+        *temps, tdew = xr.align(*fields, join="exact")
+        vpd = hum.vapour_pressure_deficit(temps, tdew)
+        vpd.name = "vpd"
+        vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
+                     "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
+                                else "FAO-56 Eq. 11/14"),
+                     "references": hum.FAO56_REFERENCE}
+        out = odir / f"vpd_{y}.nc"
+        vpd.to_dataset().to_netcdf(out)
+        print(f"derived VPD ({label}, {y}): {out}")
+
+
+def derive_vpd(var, files, out_dir, args=None):
+    """Derive per-year VPD (FAO-56, kPa) for the NN output and the reference
+    from the run's temperature and dewpoint files, and write them as
+    <out_dir>/vpd_nn/vpd_<year>.nc and <out_dir>/vpd_ref/vpd_<year>.nc.
+
+    Temperature ingredients: t2max + t2min (FAO-56 Eq. 12) when both exist,
+    else t2m (Eq. 11); dewpoint always (Eq. 14). Returns (nn_dir, ref_dir);
+    raises FileNotFoundError listing the missing ingredient files."""
+    if hum is None:
+        raise RuntimeError("humidity module not loaded; cannot derive VPD")
+    chosen, paths = vpd_ingredient_set(var, files, args)
     dirs = (out_dir / "vpd_nn", out_dir / "vpd_ref")
-    for i, (side, odir) in enumerate(zip(("NN", "ref"), dirs)):
-        odir.mkdir(parents=True, exist_ok=True)
-        for y in sorted(files):
-            fields = [read_temperature_c(paths[k][y][i], k)
-                      for k in (*chosen, "dewpoint")]
-            *temps, tdew = xr.align(*fields, join="exact")
-            vpd = hum.vapour_pressure_deficit(temps, tdew)
-            vpd.name = "vpd"
-            vpd.attrs = {"units": "kPa", "long_name": "vapour pressure deficit",
-                         "method": ("FAO-56 Eq. 11/12/14" if len(temps) == 2
-                                    else "FAO-56 Eq. 11/14"),
-                         "references": hum.FAO56_REFERENCE}
-            out = odir / f"vpd_{y}.nc"
-            vpd.to_dataset().to_netcdf(out)
-            print(f"derived VPD ({side}, {y}): {out}")
+    for i, (label, odir) in enumerate(zip(("NN", "ref"), dirs)):
+        write_vpd_products(files, chosen, paths, i, label, odir)
     return dirs
+
+
+def derive_era5_vpd_baseline(var, files, out_dir, args=None):
+    """Derive coarse VPD from complete daily ERA5 ingredients, else return None."""
+    chosen, _ = vpd_ingredient_set(var, files, args)
+    region = None
+    if args is not None and getattr(args, "args_file", None):
+        region = parse_args_file(args.args_file).get("region")
+    region = region or region_from_name(next(iter(files.values()))[1])
+    paths = {}
+    for key in (*chosen, "dewpoint"):
+        label, found = find_fgc_baseline("era5", key, files, reg=region)
+        if label != "ERA5":
+            print(f"VPD FGC baseline: daily ERA5 {key} is incomplete; "
+                  "using climatology")
+            return None
+        paths[key] = {y: (path, path) for y, path in found.items()}
+    odir = out_dir / "vpd_era5"
+    write_vpd_products(files, chosen, paths, 0, "ERA5", odir)
+    return odir
 
 
 def discrete_cmap_norm(cmap, lo, hi, levels, vals):
@@ -1125,8 +1157,10 @@ def parse_args() -> argparse.Namespace:
                    help="Also derive VPD (FAO-56, kPa) from the run's "
                         "temperature (t2max+t2min, else t2m) and dewpoint files "
                         "and evaluate it as the additional variable 'vpd' into "
-                        "<output-dir>/vpd (own stats/maps; FGC vs the climatology "
-                        "baseline; the mask of the main variable): 1 = require "
+                        "<output-dir>/vpd (own stats/maps; with --fgc-baseline "
+                        "era5, FGC vs VPD derived from complete daily ERA5 "
+                        "ingredients, else climatology; the mask of the main "
+                        "variable): 1 = require "
                         "all ingredient files, "
                         "'auto' = skip when any is missing, 0 (default) = off. "
                         "Afterwards, combined figures with one panel per variable "
@@ -6097,6 +6131,8 @@ def main() -> None:
                 raise SystemExit(f"--derive-vpd: {exc}")
             print(f"--derive-vpd auto: skipped ({exc})")
         else:
+            vpd_baseline_dir = (derive_era5_vpd_baseline(var, files, out_dir, args)
+                                if args.fgc_baseline == "era5" else None)
             vpd_eval_dir = out_dir / "vpd"
             cmd = [sys.executable, os.path.abspath(__file__),
                    "--path-original", str(vpd_ref_dir),
@@ -6106,7 +6142,9 @@ def main() -> None:
                    "--file-pattern-ref", "vpd_{year}.nc",
                    "--year-min", str(years[0]), "--year-max", str(years[-1]),
                    "--output-dir", str(vpd_eval_dir)]
-            cmd += ["--fgc-baseline", "climatology"]   # no ERA5 / 2 deg VPD files
+            baseline = (str(vpd_baseline_dir / "vpd_{year}.nc")
+                        if vpd_baseline_dir is not None else "climatology")
+            cmd += ["--fgc-baseline", baseline]
             # the RESOLVED mask of the main variable: in config mode it comes
             # from the args file, which the VPD run does not see
             if mask_file:
