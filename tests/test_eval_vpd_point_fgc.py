@@ -21,7 +21,8 @@ YEARS = (2020, 2021)
 LAT = np.array([53.35, 53.45, 53.55, 53.65])
 LON = np.array([9.79, 9.89, 9.99, 10.09, 10.19])
 HH = (2, 2)     # cell nearest to Hamburg (53.5511N / 9.9937E)
-SHORT = {"t2max": "2tmax", "t2min": "2tmin", "dewpoint": "dewpoint", "tp": "tp"}
+SHORT = {"t2m": "2t", "t2max": "2tmax", "t2min": "2tmin",
+         "dewpoint": "dewpoint", "tp": "tp"}
 
 
 @pytest.fixture(scope="module")
@@ -32,17 +33,17 @@ def m():
     return mod
 
 
-def _write(path, var, values, year, units=None):
+def _write(path, var, values, year, units=None, name=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     time = pd.date_range(f"{year}-01-01", periods=values.shape[0])
     da = xr.DataArray(values.astype("float32"), dims=("time", "lat", "lon"),
                       coords={"time": time, "lat": LAT, "lon": LON},
                       attrs={"units": units} if units else {})
-    da.to_dataset(name=SHORT[var]).to_netcdf(path)
+    da.to_dataset(name=name or SHORT[var]).to_netcdf(path)
     return path
 
 
-def _vpd_run(root, nn_units=None):
+def _vpd_run(root, nn_units=None, era5=False):
     """Joint Tmax/Tmin/Td run in the repository layout: one cerra_data folder
     and one --test-names list per variable, NN files without units."""
     rng = np.random.default_rng(0)
@@ -59,6 +60,16 @@ def _vpd_run(root, nn_units=None):
             lists[v].append(str(f))
             _write(nn_dir / f"cerra_dm_{v}_ger32_{y}_crai_output.nc", v,
                    val + rng.normal(0, 0.5, val.shape), y, nn_units)
+        if era5:
+            products = {
+                "t2max": ("t2max", "day", "t2max", ref["t2max"] + 0.7),
+                "t2min": ("t2min", "day", "t2min", ref["t2min"] - 0.4),
+                "dewpoint": ("2d", "dm", "2d", ref["dewpoint"] - 0.3),
+            }
+            for key, (folder, prefix, name, val) in products.items():
+                _write(root / "era5_data" / folder /
+                       f"era5_{prefix}_{folder}_{y}_remapcon_ger32_2deg.nc",
+                       key, val, y, "K", name=name)
     for v, fs in lists.items():
         p = root / "data" / "test" / v / f"cerra_{v}_test.json"
         p.parent.mkdir(parents=True)
@@ -85,11 +96,73 @@ def _run(*argv):
 
 
 # ---------------------------------------------------------------- VPD
-def test_vpd_end_to_end_config_mode(m, tmp_path):
-    args_file, nn_dir = _vpd_run(tmp_path)
+def _t2m_files(root):
+    files, values = {}, {}
+    for y in YEARS:
+        t = 285 + np.arange(365)[:, None, None] * 0.01 + np.zeros((365, 4, 5))
+        td = t - 5
+        nn = _write(root / "nn" / f"cerra_dm_t2m_ger32_{y}_crai_output.nc",
+                    "t2m", t, y, "K")
+        ref = _write(root / "cerra_data" / "t2m" /
+                     f"cerra_dm_t2m_{y}_remapcon_d01_ger32_01deg.nc",
+                     "t2m", t, y, "K")
+        _write(root / "nn" / f"cerra_dm_dewpoint_ger32_{y}_crai_output.nc",
+               "dewpoint", td, y, "K")
+        _write(root / "cerra_data" / "dewpoint" /
+               f"cerra_dm_dewpoint_{y}_remapcon_d01_ger32_01deg.nc",
+               "dewpoint", td, y, "K")
+        files[y] = (nn, ref)
+        values[y] = (t, td)
+    return files, values
+
+
+def test_daily_era5_t2m_dewpoint_baseline(m, tmp_path):
+    files, values = _t2m_files(tmp_path)
+    for y, (t, td) in values.items():
+        _write(tmp_path / "era5_data" / "2t" /
+               f"era5_dm_2t_{y}_remapcon_ger32_2deg.nc",
+               "t2m", t + 1, y, "K", name="2t")
+        _write(tmp_path / "era5_data" / "2d" /
+               f"era5_dm_2d_{y}_remapcon_ger32_2deg.nc",
+               "dewpoint", td - 1, y, "K", name="2d")
+
+    out = m.derive_era5_vpd_baseline("t2m", files, tmp_path / "out")
+
+    assert out == tmp_path / "out" / "vpd_era5"
+
+    def e0(t):
+        return 0.6108 * np.exp(17.27 * t / (t + 237.3))
+
+    for y, (t, td) in values.items():
+        t = t + 1 - 273.15
+        td = td - 1 - 273.15
+        want = np.maximum(e0(t) - e0(td), 0)
+        with xr.open_dataset(out / f"vpd_{y}.nc") as ds:
+            np.testing.assert_allclose(ds["vpd"].values, want, rtol=1e-6, atol=1e-6)
+            assert ds["vpd"].attrs["method"] == "FAO-56 Eq. 11/14"
+
+
+def test_era5_vpd_baseline_does_not_mix_sources(m, tmp_path):
+    files, values = _t2m_files(tmp_path)
+    for y, (t, td) in values.items():
+        _write(tmp_path / "era5_data" / "2t" /
+               f"era5_dm_2t_{y}_remapcon_ger32_2deg.nc",
+               "t2m", t, y, "K", name="2t")
+        _write(tmp_path / "cerra_data" / "dewpoint" /
+               f"cerra_dm_dewpoint_{y}_remapcon_d01_ger32_2deg.nc",
+               "dewpoint", td, y, "K")
+
+    assert m.derive_era5_vpd_baseline("t2m", files, tmp_path / "out") is None
+    assert not (tmp_path / "out" / "vpd_era5").exists()
+
+
+@pytest.mark.parametrize("era5", [False, True])
+def test_vpd_end_to_end_config_mode(m, tmp_path, era5):
+    args_file, nn_dir = _vpd_run(tmp_path, era5=era5)
     out = tmp_path / "out"
     r = _run("--args-file", args_file, "--var", "t2max", "--output-dir", out,
-             "--derive-vpd", 1, "--seasonal", "--figures-pdf", 0)
+             "--derive-vpd", 1, "--seasonal", "--figures-pdf", 0,
+             "--fgc-error", "mae")
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
 
     ref = {v: xr.open_dataset(tmp_path / "cerra_data" / v /
@@ -112,6 +185,34 @@ def test_vpd_end_to_end_config_mode(m, tmp_path):
     assert np.isnan(bias[0]).all() and np.isfinite(bias[1:]).all()   # mask handed on
     assert list((out / "vpd").glob("*_point_hamburg_fgc.csv"))
     assert list(out.glob("combined_*.png"))
+
+    stats = next((out / "vpd").glob("*_stats.txt")).read_text()
+    if not era5:
+        assert "FGC baseline:   climatology" in stats
+        return
+
+    assert "FGC baseline:   files of --fgc-baseline" in stats
+    assert str(out / "vpd_era5" / "vpd_2020.nc") in stats
+    num = np.zeros((len(LAT), len(LON)))
+    den = np.zeros_like(num)
+    for y in YEARS:
+        with xr.open_dataset(out / "vpd_nn" / f"vpd_{y}.nc") as ds:
+            nn = ds["vpd"].values
+        with xr.open_dataset(out / "vpd_ref" / f"vpd_{y}.nc") as ds:
+            ref = ds["vpd"].values
+        with xr.open_dataset(out / "vpd_era5" / f"vpd_{y}.nc") as ds:
+            base = ds["vpd"].values
+        err = np.abs(nn - ref)
+        gap = np.abs(base - ref)
+        valid = np.isfinite(err) & np.isfinite(gap)
+        valid[:, 0, :] = False
+        num += np.where(valid, err, 0).sum(axis=0)
+        den += np.where(valid, gap, 0).sum(axis=0)
+    ratio = np.full_like(num, np.nan)
+    np.divide(num, den, out=ratio, where=den > 0)
+    expected = 1 - ratio
+    np.testing.assert_allclose(maps["fraction_gap_closed"].values[1:], expected[1:],
+                               rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("units, value, want", [

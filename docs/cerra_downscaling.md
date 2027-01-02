@@ -97,6 +97,16 @@ option replaces `--coarse-template`, `--era5-template`, `--path-coarse`,
 `--file-pattern-coarse`, `--file-pattern-coarse-grid`, `--coarse-centers` and
 `--var-file-coarse`.
 
+For derived VPD (`--derive-vpd`) with the default `--fgc-baseline era5`, the
+script also looks for a complete set of daily ERA5 temperature and dewpoint
+ingredients next to `cerra_data`. It computes VPD from those daily fields into
+`<out-dir>/vpd_era5` and supplies those files as the VPD FGC baseline,
+interpolated onto the target grid like any other coarse baseline. If any
+ingredient or year is unavailable, or another baseline is explicitly selected,
+it uses climatology instead of mixing ERA5 with another source. This daily-field
+calculation matches the NN/reference VPD derivation; it is not the mean
+subdaily VPD produced by `pre_process_era5.py --vpd-from`.
+
 The default changed from the old per-year average to `ratio-of-sums`: per-cell
 maps of precipitation runs evaluated before and after this change are not
 directly comparable; rerun the old evaluation with `--fgc-aggregate
