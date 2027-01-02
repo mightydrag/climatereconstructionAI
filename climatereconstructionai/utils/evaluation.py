@@ -14,6 +14,7 @@ from .netcdfloader import load_steadymask, input_month_mask
 from .normalizer import renormalize, precip_log_inverse, is_precip_data_type, target_data_types, precip_forward
 from .sampling import sample_members, sample_gaussian, project_constraints, correlated_noise
 from .plotdata import plot_data
+from ..model.bounds_scaler import dewpoint_temperature_pairs
 from .. import config as cfg
 from tqdm import tqdm
 
@@ -394,9 +395,13 @@ def physical_constraint_scores(output, names):
     violating each constraint:
       tmin_gt_tmax   fraction where Tmin > Tmax
       td_gt_tmid     fraction where Td > (Tmax + Tmin) / 2
+      td_gt_t        fraction where Td > T, worst over all dewpoint/temperature
+                     target pairs (the same pairs constrain_bounds clamps, so
+                     this also covers t2m/tas + dewpoint runs without
+                     t2max/t2min, where td_gt_tmid is not computed)
     Only computed when the required channels are present among the targets.
     """
-    idx = {n: i for i, n in enumerate(names)}
+    idx = {str(n).strip().lower(): i for i, n in enumerate(names)}
     scores = {}
     tmax_c, tmin_c = idx.get("t2max"), idx.get("t2min")
     td_c = idx.get("dewpoint")
@@ -414,6 +419,15 @@ def physical_constraint_scores(output, names):
         if valid.any():
             frac = ((td > tmid) & valid).sum().float() / valid.sum().float()
             scores["td_gt_tmid"] = float(frac)
+    td_gt_t = None
+    for td_i, t_i in dewpoint_temperature_pairs(names):
+        td, t = output[:, td_i], output[:, t_i]
+        valid = torch.isfinite(td) & torch.isfinite(t)
+        if valid.any():
+            frac = float(((td > t) & valid).sum().float() / valid.sum().float())
+            td_gt_t = frac if td_gt_t is None else max(td_gt_t, frac)
+    if td_gt_t is not None:
+        scores["td_gt_t"] = td_gt_t
     return scores
 
 
