@@ -267,3 +267,52 @@ def test_cli_end_to_end(tmp_path):
     assert set(ds.data_vars) == {"cov_pr_raw", "cov_pr_qdm"}
     assert ds["cov_pr_qdm"].shape == (2, 2, 3)   # member, lat, lon
     assert float(ds["cov_pr_qdm"].min()) == pytest.approx(1.0)
+
+
+# -------------------------------------------- auto path resolution (wrapper) ---
+def test_resolve_variable_surface_cerra_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("t2m", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "2t"
+    assert r["mod_var"] == "2t"
+    assert "/era5/2t/era5_dm_2t_" in r["ref_pat"]
+    assert "/mpi/t2m/t2m_day_MPI-ESM1-2-LR_historical_*.nc" in r["mod_pat"]
+    assert "/qdm/t2m/t2m_day_MPI-ESM1-2-LR_historical_*_qdm.nc" in r["qdm_pat"]
+
+
+def test_resolve_variable_upper_air_cerra_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("t850", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "t"           # ERA5 name, not CERRA short name
+    assert r["mod_var"] == "t850"        # CERRA short name in MPI files
+    assert "/era5/t/era5_dm_t_lev85000_" in r["ref_pat"]
+    assert "/mpi/t850/t850_day_" in r["mod_pat"]
+
+
+def test_resolve_variable_era5_trained():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    r = resolve_variable("q850", "/era5", "/mpi", "/qdm", "ger", "MPI-ESM1-2-LR")
+    assert r is not None
+    assert r["ref_var"] == "q"
+    assert r["mod_var"] == "q850"
+    assert "/era5/q/era5_dm_q_lev85000_" in r["ref_pat"]
+
+
+def test_resolve_variable_unknown_key():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    assert resolve_variable("nonexistent", "/e", "/m", "/q", "ger", "M") is None
+
+
+def test_resolve_variable_no_mpi_source():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_variable
+    # orography is static, no MPI source
+    assert resolve_variable("orography", "/e", "/m", "/q", "ger", "M") is None
+
+
+def test_resolve_all_filters_unresolvable():
+    from climatereconstructionai.pp_diagnostics_auto import resolve_all
+    result = resolve_all(["t2m", "nonexistent", "orography", "t850"],
+                         "/e", "/m", "/q", "ger", "M")
+    assert set(result) == {"t2m", "t850"}
