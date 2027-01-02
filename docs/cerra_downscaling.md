@@ -137,6 +137,13 @@ output is too smooth by construction. AUC/ROCSS/PSS of exceedance events
 (`--roc-quantiles`), the reliability diagram and all spell tables stay in the
 stats file as before.
 
+The point/area counterpart is written as
+`<tag>_point_<name>_value_distribution.png` (or `_area_...` with
+`--point-radius-km`). It uses all valid days at the selected cell(s), rather
+than the domain plot's `--qq-stride` subsample. When FGC baseline files are
+available, both plots include a third `FGC baseline` series on samples valid in
+all three fields; climatology-only runs show NN and reference only.
+
 **Seasonal statistics** (`--seasonal`): the pooled verification metrics are
 additionally computed per meteorological season — DJF (Dec–Feb), MAM, JJA
 (summer), SON — over all years and grid cells: bias, RMSE, ubRMSE, MAE, EV,

@@ -90,8 +90,12 @@ see --point-lat/--point-lon/--point-name; disable with --no-point-stats):
   ALL grid cells within R km (great-circle) of it -- is selected in the
   same per-year passes; pooled bias/RMSE/ubRMSE/MAE/EV/correlation/R2 over those
   cells (and their deseasonalized counterparts) are added to the stats
-  file, plus a time-series figure of the area-mean series
-  (<var>_point_<name>_<y0>-<y1>_timeseries.png, or _area_... with radius).
+  file, plus time-series and value-distribution (histogram/CDF) figures
+  (<var>_point_<name>_<y0>-<y1>_timeseries.png and _value_distribution.png,
+  or _area_... with radius). The distribution uses all valid days and selected
+  cells, without --qq-stride sub-sampling. When FGC baseline files are available,
+  domain and point distributions include the baseline on samples valid in all
+  three fields.
   The FRACTION OF GAP CLOSED PER METRIC (MAE, delta mean, variance ratio,
   delta p98, EMD, PSS, dry-day frequency, --fgc-tail events) is computed for
   the point as well, from ALL its days (no --qq-stride sub-sampling) and with
@@ -418,7 +422,7 @@ METRIC_DESCRIPTIONS = {
     "qq": "Q-Q plot of pooled NN vs reference values: points on the 1:1 line = matching distributions.",
     "seasonal": "Pooled verification metrics per season: how the NN skill varies across the year (JJA highlighted).",
     "fgc_metrics": "Fraction of gap closed per metric vs the coarse input: 1 = gap fully closed for that metric.",
-    "value_distribution": "Histograms and CDF of pooled NN and reference values: overlap = matching distribution.",
+    "value_distribution": "Histograms and CDF of NN, reference and available FGC-baseline values: overlap = matching distribution.",
     "value_summary": "Pooled metrics per year (diamonds) against the multi-year mean: year-to-year consistency.",
     "reliability": "Reliability diagram of exceedance probabilities: close to the diagonal = well calibrated.",
     "timeseries": "Area-mean NN vs reference time series and their error over time.",
@@ -1730,6 +1734,89 @@ def plot_time(t):
              for v in vals]
         )
     return vals
+
+
+def value_distribution_figure(nn_values, ref_values, var_file, dist_log, title,
+                              baseline_values=None):
+    """Build a histogram and empirical CDF from paired finite samples."""
+    nn_values = np.asarray(nn_values, dtype="float64").ravel()
+    ref_values = np.asarray(ref_values, dtype="float64").ravel()
+    n_samples = nn_values.size
+    if ref_values.size != n_samples:
+        raise ValueError("NN and reference distribution samples must have the same size")
+    finite = np.isfinite(nn_values) & np.isfinite(ref_values)
+    nn_values = nn_values[finite]
+    ref_values = ref_values[finite]
+    if not nn_values.size:
+        return None
+    if baseline_values is not None:
+        baseline_values = np.asarray(baseline_values, dtype="float64").ravel()
+        if baseline_values.size != n_samples:
+            raise ValueError("FGC baseline and NN distribution samples must have the same size")
+        baseline_values = baseline_values[finite]
+        baseline_ok = np.isfinite(baseline_values)
+        if baseline_ok.any():
+            nn_values = nn_values[baseline_ok]
+            ref_values = ref_values[baseline_ok]
+            baseline_values = baseline_values[baseline_ok]
+        else:
+            baseline_values = None
+
+    distributions = [(ref_values, "C1", "Reference"),
+                     (nn_values, "C0", "NN")]
+    if baseline_values is not None:
+        distributions.append((baseline_values, "C2", "FGC baseline"))
+    fig, (ax_hist, ax_cdf) = plt.subplots(1, 2, figsize=(13, 5))
+    lo = min(float(values.min()) for values, _, _ in distributions)
+    hi = max(float(values.max()) for values, _, _ in distributions)
+    if lo == hi:
+        dist_log = False
+        pad = abs(lo) * 0.05 or 0.5
+        lo, hi = lo - pad, hi + pad
+    dist_eps = max(hi * 1e-6, 1e-12)
+    if dist_log and hi > dist_eps:
+        bins = np.logspace(np.log10(max(lo, dist_eps)), np.log10(hi), 51)
+    else:
+        dist_log = False
+        bins = np.linspace(lo, hi, 51)
+    for values, color, lab in distributions:
+        ax_hist.hist(values, bins=bins, density=True, alpha=0.6,
+                     color=color, label=lab)
+    ax_hist.axvline(float(ref_values.mean()), color="C1", ls="--", lw=1,
+                    label=f"ref mean = {float(ref_values.mean()):.4f}")
+    ax_hist.axvline(float(nn_values.mean()), color="C0", ls="--", lw=1,
+                    label=f"NN mean  = {float(nn_values.mean()):.4f}")
+    if baseline_values is not None:
+        ax_hist.axvline(float(baseline_values.mean()), color="C2", ls="--", lw=1,
+                        label=f"FGC baseline mean = {float(baseline_values.mean()):.4f}")
+    if dist_log:
+        ax_hist.set_xscale("log")
+        ax_hist.set_yscale("log")
+        zero_text = (f"zeros: ref {100 * float(np.mean(ref_values <= 0)):.1f}%, "
+                     f"NN {100 * float(np.mean(nn_values <= 0)):.1f}%")
+        if baseline_values is not None:
+            zero_text += f", FGC base {100 * float(np.mean(baseline_values <= 0)):.1f}%"
+        ax_hist.text(0.02, 0.95, zero_text,
+                     transform=ax_hist.transAxes, va="top", fontsize=8)
+    ax_hist.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
+    ax_hist.set_ylabel("Density")
+    ax_hist.set_title(f"Distribution of values, {title}")
+    ax_hist.legend(frameon=False)
+
+    for data, color, lab in distributions:
+        xs = np.sort(data)
+        ys = np.arange(1, len(xs) + 1) / len(xs)
+        i_cdf = np.unique(np.linspace(0, len(xs) - 1, min(20000, len(xs))).astype(int))
+        ax_cdf.plot(xs[i_cdf], ys[i_cdf], color=color, lw=1.5, label=lab)
+    if dist_log:
+        ax_cdf.set_xscale("log")
+        ax_cdf.set_xlim(left=dist_eps)
+    ax_cdf.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
+    ax_cdf.set_ylabel("Cumulative fraction")
+    ax_cdf.set_title(f"Empirical CDF, {title}")
+    ax_cdf.legend(frameon=False)
+    plt.tight_layout()
+    return fig
 
 
 def load_pair(file_nn, file_ref, chunks, var_file, var_file_nn=None,
@@ -5400,6 +5487,18 @@ def main() -> None:
         fig.text(0.99, 0.005, text, ha="right", va="bottom", fontsize=7.5,
                  style="italic", color="0.35")
 
+    def save_value_distribution(nn_values, ref_values, path, title,
+                                baseline_values=None):
+        fig = value_distribution_figure(
+            nn_values, ref_values, var_file,
+            args.dist_log or var_file in ("tp", "tp_startday"), with_meta(title),
+            baseline_values)
+        if fig is None:
+            return
+        fig_note(fig, METRIC_DESCRIPTIONS["value_distribution"])
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+
     def draw_map(ax, da, cmap, vmin, vmax, unit_label):
         """Map of `da` with a colour bar of --cbar-levels discrete levels
         (0/1 = continuous)."""
@@ -5845,59 +5944,9 @@ def main() -> None:
     # Same pooled, stride-sub-sampled samples as the QQ plot (memory-safe
     # for many years). Left: normalized histograms overlaid; right: the
     # empirical CDFs, which make tail differences easy to see.
-    fig, (ax_hist, ax_cdf) = plt.subplots(1, 2, figsize=(13, 5))
-    lo = min(float(nn_all.min()), float(ref_all.min()))
-    hi = max(float(nn_all.max()), float(ref_all.max()))
-    # tp is zero-inflated with a heavy wet tail: log-spaced bins make the
-    # dry-day mass and the tail visible (on for tp automatically, --dist-log
-    # forces it for any variable)
-    dist_log = args.dist_log or var_file in ("tp", "tp_startday")
-    dist_eps = max(hi * 1e-6, 1e-12)
-    if dist_log and hi > dist_eps:
-        bins = np.logspace(np.log10(max(lo, dist_eps)), np.log10(hi), 51)
-    else:
-        dist_log = False
-        bins = np.linspace(lo, hi, 51)
-    ax_hist.hist(ref_all, bins=bins, density=True, alpha=0.6,
-                 color="C1", label="Reference")
-    ax_hist.hist(nn_all, bins=bins, density=True, alpha=0.6,
-                 color="C0", label="NN")
-    ax_hist.axvline(float(ref_all.mean()), color="C1", ls="--", lw=1,
-                    label=f"ref mean = {float(ref_all.mean()):.4f}")
-    ax_hist.axvline(float(nn_all.mean()), color="C0", ls="--", lw=1,
-                    label=f"NN mean  = {float(nn_all.mean()):.4f}")
-    if dist_log:
-        ax_hist.set_xscale("log")
-        ax_hist.set_yscale("log")
-        # zeros fall outside the log bins: report their share as text
-        ax_hist.text(0.02, 0.95,
-                     f"zeros: ref {100 * float(np.mean(ref_all <= 0)):.1f}%, "
-                     f"NN {100 * float(np.mean(nn_all <= 0)):.1f}%",
-                     transform=ax_hist.transAxes, va="top", fontsize=8)
-    ax_hist.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
-    ax_hist.set_ylabel("Density")
-    ax_hist.set_title(with_meta(f"Distribution of values, {ylab}"))
-    ax_hist.legend(frameon=False)
-
-    for data, color, lab in ((ref_all, "C1", "Reference"),
-                             (nn_all, "C0", "NN")):
-        xs = np.sort(data)
-        ys = np.arange(1, len(xs) + 1) / len(xs)
-        # at most 20000 points: with --qq-stride 1 there are millions
-        i_cdf = np.unique(np.linspace(0, len(xs) - 1, min(20000, len(xs))).astype(int))
-        ax_cdf.plot(xs[i_cdf], ys[i_cdf], color=color, lw=1.5, label=lab)
-    if dist_log:
-        ax_cdf.set_xscale("log")
-        ax_cdf.set_xlim(left=dist_eps)
-    ax_cdf.set_xlabel(f"{var_file} value" + (" (log scale)" if dist_log else ""))
-    ax_cdf.set_ylabel("Cumulative fraction")
-    ax_cdf.set_title(with_meta(f"Empirical CDF, {ylab}"))
-    ax_cdf.legend(frameon=False)
-
-    plt.tight_layout()
-    fig_note(fig, METRIC_DESCRIPTIONS["value_distribution"])
-    fig.savefig(out_dir / f"{tag}_value_distribution.png", dpi=150)
-    plt.close(fig)
+    save_value_distribution(nn_all, ref_all,
+                            out_dir / f"{tag}_value_distribution.png", ylab,
+                            coarse_all if show_c else None)
 
     # --- point / area time series (e.g. Hamburg and surroundings) ---------
     if point_stats_on:
@@ -5913,6 +5962,13 @@ def main() -> None:
         else:
             kind = "point"
             area_lbl = f"grid cell {point_cell[0]:.2f}, {point_cell[1]:.2f}"
+        dist_lbl = (f"{point_n_cells} cells within {args.point_radius_km} km"
+                    if args.point_radius_km > 0 else area_lbl)
+        save_value_distribution(
+            ps["nn"], ps["ref"],
+            out_dir / f"{tag}_{kind}_{pname}_value_distribution.png",
+            f"{args.point_name} ({dist_lbl}), {ylab}",
+            ps["base"] if coarse_files else None)
         fig, (ax_ts, ax_err) = plt.subplots(2, 1, figsize=(13, 7),
                                             sharex=True)
         ax_ts.plot(time_pt, ref_pt_all, color="C1", lw=0.8, alpha=0.6,
